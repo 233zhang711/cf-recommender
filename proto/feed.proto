@@ -1,0 +1,17 @@
+syntax="proto3";
+package suggest;
+option cc_generic_services = true;
+message Feed{
+    string id = 1;
+    string url = 2;
+    string title = 3;
+    repeated string tag = 4;
+    int32 rating = 5;
+    int32 level = 6;
+    int32 solved = 7;
+    repeated string analyzed_tag = 8;
+    int32 contest_id = 9;
+    string index = 10;
+    string reason = 11;
+    double solve_prob = 12;
+};

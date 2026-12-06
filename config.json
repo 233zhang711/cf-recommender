@@ -1,0 +1,9 @@
+{
+    "cache_file_path": "cf_problems_cache.json",
+    "item_sim_file_path": "cf_item_sim.json",
+    "refresh_interval_ms": 7200000,
+    "cf_api_host": "https://codeforces.com",
+    "cf_timeout_ms": 10000,
+    "user_cache_ttl_sec": 300,
+    "redis_ip_port": ""
+}

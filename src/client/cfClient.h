@@ -1,0 +1,83 @@
+#pragma once
+#include <brpc/channel.h>
+#include <butil/logging.h>
+#include <json2pb/rapidjson.h>
+
+#include <atomic>
+#include <mutex>
+#include <string>
+
+#include "constant/status.h"
+#include "util/config.h"
+
+namespace suggest {
+class CfClient {
+public:
+    CfClient() {
+        status = FetchProblemset(doc);
+    }
+
+    static base::Status Init() {
+        std::lock_guard<std::mutex> lock(init_mutex_);
+        if (initialized_.load()) {
+            return base::Status::OK;
+        }
+        options.protocol = brpc::PROTOCOL_HTTP;
+        options.timeout_ms = Config::Instance().cf_timeout_ms();
+        options.connect_timeout_ms = 3000;
+        const std::string& host = Config::Instance().cf_api_host();
+        if (codeforce_channel.Init(host.c_str(), &options) != 0) {
+            LOG(ERROR) << "Fail to initialize codeforce_channel for host: " << host;
+            return base::Status::HTTP_ERROR;
+        }
+        initialized_.store(true);
+        return base::Status::OK;
+    }
+
+    static base::Status FetchJson(const std::string& path, butil::rapidjson::Document& out_doc) {
+        if (!initialized_.load() && Init() != base::Status::OK) {
+            LOG(WARNING) << "CfClient channel not initialized, skipping request: " << path;
+            return base::HTTP_ERROR;
+        }
+        brpc::Controller cntl;
+        cntl.http_request().uri() = Config::Instance().cf_api_host() + path;
+        codeforce_channel.CallMethod(NULL, &cntl, NULL, NULL, NULL);
+        if (cntl.ErrorCode() != 0) {
+            LOG(ERROR) << "CF API error (" << path << "): code=" << cntl.ErrorCode()
+                       << " text=" << cntl.ErrorText();
+            return base::HTTP_ERROR;
+        }
+
+        const std::string body = cntl.response_attachment().to_string();
+        if (out_doc.Parse(body.c_str()).HasParseError() || !out_doc.IsObject()) {
+            LOG(ERROR) << "CF API JSON parse error for path: " << path;
+            return base::EARLY_RETURN;
+        }
+        return base::OK;
+    }
+
+    static base::Status FetchProblemset(butil::rapidjson::Document& out_doc) {
+        return FetchJson("/api/problemset.problems", out_doc);
+    }
+
+    static base::Status FetchUserSubmissions(const std::string& handle,
+                                             butil::rapidjson::Document& out_doc,
+                                             int count = 2000) {
+        if (handle.empty()) {
+            return base::EARLY_RETURN;
+        }
+        const std::string path =
+            "/api/user.status?handle=" + handle + "&from=1&count=" + std::to_string(count);
+        return FetchJson(path, out_doc);
+    }
+
+    base::Status status = base::UNKNOWN;
+    butil::rapidjson::Document doc;
+
+    static brpc::ChannelOptions options;
+    static brpc::Channel codeforce_channel;
+    static std::atomic<bool> initialized_;
+    static std::mutex init_mutex_;
+};
+
+}  // namespace suggest

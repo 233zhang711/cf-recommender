@@ -1,0 +1,112 @@
+#pragma once
+
+#include <butil/logging.h>
+#include <json2pb/rapidjson.h>
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+namespace suggest {
+
+class Config {
+public:
+    static Config& Instance() {
+        static Config instance;
+        return instance;
+    }
+
+    bool Load(const std::string& config_path) {
+        std::ifstream file(config_path);
+        if (!file.is_open()) {
+            LOG(WARNING) << "Config file not found: " << config_path << ", using defaults";
+            return false;
+        }
+
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        std::string content = buffer.str();
+
+        butil::rapidjson::Document doc;
+        if (doc.Parse(content.c_str()).HasParseError() || !doc.IsObject()) {
+            LOG(ERROR) << "Failed to parse config file: " << config_path << ", using defaults";
+            return false;
+        }
+
+        if (doc.HasMember("cache_file_path") && doc["cache_file_path"].IsString()) {
+            std::string path = doc["cache_file_path"].GetString();
+            if (!path.empty()) {
+                cache_file_path_ = path;
+            }
+        }
+        if (doc.HasMember("item_sim_file_path") && doc["item_sim_file_path"].IsString()) {
+            std::string path = doc["item_sim_file_path"].GetString();
+            if (!path.empty()) {
+                item_sim_file_path_ = path;
+            }
+        }
+        if (doc.HasMember("refresh_interval_ms") && doc["refresh_interval_ms"].IsInt()) {
+            int interval = doc["refresh_interval_ms"].GetInt();
+            if (interval >= 60000) {
+                refresh_interval_ms_ = interval;
+            }
+        }
+        if (doc.HasMember("cf_api_host") && doc["cf_api_host"].IsString()) {
+            std::string host = doc["cf_api_host"].GetString();
+            if (!host.empty()) {
+                cf_api_host_ = host;
+            }
+        }
+        if (doc.HasMember("cf_timeout_ms") && doc["cf_timeout_ms"].IsInt()) {
+            int timeout = doc["cf_timeout_ms"].GetInt();
+            if (timeout > 0) {
+                cf_timeout_ms_ = timeout;
+            }
+        }
+        if (doc.HasMember("user_cache_ttl_sec") && doc["user_cache_ttl_sec"].IsInt()) {
+            int ttl = doc["user_cache_ttl_sec"].GetInt();
+            if (ttl >= 0) {
+                user_cache_ttl_sec_ = ttl;
+            }
+        }
+        if (doc.HasMember("redis_ip_port") && doc["redis_ip_port"].IsString()) {
+            redis_ip_port_ = doc["redis_ip_port"].GetString();
+        }
+
+        LOG(INFO) << "Loaded config from " << config_path
+                  << ": cache_file_path=" << cache_file_path_
+                  << ", refresh_interval_ms=" << refresh_interval_ms_
+                  << ", cf_api_host=" << cf_api_host_
+                  << ", user_cache_ttl_sec=" << user_cache_ttl_sec_;
+        return true;
+    }
+
+    const std::string& cache_file_path() const { return cache_file_path_; }
+    const std::string& item_sim_file_path() const { return item_sim_file_path_; }
+    int refresh_interval_ms() const { return refresh_interval_ms_; }
+    const std::string& cf_api_host() const { return cf_api_host_; }
+    int cf_timeout_ms() const { return cf_timeout_ms_; }
+    int user_cache_ttl_sec() const { return user_cache_ttl_sec_; }
+    const std::string& redis_ip_port() const { return redis_ip_port_; }
+
+    void set_cache_file_path(const std::string& path) { cache_file_path_ = path; }
+
+private:
+    Config() {
+        const char* env_cache = std::getenv("CF_LIKE_CACHE_FILE");
+        if (env_cache != nullptr && env_cache[0] != '\0') {
+            cache_file_path_ = env_cache;
+        }
+    }
+
+    std::string cache_file_path_ = "cf_problems_cache.json";
+    std::string item_sim_file_path_ = "cf_item_sim.json";
+    int refresh_interval_ms_ = 7200000;  // 2 hours
+    std::string cf_api_host_ = "https://codeforces.com";
+    int cf_timeout_ms_ = 10000;
+    int user_cache_ttl_sec_ = 300;       // 5 minutes
+    std::string redis_ip_port_;
+};
+
+}  // namespace suggest

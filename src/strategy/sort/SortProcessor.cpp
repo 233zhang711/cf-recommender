@@ -1,0 +1,436 @@
+#include <butil/logging.h>
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <random>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "com/context.h"
+#include "constant/status.h"
+#include "data/userProfile.h"
+#include "strategy/strategy.h"
+
+namespace suggest {
+namespace {
+
+struct ProblemEval {
+    double total_score = 0.0;
+    double solve_prob = 0.5;
+    double effective_theta = 1100.0;
+    double irt_fit = 0.0;
+    double tag_score = 0.0;
+    double sim_score = 0.0;
+    double quality_score = 0.0;
+    std::string primary_tag;
+    std::string prereq_target;
+    bool hit_struggle = false;
+};
+
+// 估算用户对该题的有效能力 theta（按题目所含 tag 的分 tag 能力取平均）
+double ComputeEffectiveTheta(const Feed& prob, const Context& ctx, std::string& primary_tag) {
+    double sum = 0.0;
+    int matched = 0;
+    double lowest_theta = 1e9;
+
+    // 若用户显式筛选了特定 tag，优先使用该 tag 的能力值
+    for (const auto& ptag : ctx.preferred_tags) {
+        auto it = ctx.tag_abilities.find(ptag);
+        if (it != ctx.tag_abilities.end()) {
+            sum += it->second;
+            ++matched;
+            if (it->second < lowest_theta) {
+                lowest_theta = it->second;
+                primary_tag = ptag;
+            }
+        }
+    }
+
+    if (matched == 0) {
+        for (int i = 0; i < prob.tag_size(); ++i) {
+            const std::string& tag = prob.tag(i);
+            auto it = ctx.tag_abilities.find(tag);
+            if (it != ctx.tag_abilities.end()) {
+                sum += it->second;
+                ++matched;
+                if (it->second < lowest_theta) {
+                    lowest_theta = it->second;
+                    primary_tag = tag;
+                }
+            } else if (primary_tag.empty()) {
+                primary_tag = tag;
+            }
+        }
+    }
+
+    if (matched > 0) {
+        return sum / static_cast<double>(matched);
+    }
+    return static_cast<double>(ctx.rating);
+}
+
+double ComputeTagWeaknessScore(const Feed& prob,
+                               const Context& ctx,
+                               bool& hit_struggle,
+                               std::string& prereq_target) {
+    hit_struggle = false;
+    prereq_target.clear();
+
+    if (ctx.tag_weakness_weights.empty()) {
+        return 0.6;
+    }
+
+    constexpr double kUnseenTagWeight = 1.05;
+    double weighted_sum = 0.0;
+    double total_weight = 0.0;
+
+    for (int i = 0; i < prob.tag_size(); ++i) {
+        const std::string& tag = prob.tag(i);
+        if (ctx.struggled_tags.count(tag) > 0) {
+            hit_struggle = true;
+        }
+        auto pit = ctx.prereq_for_tag.find(tag);
+        if (pit != ctx.prereq_for_tag.end() && prereq_target.empty()) {
+            prereq_target = pit->second;
+        }
+        auto it = ctx.tag_weakness_weights.find(tag);
+        double w = (it != ctx.tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
+        weighted_sum += w;
+        total_weight += 1.0;
+    }
+
+    if (ctx.include_analyzed_tags) {
+        for (int i = 0; i < prob.analyzed_tag_size(); ++i) {
+            const std::string& tag = prob.analyzed_tag(i);
+            if (ctx.struggled_tags.count(tag) > 0) {
+                hit_struggle = true;
+            }
+            auto it = ctx.tag_weakness_weights.find(tag);
+            double w = (it != ctx.tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
+            weighted_sum += 0.6 * w;
+            total_weight += 0.6;
+        }
+    }
+
+    double avg = total_weight > 0.0 ? (weighted_sum / total_weight) : 0.6;
+    return std::min(1.5, avg) / 1.5;  // 归一化到 [0, 1]
+}
+
+// 题目时效与质量分：偏好近年比赛（contest_id 越大越贴合现代 CF 风格）与健康通过人数
+double ComputeRecencyQualityScore(const Feed& prob) {
+    const double cid = static_cast<double>(std::max(0, prob.contest_id()));
+    // contest_id >= 1800 -> ~1.0; contest_id ~ 1200 -> 0.72; contest_id ~ 500 -> 0.35
+    const double recency = std::clamp((cid - 200.0) / 1800.0, 0.15, 1.0);
+    const double pop = std::min(1.0, std::log1p(static_cast<double>(std::max(0, prob.solved()))) / 10.5);
+    return 0.65 * recency + 0.35 * pop;
+}
+
+std::string BuildReasonText(size_t idx, const Feed& prob, const ProblemEval& eval, const Context& ctx) {
+    std::vector<std::string> parts;
+    const int pct = static_cast<int>(std::round(eval.solve_prob * 100.0));
+
+    if (ctx.is_team_mode) {
+        parts.push_back("团队梯度难度 " + std::to_string(prob.rating()) + "（预计攻克率 " +
+                        std::to_string(pct) + "%）");
+    } else if (!eval.primary_tag.empty() && ctx.tag_abilities.count(eval.primary_tag) > 0) {
+        const int est = static_cast<int>(std::round(eval.effective_theta));
+        parts.push_back(eval.primary_tag + " 估算能力 " + std::to_string(est) + "，匹配 " +
+                        std::to_string(pct) + "% 攻克率");
+    } else {
+        std::string mode_label = "上分档";
+        if (ctx.difficulty_mode == "easy") mode_label = "热身档";
+        else if (ctx.difficulty_mode == "hard") mode_label = "突破档";
+        parts.push_back("匹配 " + std::to_string(pct) + "% 攻克率（" + mode_label + "）");
+    }
+
+    if (eval.hit_struggle) {
+        parts.push_back("卡壳短板专项补强");
+    } else if (!eval.prereq_target.empty()) {
+        parts.push_back("前置基础巩固（针对 " + eval.prereq_target + "）");
+    }
+
+    auto sim_it = ctx.sim_seed_id.find(idx);
+    if (sim_it != ctx.sim_seed_id.end() && eval.sim_score > 0.05) {
+        parts.push_back("与近期 AC " + sim_it->second + " 相似");
+    } else if (prob.contest_id() >= 1600 && prob.solved() >= 3000) {
+        parts.push_back("近年高频好题");
+    }
+
+    std::ostringstream oss;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) oss << " | ";
+        oss << parts[i];
+    }
+    return oss.str();
+}
+
+bool IsUntagged(const Feed& prob, bool include_analyzed) {
+    if (prob.tag_size() > 0) {
+        return false;
+    }
+    if (include_analyzed && prob.analyzed_tag_size() > 0) {
+        return false;
+    }
+    return true;
+}
+
+bool HasConflict(const Feed& prob,
+                 const std::unordered_set<std::string>& used_tags,
+                 const std::unordered_set<int>& used_contests,
+                 int untagged_picked,
+                 bool include_analyzed,
+                 bool strict_tag_disjoint) {
+    if (prob.contest_id() > 0 && used_contests.count(prob.contest_id()) > 0) {
+        return true;
+    }
+    if (!strict_tag_disjoint) {
+        return false;
+    }
+    // 区域赛等无 tag 好题（如 ICPC 镜像赛）不降权，但单次严格多样性下最多占 1 席，防止因空 tag 绕过去重
+    if (IsUntagged(prob, include_analyzed)) {
+        return untagged_picked >= 1;
+    }
+    for (int i = 0; i < prob.tag_size(); ++i) {
+        if (used_tags.count(prob.tag(i)) > 0) {
+            return true;
+        }
+    }
+    if (prob.tag_size() == 0 && include_analyzed) {
+        for (int i = 0; i < prob.analyzed_tag_size(); ++i) {
+            if (used_tags.count(prob.analyzed_tag(i)) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void MarkUsed(const Feed& prob,
+              std::unordered_set<std::string>& used_tags,
+              std::unordered_set<int>& used_contests,
+              int& untagged_picked,
+              bool include_analyzed) {
+    if (prob.contest_id() > 0) {
+        used_contests.insert(prob.contest_id());
+    }
+    if (IsUntagged(prob, include_analyzed)) {
+        ++untagged_picked;
+    }
+    for (int i = 0; i < prob.tag_size(); ++i) {
+        used_tags.insert(prob.tag(i));
+    }
+    if (prob.tag_size() == 0 && include_analyzed) {
+        for (int i = 0; i < prob.analyzed_tag_size(); ++i) {
+            used_tags.insert(prob.analyzed_tag(i));
+        }
+    }
+}
+
+}  // namespace
+
+base::Status SortProcessor::Exec(Context* ctx) {
+    if (ctx == nullptr || !ctx->cf_problems) {
+        return base::EARLY_RETURN;
+    }
+
+    ctx->selected_indices.clear();
+    ctx->selected_solve_probs.clear();
+    ctx->selected_reasons.clear();
+
+    if (ctx->candidate_indices.empty()) {
+        LOG(WARNING) << "SortProcessor: no candidates available";
+        return base::Status::OK;
+    }
+
+    const auto& problems = ctx->cf_problems->GetProblems();
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_real_distribution<double> jitter_dist(0.0, 0.16);
+
+    std::unordered_set<size_t> selected_set;
+    std::unordered_set<std::string> used_tags;
+    std::unordered_set<int> used_contests;
+    int untagged_picked = 0;
+
+    auto evaluate_problem = [&](size_t idx, double target_prob, double override_target_rating) -> ProblemEval {
+        const auto& prob = *problems[idx];
+        ProblemEval eval;
+
+        eval.effective_theta = ComputeEffectiveTheta(prob, *ctx, eval.primary_tag);
+        eval.solve_prob = irt::PredictSolveProb(eval.effective_theta, static_cast<double>(prob.rating()));
+
+        if (override_target_rating > 0.0) {
+            // 团队模式各槽位按目标难度梯度贴合度打分
+            double diff = std::abs(static_cast<double>(prob.rating()) - override_target_rating) / 350.0;
+            eval.irt_fit = std::exp(-0.5 * diff * diff);
+        } else {
+            // 个人模式按 IRT 目标攻克概率高斯核打分（Easy~0.75, Moderate~0.55, Hard~0.30）
+            double dp = (eval.solve_prob - target_prob) / 0.18;
+            eval.irt_fit = std::exp(-0.5 * dp * dp);
+        }
+
+        eval.tag_score =
+            ComputeTagWeaknessScore(prob, *ctx, eval.hit_struggle, eval.prereq_target);
+
+        auto sit = ctx->sim_scores.find(idx);
+        eval.sim_score = (sit != ctx->sim_scores.end()) ? std::min(1.0, sit->second) : 0.0;
+        eval.quality_score = ComputeRecencyQualityScore(prob);
+
+        eval.total_score = 0.40 * eval.irt_fit +
+                           0.24 * eval.tag_score +
+                           0.18 * eval.sim_score +
+                           0.14 * eval.quality_score +
+                           jitter_dist(rng);
+        return eval;
+    };
+
+    if (ctx->is_team_mode) {
+        // 团队训练模式：按难度梯度逐题挑选全队未做过、覆盖不同算法的高质量题单
+        const int target_count = ctx->count;
+        const int low_r = std::max(800, ctx->rating + ctx->min_rating_offset);
+        const int high_r = std::max(low_r, ctx->rating + ctx->max_rating_offset);
+
+        for (int slot = 0; slot < target_count; ++slot) {
+            double ratio = (target_count > 1)
+                               ? static_cast<double>(slot) / static_cast<double>(target_count - 1)
+                               : 0.5;
+            double slot_target_rating = low_r + ratio * (high_r - low_r);
+
+            size_t best_idx = problems.size();
+            ProblemEval best_eval;
+            best_eval.total_score = -1e9;
+
+            for (bool strict : {true, false}) {
+                for (size_t idx : ctx->candidate_indices) {
+                    if (selected_set.count(idx) > 0) {
+                        continue;
+                    }
+                    const auto& prob = *problems[idx];
+                    if (HasConflict(prob, used_tags, used_contests, untagged_picked,
+                                    ctx->include_analyzed_tags, strict)) {
+                        continue;
+                    }
+                    ProblemEval ev = evaluate_problem(idx, ctx->target_solve_prob, slot_target_rating);
+                    if (ev.total_score > best_eval.total_score) {
+                        best_eval = std::move(ev);
+                        best_idx = idx;
+                    }
+                }
+                if (best_idx < problems.size()) {
+                    break;
+                }
+            }
+
+            if (best_idx < problems.size()) {
+                selected_set.insert(best_idx);
+                ctx->selected_indices.push_back(best_idx);
+                ctx->selected_solve_probs[best_idx] = best_eval.solve_prob;
+                ctx->selected_reasons[best_idx] =
+                    BuildReasonText(best_idx, *problems[best_idx], best_eval, *ctx);
+                MarkUsed(*problems[best_idx], used_tags, used_contests, untagged_picked,
+                         ctx->include_analyzed_tags);
+            }
+        }
+
+        std::sort(ctx->selected_indices.begin(), ctx->selected_indices.end(),
+                  [&](size_t a, size_t b) { return problems[a]->rating() < problems[b]->rating(); });
+        return base::Status::OK;
+    }
+
+    // 个人模式：评估所有候选，优先从热门经典（前 50%）与中坚题库（50%~85%）均衡抽题，不再强制塞入尾部 15% 极冷门题
+    std::unordered_map<size_t, ProblemEval> eval_map;
+    eval_map.reserve(ctx->candidate_indices.size());
+    for (size_t idx : ctx->candidate_indices) {
+        eval_map.emplace(idx, evaluate_problem(idx, ctx->target_solve_prob, 0.0));
+    }
+
+    std::vector<size_t> by_popularity = ctx->candidate_indices;
+    std::sort(by_popularity.begin(), by_popularity.end(), [&](size_t a, size_t b) {
+        return problems[a]->solved() > problems[b]->solved();
+    });
+
+    const size_t total = by_popularity.size();
+    const size_t top_end = (total + 1) / 2;
+    const size_t mid_end = std::min(total, static_cast<size_t>(std::ceil(total * 0.85)));
+
+    std::vector<size_t> popular_bucket(by_popularity.begin(), by_popularity.begin() + top_end);
+    std::vector<size_t> solid_bucket(by_popularity.begin() + top_end, by_popularity.begin() + mid_end);
+
+    auto select_idx = [&](size_t idx) {
+        selected_set.insert(idx);
+        ctx->selected_indices.push_back(idx);
+        const auto& ev = eval_map[idx];
+        ctx->selected_solve_probs[idx] = ev.solve_prob;
+        ctx->selected_reasons[idx] = BuildReasonText(idx, *problems[idx], ev, *ctx);
+        MarkUsed(*problems[idx], used_tags, used_contests, untagged_picked,
+                 ctx->include_analyzed_tags);
+    };
+
+    auto pick_from_bucket = [&](std::vector<size_t>& bucket, int quota) {
+        if (bucket.empty() || quota <= 0) {
+            return;
+        }
+        std::sort(bucket.begin(), bucket.end(), [&](size_t a, size_t b) {
+            return eval_map[a].total_score > eval_map[b].total_score;
+        });
+
+        int picked = 0;
+        for (size_t idx : bucket) {
+            if (picked >= quota) {
+                break;
+            }
+            if (selected_set.count(idx) > 0) {
+                continue;
+            }
+            if (!HasConflict(*problems[idx], used_tags, used_contests, untagged_picked,
+                             ctx->include_analyzed_tags, true)) {
+                select_idx(idx);
+                ++picked;
+            }
+        }
+    };
+
+    const int target = ctx->count;
+    const int popular_quota = (target + 1) / 2;
+    const int solid_quota = target - popular_quota;
+
+    pick_from_bucket(popular_bucket, popular_quota);
+    pick_from_bucket(solid_bucket, solid_quota);
+
+    // 兜底补足：若严格 tag 去重导致数量不足，按综合分补齐（优先避免同场次）
+    if (static_cast<int>(ctx->selected_indices.size()) < target) {
+        std::vector<size_t> remaining;
+        remaining.reserve(ctx->candidate_indices.size());
+        for (size_t idx : ctx->candidate_indices) {
+            if (selected_set.count(idx) == 0) {
+                remaining.push_back(idx);
+            }
+        }
+        std::sort(remaining.begin(), remaining.end(), [&](size_t a, size_t b) {
+            return eval_map[a].total_score > eval_map[b].total_score;
+        });
+
+        for (bool avoid_same_contest : {true, false}) {
+            for (size_t idx : remaining) {
+                if (static_cast<int>(ctx->selected_indices.size()) >= target) {
+                    break;
+                }
+                if (selected_set.count(idx) > 0) {
+                    continue;
+                }
+                if (avoid_same_contest && problems[idx]->contest_id() > 0 &&
+                    used_contests.count(problems[idx]->contest_id()) > 0) {
+                    continue;
+                }
+                select_idx(idx);
+            }
+        }
+    }
+
+    return base::Status::OK;
+}
+
+}  // namespace suggest

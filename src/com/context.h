@@ -1,0 +1,76 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "baseStrategy.h"
+#include "data/cfProblems.h"
+#include "data/itemSimilarity.h"
+#include "data/userProfile.h"
+
+namespace suggest {
+
+class Context {
+public:
+    Context(const HttpRequest* req, HttpResponse* rep, bool team_mode = false)
+        : req_(req),
+          resp_(rep),
+          is_team_mode(team_mode),
+          cf_problems(CfProblemHandler::Get()),
+          item_sim(ItemSimilarityTable::GetSnapshot()) {}
+
+    const HttpRequest* req_;
+    HttpResponse* resp_;
+
+    // 请求参数
+    bool is_team_mode = false;
+    int rating = 1100;
+    int min_rating_offset = -300;
+    int max_rating_offset = 300;
+    bool has_custom_offsets = false;
+    int count = 4;
+    std::string difficulty_mode = "moderate";  // "easy" | "moderate" | "hard"
+    double target_solve_prob = 0.55;
+    bool include_analyzed_tags = true;
+    bool exclude_special = true;
+    bool exclude_interactive = false;
+    std::string query;
+    std::string username;
+    std::vector<std::string> team_handles;
+    std::vector<std::string> preferred_tags;
+
+    // 可选外部覆盖信号（便于冷启动手动指定或本地评测）
+    std::vector<std::string> override_recent_solved;
+    std::unordered_map<std::string, double> override_tag_abilities;
+    std::unordered_map<std::string, int> override_failed_tags;
+    std::unordered_map<std::string, std::vector<int>> override_tag_solved_ratings;
+    std::unordered_map<std::string, std::vector<int>> override_tag_failed_ratings;
+
+    // 内存只读数据快照
+    std::shared_ptr<CfProblems> cf_problems;
+    std::shared_ptr<const ItemSimMap> item_sim;
+
+    // 用户画像快照
+    std::vector<std::shared_ptr<const UserProfile>> user_profiles;
+    std::vector<std::string> recent_solved_seeds;
+
+    // 流水线中间态
+    std::vector<size_t> candidate_indices;
+    std::unordered_map<size_t, double> sim_scores;        // 相似题召回分
+    std::unordered_map<size_t, std::string> sim_seed_id;  // 触发该候选的最强种子题 ID
+    std::unordered_set<std::string> excluded_problem_ids;
+    std::unordered_map<std::string, double> tag_abilities;          // 分 tag IRT 估算能力 theta_{u,t}
+    std::unordered_map<std::string, double> tag_weakness_weights;   // 薄弱/卡壳加权
+    std::unordered_map<std::string, std::string> prereq_for_tag;    // 前置 tag -> 所针对的卡壳高级 tag
+    std::unordered_set<std::string> struggled_tags;                 // 明确卡壳（多次未 AC）的 tag
+
+    // 最终输出态
+    std::vector<size_t> selected_indices;
+    std::unordered_map<size_t, double> selected_solve_probs;
+    std::unordered_map<size_t, std::string> selected_reasons;
+};
+
+}  // namespace suggest
