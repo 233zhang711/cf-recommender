@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Rating & Problems
 // @namespace    http://tampermonkey.net/
-// @version      2.1
-// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表（支持本地记忆题单，不丢失上次推荐）
+// @version      2.2
+// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表（支持本地记忆题单、防剧透标签隐藏）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
@@ -116,12 +116,22 @@
             gap: 6px;
             align-items: center;
         }
-        .cf-like-row input, .cf-like-row select {
+        .cf-like-row input[type="text"], .cf-like-row select {
             flex: 1;
             padding: 4px 6px;
             border: 1px solid #d0d7de;
             border-radius: 4px;
             font-size: 12px;
+        }
+        .cf-like-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 12px;
+            color: #444;
+            cursor: pointer;
+            user-select: none;
+            white-space: nowrap;
         }
         .cf-like-refresh {
             padding: 5px 12px;
@@ -167,6 +177,7 @@
         .problem-tags {
             display: flex;
             flex-wrap: wrap;
+            align-items: center;
             gap: 4px;
         }
         .problem-reason {
@@ -189,6 +200,19 @@
             background: #f3e5f5;
             color: #7b1fa2;
         }
+        .reveal-tag-btn {
+            font-size: 11px;
+            padding: 1px 7px;
+            border-radius: 10px;
+            border: 1px dashed #90a4ae;
+            background: #fff;
+            color: #607d8b;
+            cursor: pointer;
+        }
+        .reveal-tag-btn:hover {
+            border-color: #1976D2;
+            color: #1976D2;
+        }
         .jump-button {
             padding: 6px 10px;
             background: #2196F3;
@@ -210,6 +234,8 @@
     let statusDiv = null;
     let statusTimer = null;
     let cachedResult = null;
+    // 记录在“防剧透模式”下单题临时展开查看标签的 problem.id
+    const revealedProblemIds = new Set();
 
     function escapeHtml(str) {
         return String(str || '')
@@ -232,6 +258,12 @@
         }
     }
 
+    function isSpoilerEnabled() {
+        if (!problemPanel) return false;
+        const cb = problemPanel.querySelector('#cfLikeSpoilerToggle');
+        return cb ? cb.checked : false;
+    }
+
     function saveSettings() {
         if (!problemPanel) return;
         const settings = {
@@ -239,7 +271,8 @@
             difficultyMode: problemPanel.querySelector('#cfLikeDiffMode').value,
             count: problemPanel.querySelector('#cfLikeCount').value,
             handles: problemPanel.querySelector('#cfLikeHandles').value,
-            tags: problemPanel.querySelector('#cfLikeTags').value
+            tags: problemPanel.querySelector('#cfLikeTags').value,
+            showSpoilers: isSpoilerEnabled()
         };
         try {
             localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
@@ -265,6 +298,7 @@
             updatedAt: Date.now()
         };
         cachedResult = entry;
+        revealedProblemIds.clear();
         try {
             localStorage.setItem(STORAGE_KEY_LAST_DATA, JSON.stringify(entry));
         } catch (_) {}
@@ -285,6 +319,22 @@
         } else {
             headerMetaSpan.textContent = '';
         }
+    }
+
+    // 防剧透模式下，过滤掉推荐理由里直接暴露算法名称的片段（保留攻克率、近年好题、相似题等非剧透信息）
+    function sanitizeReasonForSpoilerFree(reason) {
+        if (!reason) return '';
+        const parts = String(reason).split(' | ').map((part) => {
+            if (part.includes('估算能力')) {
+                const m = part.match(/匹配\s*\d+%\s*攻克率/);
+                return m ? `薄弱项${m[0]}` : '薄弱项能力匹配';
+            }
+            if (part.includes('前置基础巩固')) {
+                return '前置基础巩固';
+            }
+            return part;
+        });
+        return parts.join(' | ');
     }
 
     function getRatingColor(rating) {
@@ -363,6 +413,10 @@
                     <button id="cfLikeRefreshBtn" class="cf-like-refresh">换一批</button>
                 </div>
                 <div class="cf-like-row">
+                    <label class="cf-like-toggle" title="关闭后隐藏算法标签与标签剧透提示，模拟真实赛场">
+                        <input id="cfLikeSpoilerToggle" type="checkbox" />
+                        剧透模式（显示算法标签）
+                    </label>
                     <input id="cfLikeBackend" type="text" placeholder="后端地址" value="${escapeHtml(getBackendUrl())}" />
                 </div>
             </div>
@@ -381,14 +435,16 @@
         const countSelect = problemPanel.querySelector('#cfLikeCount');
         const handlesInput = problemPanel.querySelector('#cfLikeHandles');
         const tagsInput = problemPanel.querySelector('#cfLikeTags');
+        const spoilerToggle = problemPanel.querySelector('#cfLikeSpoilerToggle');
         const teamRow = problemPanel.querySelector('#cfLikeTeamRow');
 
-        // 恢复上次筛选设置
+        // 恢复上次筛选设置（默认关闭剧透模式，保护做题思考体验）
         if (saved.mode) modeSelect.value = saved.mode;
         if (saved.difficultyMode) diffSelect.value = saved.difficultyMode;
         if (saved.count) countSelect.value = saved.count;
         if (saved.handles) handlesInput.value = saved.handles;
         if (saved.tags) tagsInput.value = saved.tags;
+        spoilerToggle.checked = Boolean(saved.showSpoilers);
         teamRow.style.display = modeSelect.value === 'team' ? 'flex' : 'none';
 
         modeSelect.addEventListener('change', () => {
@@ -399,6 +455,12 @@
         countSelect.addEventListener('change', saveSettings);
         handlesInput.addEventListener('change', saveSettings);
         tagsInput.addEventListener('change', saveSettings);
+        spoilerToggle.addEventListener('change', () => {
+            saveSettings();
+            if (cachedResult) {
+                renderProblems(cachedResult.data);
+            }
+        });
 
         const backendInput = problemPanel.querySelector('#cfLikeBackend');
         backendInput.addEventListener('change', () => {
@@ -437,32 +499,56 @@
             return;
         }
 
+        const globalSpoiler = isSpoilerEnabled();
+
         problemListContainer.innerHTML = list.map((problem) => {
+            const pid = String(problem.id || '');
+            const showTags = globalSpoiler || revealedProblemIds.has(pid);
+
             const officialTags = (problem.tag || []).map(
                 (t) => `<span class="tag-badge">${escapeHtml(t)}</span>`
             );
             const analyzedTags = (problem.analyzed_tag || [])
                 .filter((t) => !(problem.tag || []).includes(t))
                 .map((t) => `<span class="tag-badge analyzed" title="分析标签">${escapeHtml(t)}</span>`);
+            const allBadgesHtml = officialTags.concat(analyzedTags).join('');
+
+            let tagsSectionHtml = '';
+            if (showTags) {
+                const hideBtn = !globalSpoiler
+                    ? `<button class="reveal-tag-btn" data-toggle-pid="${escapeHtml(pid)}">隐藏标签</button>`
+                    : '';
+                tagsSectionHtml = `<div class="problem-tags">${allBadgesHtml || '<span style="font-size:11px;color:#999;">无官方标签</span>'}${hideBtn}</div>`;
+            } else {
+                const totalTagCnt = (problem.tag || []).length +
+                    (problem.analyzed_tag || []).filter((t) => !(problem.tag || []).includes(t)).length;
+                const label = totalTagCnt > 0 ? `偷看标签 (${totalTagCnt})` : '无标签';
+                tagsSectionHtml = totalTagCnt > 0
+                    ? `<div class="problem-tags"><button class="reveal-tag-btn" data-toggle-pid="${escapeHtml(pid)}">${label}</button></div>`
+                    : '';
+            }
 
             const probPct = typeof problem.solve_prob === 'number' && problem.solve_prob > 0
                 ? `<span style="color:#00897b;font-weight:600;">预计攻克率: ${Math.round(problem.solve_prob * 100)}%</span>`
                 : '';
-            const reasonHtml = problem.reason
-                ? `<div class="problem-reason">${escapeHtml(problem.reason)}</div>`
+            const displayReason = showTags
+                ? problem.reason
+                : sanitizeReasonForSpoilerFree(problem.reason);
+            const reasonHtml = displayReason
+                ? `<div class="problem-reason">${escapeHtml(displayReason)}</div>`
                 : '';
 
             return `
                 <div class="problem-item">
                     <div style="flex: 1; min-width: 0;">
-                        <div class="problem-title">${escapeHtml(problem.id)} · ${escapeHtml(problem.title)}</div>
+                        <div class="problem-title">${escapeHtml(pid)} · ${escapeHtml(problem.title)}</div>
                         <div class="problem-meta">
                             <span style="color:${getRatingColor(problem.rating)};font-weight:600;">Rating: ${escapeHtml(problem.rating)}</span>
                             <span style="color:#666;">AC: ${escapeHtml(problem.solved)}</span>
                             ${probPct}
                         </div>
                         ${reasonHtml}
-                        <div class="problem-tags">${officialTags.concat(analyzedTags).join('')}</div>
+                        ${tagsSectionHtml}
                     </div>
                     <button class="jump-button" data-url="${escapeHtml(problem.url)}">查看</button>
                 </div>
@@ -473,6 +559,22 @@
             btn.addEventListener('click', () => {
                 const url = btn.getAttribute('data-url');
                 if (url) window.open(url, '_blank', 'noopener');
+            });
+        });
+
+        problemListContainer.querySelectorAll('.reveal-tag-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const pid = btn.getAttribute('data-toggle-pid');
+                if (!pid) return;
+                if (revealedProblemIds.has(pid)) {
+                    revealedProblemIds.delete(pid);
+                } else {
+                    revealedProblemIds.add(pid);
+                }
+                if (cachedResult) {
+                    renderProblems(cachedResult.data);
+                }
             });
         });
     }
