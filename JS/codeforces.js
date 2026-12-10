@@ -1,12 +1,15 @@
 // ==UserScript==
 // @name         Codeforces Rating & Problems
 // @namespace    http://tampermonkey.net/
-// @version      2.0
-// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表
-// @author       cf-like
+// @version      2.1
+// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表（支持本地记忆题单，不丢失上次推荐）
+// @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
+// @connect      127.0.0.1
+// @connect      localhost
+// @connect      codeforces.com
 // ==/UserScript==
 
 (function () {
@@ -14,6 +17,8 @@
 
     const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8010';
     const STORAGE_KEY_BACKEND = 'cf_like_backend_url';
+    const STORAGE_KEY_LAST_DATA = 'cf_like_last_recommendations_v1';
+    const STORAGE_KEY_SETTINGS = 'cf_like_panel_settings_v1';
 
     GM_addStyle(`
         #ratingButton {
@@ -41,10 +46,10 @@
             right: 20px;
             z-index: 9999;
             font-size: 12px;
-            max-width: 260px;
+            max-width: 280px;
             padding: 4px 8px;
             border-radius: 4px;
-            background: rgba(255,255,255,0.92);
+            background: rgba(255,255,255,0.94);
             box-shadow: 0 1px 4px rgba(0,0,0,0.12);
             text-align: right;
             transition: opacity 0.4s;
@@ -54,8 +59,8 @@
             position: fixed;
             top: 76px;
             right: 20px;
-            width: 390px;
-            max-height: 74vh;
+            width: 400px;
+            max-height: 76vh;
             background: #ffffff;
             box-shadow: 0 6px 20px rgba(0,0,0,0.18);
             border-radius: 10px;
@@ -64,6 +69,37 @@
             overflow-y: auto;
             display: none;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            color: #222;
+        }
+        .cf-like-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #eee;
+        }
+        .cf-like-header-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #333;
+        }
+        .cf-like-header-meta {
+            font-size: 11px;
+            color: #888;
+            margin-left: 6px;
+            font-weight: 400;
+        }
+        .cf-like-close {
+            background: transparent;
+            border: none;
+            font-size: 18px;
+            line-height: 1;
+            color: #888;
+            cursor: pointer;
+            padding: 0 4px;
+        }
+        .cf-like-close:hover {
             color: #222;
         }
         .cf-like-controls {
@@ -95,6 +131,7 @@
             border-radius: 4px;
             cursor: pointer;
             font-size: 12px;
+            white-space: nowrap;
         }
         .cf-like-refresh:hover {
             background: #1565C0;
@@ -123,6 +160,7 @@
         .problem-meta {
             font-size: 12px;
             display: flex;
+            flex-wrap: wrap;
             gap: 10px;
             margin-bottom: 6px;
         }
@@ -168,8 +206,10 @@
 
     let problemPanel = null;
     let problemListContainer = null;
+    let headerMetaSpan = null;
     let statusDiv = null;
     let statusTimer = null;
+    let cachedResult = null;
 
     function escapeHtml(str) {
         return String(str || '')
@@ -182,6 +222,69 @@
 
     function getBackendUrl() {
         return (localStorage.getItem(STORAGE_KEY_BACKEND) || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+    }
+
+    function loadSavedSettings() {
+        try {
+            return JSON.parse(localStorage.getItem(STORAGE_KEY_SETTINGS) || '{}');
+        } catch (_) {
+            return {};
+        }
+    }
+
+    function saveSettings() {
+        if (!problemPanel) return;
+        const settings = {
+            mode: problemPanel.querySelector('#cfLikeMode').value,
+            difficultyMode: problemPanel.querySelector('#cfLikeDiffMode').value,
+            count: problemPanel.querySelector('#cfLikeCount').value,
+            handles: problemPanel.querySelector('#cfLikeHandles').value,
+            tags: problemPanel.querySelector('#cfLikeTags').value
+        };
+        try {
+            localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+        } catch (_) {}
+    }
+
+    function loadCachedResult() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY_LAST_DATA);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.data && Array.isArray(parsed.data.feedList) && parsed.data.feedList.length > 0) {
+                return parsed;
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function saveCachedResult(data, rating) {
+        const entry = {
+            data,
+            rating,
+            updatedAt: Date.now()
+        };
+        cachedResult = entry;
+        try {
+            localStorage.setItem(STORAGE_KEY_LAST_DATA, JSON.stringify(entry));
+        } catch (_) {}
+        updateHeaderMeta();
+    }
+
+    function formatTime(ts) {
+        if (!ts) return '';
+        const d = new Date(ts);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function updateHeaderMeta() {
+        if (!headerMetaSpan) return;
+        if (cachedResult && cachedResult.updatedAt) {
+            headerMetaSpan.textContent = `上次更新 ${formatTime(cachedResult.updatedAt)}`;
+        } else {
+            headerMetaSpan.textContent = '';
+        }
     }
 
     function getRatingColor(rating) {
@@ -218,6 +321,7 @@
     }
 
     function createUI() {
+        const saved = loadSavedSettings();
         const btn = document.createElement('button');
         btn.id = 'ratingButton';
         btn.textContent = '题目推荐';
@@ -228,6 +332,12 @@
         problemPanel = document.createElement('div');
         problemPanel.className = 'problem-panel';
         problemPanel.innerHTML = `
+            <div class="cf-like-header">
+                <div class="cf-like-header-title">
+                    训练推荐题单<span id="cfLikeHeaderMeta" class="cf-like-header-meta"></span>
+                </div>
+                <button id="cfLikeCloseBtn" class="cf-like-close" title="收起（保留当前题单）">&times;</button>
+            </div>
             <div class="cf-like-controls">
                 <div class="cf-like-row">
                     <select id="cfLikeMode">
@@ -250,7 +360,7 @@
                 </div>
                 <div class="cf-like-row">
                     <input id="cfLikeTags" type="text" placeholder="指定 tag（可选，逗号分隔，如 dp,graphs）" />
-                    <button id="cfLikeRefreshBtn" class="cf-like-refresh">刷新</button>
+                    <button id="cfLikeRefreshBtn" class="cf-like-refresh">换一批</button>
                 </div>
                 <div class="cf-like-row">
                     <input id="cfLikeBackend" type="text" placeholder="后端地址" value="${escapeHtml(getBackendUrl())}" />
@@ -264,12 +374,31 @@
         document.body.appendChild(problemPanel);
 
         problemListContainer = problemPanel.querySelector('#cfLikeProblemList');
+        headerMetaSpan = problemPanel.querySelector('#cfLikeHeaderMeta');
 
         const modeSelect = problemPanel.querySelector('#cfLikeMode');
+        const diffSelect = problemPanel.querySelector('#cfLikeDiffMode');
+        const countSelect = problemPanel.querySelector('#cfLikeCount');
+        const handlesInput = problemPanel.querySelector('#cfLikeHandles');
+        const tagsInput = problemPanel.querySelector('#cfLikeTags');
         const teamRow = problemPanel.querySelector('#cfLikeTeamRow');
+
+        // 恢复上次筛选设置
+        if (saved.mode) modeSelect.value = saved.mode;
+        if (saved.difficultyMode) diffSelect.value = saved.difficultyMode;
+        if (saved.count) countSelect.value = saved.count;
+        if (saved.handles) handlesInput.value = saved.handles;
+        if (saved.tags) tagsInput.value = saved.tags;
+        teamRow.style.display = modeSelect.value === 'team' ? 'flex' : 'none';
+
         modeSelect.addEventListener('change', () => {
             teamRow.style.display = modeSelect.value === 'team' ? 'flex' : 'none';
+            saveSettings();
         });
+        diffSelect.addEventListener('change', saveSettings);
+        countSelect.addEventListener('change', saveSettings);
+        handlesInput.addEventListener('change', saveSettings);
+        tagsInput.addEventListener('change', saveSettings);
 
         const backendInput = problemPanel.querySelector('#cfLikeBackend');
         backendInput.addEventListener('change', () => {
@@ -280,10 +409,23 @@
             }
         });
 
+        problemPanel.querySelector('#cfLikeCloseBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            problemPanel.style.display = 'none';
+        });
+
         problemPanel.querySelector('#cfLikeRefreshBtn').addEventListener('click', (e) => {
             e.stopPropagation();
+            saveSettings();
             fetchAndDisplayRecommendations();
         });
+
+        // 预加载上次缓存的题单（跨页面跳转/刷新也不丢失）
+        cachedResult = loadCachedResult();
+        if (cachedResult) {
+            renderProblems(cachedResult.data);
+            updateHeaderMeta();
+        }
 
         return btn;
     }
@@ -301,7 +443,7 @@
             );
             const analyzedTags = (problem.analyzed_tag || [])
                 .filter((t) => !(problem.tag || []).includes(t))
-                .map((t) => `<span class="tag-badge analyzed" title="题解分析标签">${escapeHtml(t)}</span>`);
+                .map((t) => `<span class="tag-badge analyzed" title="分析标签">${escapeHtml(t)}</span>`);
 
             const probPct = typeof problem.solve_prob === 'number' && problem.solve_prob > 0
                 ? `<span style="color:#00897b;font-weight:600;">预计攻克率: ${Math.round(problem.solve_prob * 100)}%</span>`
@@ -395,6 +537,7 @@
                     const data = JSON.parse(response.responseText);
                     if (response.status === 200) {
                         updateStatus(`当前 Rating: ${rating} · 推荐已更新`, '#4CAF50');
+                        saveCachedResult(data, rating);
                         renderProblems(data);
                     } else {
                         updateStatus(`服务错误: HTTP ${response.status}`, 'red');
@@ -418,10 +561,14 @@
                 problemPanel.style.display = 'none';
             } else {
                 problemPanel.style.display = 'block';
-                fetchAndDisplayRecommendations();
+                // 若已有缓存题单则直接展示，不再自动刷新覆盖；仅首次无缓存时拉取
+                if (!cachedResult) {
+                    fetchAndDisplayRecommendations();
+                }
             }
         });
 
+        // 点击面板外部只收起，不清空已推荐的题单
         document.addEventListener('click', (e) => {
             if (!problemPanel.contains(e.target) && e.target.id !== 'ratingButton') {
                 problemPanel.style.display = 'none';
