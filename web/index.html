@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CF-Recommender · Codeforces 智能训练台</title>
+    <meta name="description" content="Codeforces 个性化智能推题、赛后补题、MAP-IRT 能力诊断、相似题搜索、云端补题本与团队 6 位房间模拟赛平台">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23fbbf24'/%3E%3Crect x='13.5' y='8' width='5' height='18' rx='1.5' fill='%23ffffff'/%3E%3Crect x='21' y='12' width='5' height='14' rx='1.5' fill='%23f87171'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/styles.css?v=1.0">
+</head>
+<body>
+    <!-- 顶部导航栏 -->
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand" id="brandLink">
+                <span class="brand-logo" aria-hidden="true">
+                    <span class="bar b1"></span>
+                    <span class="bar b2"></span>
+                    <span class="bar b3"></span>
+                </span>
+                <span class="brand-text">
+                    <strong>CF-Recommender</strong>
+                    <small>智能刷题 &amp; 团队模拟赛</small>
+                </span>
+            </a>
+
+            <nav class="main-nav" id="mainNav" aria-label="主导航">
+                <button class="nav-btn active" data-tab="personal">个人推题</button>
+                <button class="nav-btn" data-tab="upsolve">赛后补题</button>
+                <button class="nav-btn" data-tab="team">团队模拟赛</button>
+                <button class="nav-btn" data-tab="similar">相似题</button>
+                <button class="nav-btn" data-tab="profile">能力诊断</button>
+                <button class="nav-btn" data-tab="bookmarks">★ 补题本 <span class="nav-badge" id="navBmCount">0</span></button>
+            </nav>
+
+            <div class="topbar-actions">
+                <button class="auth-btn" id="authHeaderBtn" type="button">
+                    <span class="auth-dot" id="authDot"></span>
+                    <span id="authHeaderText">CF 账号登录</span>
+                </button>
+                <a class="plugin-link" href="/codeforces.user.js" target="_blank" title="安装 / 更新油猴插件 v5.1（在 Codeforces 站内直接使用，与本网站数据互通）">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>油猴插件</span>
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主工作区 -->
+    <main class="container">
+        <!-- 1. 个人推题 & 2. 赛后补题 共用控制区 -->
+        <section class="panel" id="personalSection">
+            <div class="panel-head">
+                <div>
+                    <h1 class="panel-title" id="personalHeading">个人智能推题</h1>
+                    <p class="panel-sub" id="personalSub">基于 MAP-IRT 分标签能力建模与遗忘曲线，为你定制最合适的冲分题单</p>
+                </div>
+                <div class="identity-pill" id="activeUserPill" hidden></div>
+            </div>
+
+            <div class="control-grid">
+                <div class="field field-wide">
+                    <label for="personalHandleInput">CF 用户名或目标 Rating</label>
+                    <div class="input-group">
+                        <input id="personalHandleInput" type="text" placeholder="输入 CF Handle（如 tourist）或分数（如 1500）" autocomplete="off">
+                        <button class="btn btn-primary" id="btnFetchPersonal" type="button">生成题单</button>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="diffModeSelect">训练强度</label>
+                    <select id="diffModeSelect">
+                        <option value="easy">舒适区巩固 (目标攻克率 ~72%)</option>
+                        <option value="moderate" selected>标准冲分 (目标攻克率 ~50%)</option>
+                        <option value="hard">极限突破 (目标攻克率 ~28%)</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="countSelect">题量</label>
+                    <select id="countSelect">
+                        <option value="4">4 题</option>
+                        <option value="6" selected>6 题</option>
+                        <option value="8">8 题</option>
+                        <option value="10">10 题</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="minContestSelect">题目年代</label>
+                    <select id="minContestSelect">
+                        <option value="0">不限年代</option>
+                        <option value="1200">较新 (Round #1200+)</option>
+                        <option value="1600">近两年 (Round #1600+)</option>
+                        <option value="1850">最新题 (Round #1850+)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="toolbar-row">
+                <div class="tag-filter-wrap" id="personalTagChips"></div>
+                <div class="toggle-group">
+                    <label class="chk-label"><input type="checkbox" id="chkExcludeInteractive"> 排除交互题</label>
+                    <label class="chk-label"><input type="checkbox" id="chkHideTags"> 防剧透（隐藏标签）</label>
+                    <button class="btn btn-ghost btn-sm" id="btnSyncAc" type="button">同步最新 AC</button>
+                    <button class="btn btn-ghost btn-sm" id="btnClearSkips" type="button">清空跳过 (<span id="skipCountBadge">0</span>)</button>
+                </div>
+            </div>
+
+            <div class="ac-banner" id="personalAcBanner" hidden>
+                <span id="personalAcBannerText"></span>
+                <button class="btn btn-success btn-sm" id="btnReplaceAc" type="button">替换已 AC 题目</button>
+            </div>
+
+            <div class="problem-list" id="personalList"></div>
+        </section>
+
+        <!-- 3. 团队训练 & 6 位房间码模拟赛 -->
+        <section class="panel" id="teamSection" hidden>
+            <div class="panel-head">
+                <div>
+                    <h1 class="panel-title">团队训练 &amp; 6 位短码模拟赛</h1>
+                    <p class="panel-sub">按每位队员实力分槽出题，一键生成 6 位房间码与分享直链，队友无需装插件直接开打 + 实时首杀榜</p>
+                </div>
+                <div class="room-join-inline">
+                    <input id="joinRoomInput" type="text" maxlength="10" placeholder="输入 6 位房间码" class="code-input">
+                    <button class="btn btn-secondary" id="btnJoinRoom" type="button">加入房间</button>
+                </div>
+            </div>
+
+            <!-- 激活中的模拟赛房间横幅 -->
+            <div class="room-banner" id="activeRoomBanner" hidden>
+                <div class="room-banner-left">
+                    <span class="room-code-pill" id="roomCodeText">------</span>
+                    <span class="room-timer-pill" id="roomTimerText">未开始计时</span>
+                    <span class="room-meta-text" id="roomMetaText"></span>
+                </div>
+                <div class="room-banner-actions">
+                    <button class="btn btn-primary btn-sm" id="btnStartRoomTimer" type="button">开始 2h 计时</button>
+                    <button class="btn btn-secondary btn-sm" id="btnRefreshStandings" type="button">刷新战况</button>
+                    <button class="btn btn-ghost btn-sm" id="btnCopyRoomLink" type="button">复制分享链接</button>
+                    <button class="btn btn-danger-ghost btn-sm" id="btnLeaveRoom" type="button">退出房间</button>
+                </div>
+            </div>
+
+            <!-- 队员花名册 -->
+            <div class="roster-card">
+                <div class="roster-top">
+                    <div class="input-group roster-add-group">
+                        <input id="teamMemberInput" type="text" placeholder="添加队友 CF Handle（回车添加，支持多账号）" autocomplete="off">
+                        <button class="btn btn-secondary" id="btnAddMember" type="button">添加队员</button>
+                    </div>
+                    <div class="roster-controls">
+                        <input id="teamRatingOverride" type="number" min="800" max="3500" step="100" placeholder="统一难度（留空按队员分层）" class="small-num-input">
+                        <select id="teamCountSelect">
+                            <option value="4">4 题</option>
+                            <option value="6" selected>6 题</option>
+                            <option value="8">8 题</option>
+                            <option value="10">10 题</option>
+                        </select>
+                        <button class="btn btn-primary" id="btnFetchTeam" type="button">生成团队题单</button>
+                        <button class="btn btn-indigo" id="btnCreateRoom" type="button">创建模拟赛房间</button>
+                    </div>
+                </div>
+                <div class="roster-avatars" id="teamRosterList"></div>
+            </div>
+
+            <div class="problem-list" id="teamList"></div>
+        </section>
+
+        <!-- 4. 相似题搜索 -->
+        <section class="panel" id="similarSection" hidden>
+            <div class="panel-head">
+                <div>
+                    <h1 class="panel-title">ItemCF 相似题搜索</h1>
+                    <p class="panel-sub">输入任意 Codeforces 题号（如 <code>1994C</code>、<code>1551C</code>），按题解思路与选手共现矩阵召回同类型好题</p>
+                </div>
+            </div>
+
+            <div class="control-grid">
+                <div class="field field-wide">
+                    <label for="similarPidInput">种子题号</label>
+                    <div class="input-group">
+                        <input id="similarPidInput" type="text" placeholder="例如 1994C 或粘贴 CF 题目链接" autocomplete="off">
+                        <button class="btn btn-primary" id="btnFetchSimilar" type="button">查找相似题</button>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="similarHandleInput">过滤已 AC（可选 Handle）</label>
+                    <input id="similarHandleInput" type="text" placeholder="自动沿用当前 Handle" autocomplete="off">
+                </div>
+                <div class="field">
+                    <label for="similarCountSelect">返回数量</label>
+                    <select id="similarCountSelect">
+                        <option value="5">5 题</option>
+                        <option value="8" selected>8 题</option>
+                        <option value="12">12 题</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="problem-list" id="similarList"></div>
+        </section>
+
+        <!-- 5. MAP-IRT 能力诊断 -->
+        <section class="panel" id="profileSection" hidden>
+            <div class="panel-head">
+                <div>
+                    <h1 class="panel-title">MAP-IRT 分标签能力诊断</h1>
+                    <p class="panel-sub">结合时间衰减与卡壳惩罚，精确评估你在各算法专题的真实能力 θ；点击任意薄弱专题即可定向出题</p>
+                </div>
+            </div>
+
+            <div class="control-grid">
+                <div class="field field-wide">
+                    <label for="profileHandleInput">Codeforces 用户名</label>
+                    <div class="input-group">
+                        <input id="profileHandleInput" type="text" placeholder="输入 CF Handle 进行全方位诊断" autocomplete="off">
+                        <button class="btn btn-primary" id="btnFetchProfile" type="button">开始诊断</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="profileContent" class="profile-content">
+                <div class="empty-state">输入 Codeforces 用户名并点击「开始诊断」，即可生成 8 维能力雷达图与薄弱专题排行。</div>
+            </div>
+        </section>
+
+        <!-- 6. 云端补题本 -->
+        <section class="panel" id="bookmarksSection" hidden>
+            <div class="panel-head">
+                <div>
+                    <h1 class="panel-title">★ 云端补题本</h1>
+                    <p class="panel-sub">实时存储在 PostgreSQL 云端，支持题解思路笔记；完成 CF 认证后与油猴插件及所有设备自动同步</p>
+                </div>
+                <div class="bm-head-actions">
+                    <button class="btn btn-ghost btn-sm" id="btnRefreshBookmarks" type="button">刷新云端</button>
+                    <button class="btn btn-primary btn-sm" id="btnBindFromBm" type="button">CF 认证防丢失</button>
+                </div>
+            </div>
+
+            <div class="bm-status-banner" id="bmAuthBanner"></div>
+            <div class="problem-list" id="bookmarksList"></div>
+        </section>
+    </main>
+
+    <!-- 底部说明 -->
+    <footer class="footer">
+        <div class="footer-inner">
+            <span>CF-Recommender · MAP-IRT + ItemCF 推荐引擎 · PostgreSQL + Redis 云端同步</span>
+            <span>
+                <a href="/codeforces.user.js" target="_blank">下载油猴插件 v5.1</a> ·
+                <a href="https://github.com/233zhang711/cf-recommender" target="_blank" rel="noopener">GitHub</a>
+            </span>
+        </div>
+    </footer>
+
+    <!-- CF 账号 CE 无密码认证 / 账户管理弹窗 -->
+    <div class="modal-backdrop" id="authModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+            <div class="modal-head">
+                <h2 id="authModalTitle">CF 账号无密码认证</h2>
+                <button class="modal-close" id="btnCloseAuthModal" type="button" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body" id="authModalBody">
+                <!-- 已登录信息区 -->
+                <div id="authVerifiedBox" hidden>
+                    <div class="verified-hero">
+                        <div class="verified-badge">✓ 已通过 Codeforces 归属认证</div>
+                        <div class="verified-handle" id="verifiedHandleDisplay"></div>
+                        <div class="verified-meta" id="verifiedMetaDisplay"></div>
+                    </div>
+                    <p class="modal-tip">你的云端补题本、题解笔记和跳过记录已与该 CF 账号强绑定。换电脑或在油猴插件里再次认证，即可立即同步所有数据。</p>
+                    <div class="modal-actions-row">
+                        <button class="btn btn-secondary" id="btnReverifyOther" type="button">切换其他 CF 账号</button>
+                        <button class="btn btn-danger-ghost" id="btnLogoutDevice" type="button">退出当前设备</button>
+                    </div>
+                </div>
+
+                <!-- CE 认证步骤 1：输入 Handle -->
+                <div id="authStep1">
+                    <p class="modal-tip">无需注册账号密码！只需向指定题提交一发 <strong>Compilation Error</strong>，服务端验证后即永久绑定你的 CF 账号（优先挑选你已 AC 的题目，零罚时、不污染做题记录）。</p>
+                    <div class="field">
+                        <label for="ceHandleInput">你的 Codeforces 用户名</label>
+                        <div class="input-group">
+                            <input id="ceHandleInput" type="text" placeholder="输入 CF Handle（如 tourist）" autocomplete="off">
+                            <button class="btn btn-primary" id="btnStartChallenge" type="button">获取验证题</button>
+                        </div>
+                    </div>
+                    <div class="modal-err" id="authErr1" hidden></div>
+                </div>
+
+                <!-- CE 认证步骤 2：交一发 CE 并核验 -->
+                <div id="authStep2" hidden>
+                    <div class="challenge-card">
+                        <div class="challenge-row">
+                            <span>认证账号：</span>
+                            <strong id="chHandle"></strong>
+                        </div>
+                        <div class="challenge-row">
+                            <span>指定验证题：</span>
+                            <a id="chProblemLink" href="#" target="_blank" rel="noopener"></a>
+                        </div>
+                        <div class="challenge-row">
+                            <span>剩余有效时间：</span>
+                            <strong id="chTimer" class="mono">05:00</strong>
+                        </div>
+                    </div>
+
+                    <div class="snippet-wrap">
+                        <div class="snippet-head">
+                            <span>第 1 步：复制下面这段必定 CE 的代码</span>
+                            <button class="btn btn-ghost btn-sm" id="btnCopyCeSnippet" type="button">一键复制</button>
+                        </div>
+                        <pre class="snippet-code" id="chSnippet"></pre>
+                    </div>
+
+                    <div class="challenge-steps-actions">
+                        <a class="btn btn-secondary" id="chSubmitBtn" href="#" target="_blank" rel="noopener">第 2 步：去 Codeforces 提交 CE ↗</a>
+                        <button class="btn btn-primary" id="btnVerifyChallenge" type="button">第 3 步：我已提交，立即验证</button>
+                    </div>
+                    <div class="modal-err" id="authErr2" hidden></div>
+                    <div class="modal-link-row">
+                        <button class="text-link-btn" id="btnBackStep1" type="button">← 换一个账号</button>
+                    </div>
+                </div>
+
+                <!-- 折叠高级区：手动 Sync Key -->
+                <details class="advanced-sync">
+                    <summary>高级选项：手动查看 / 导入 Sync Key（兼容旧设备）</summary>
+                    <div class="advanced-sync-body">
+                        <div class="input-group">
+                            <input id="syncKeyInput" type="text" placeholder="当前 Sync Key 或粘贴其他设备的 Key">
+                            <button class="btn btn-ghost btn-sm" id="btnCopySyncKey" type="button">复制</button>
+                            <button class="btn btn-secondary btn-sm" id="btnImportSyncKey" type="button">导入</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+        </div>
+    </div>
+
+    <!-- 全局 Toast -->
+    <div class="toast-stack" id="toastStack"></div>
+
+    <script src="/app.js?v=1.0"></script>
+</body>
+</html>

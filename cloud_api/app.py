@@ -1,11 +1,15 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import string
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 import redis
@@ -16,7 +20,16 @@ from pydantic import BaseModel, Field
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 ROOM_TTL_SECONDS = 24 * 3600
+CHALLENGE_TTL_SECONDS = 300
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 排除易混淆字符 0/O/1/I
+HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+CLASSIC_CE_PROBLEMS = [
+    (4, "A", "Watermelon"),
+    (71, "A", "Way Too Long Words"),
+    (231, "A", "Team"),
+    (1, "A", "Theatre Square"),
+    (50, "A", "Domino piling"),
+]
 
 redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=3)
 
@@ -31,6 +44,13 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def extract_bearer_token(authorization: Optional[str]) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        return ""
+    raw = authorization[7:].strip()
+    return raw if len(raw) >= 16 else ""
+
+
 def init_schema() -> None:
     with get_db() as conn:
         with conn.cursor() as cur:
@@ -40,9 +60,37 @@ def init_schema() -> None:
                     id TEXT PRIMARY KEY,
                     cf_handle TEXT NOT NULL DEFAULT '',
                     token_hash TEXT UNIQUE NOT NULL,
+                    verified_handle TEXT NOT NULL DEFAULT '',
+                    verified_handle_lower TEXT,
+                    verified_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_handle TEXT NOT NULL DEFAULT '';
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_handle_lower TEXT;
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_verified_handle_lower
+                    ON accounts (verified_handle_lower)
+                    WHERE verified_handle_lower IS NOT NULL AND verified_handle_lower <> '';
+
+                CREATE TABLE IF NOT EXISTS account_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    device_label TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_account_tokens_account_id
+                    ON account_tokens (account_id);
+
+                INSERT INTO account_tokens (token_hash, account_id, device_label)
+                SELECT token_hash, id, 'legacy'
+                FROM accounts
+                WHERE token_hash IS NOT NULL AND token_hash <> ''
+                ON CONFLICT (token_hash) DO NOTHING;
 
                 CREATE TABLE IF NOT EXISTS bookmarks (
                     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -68,6 +116,120 @@ def init_schema() -> None:
             )
 
 
+def find_account_by_raw_token(cur, raw_token: str) -> Optional[Dict[str, Any]]:
+    if not raw_token:
+        return None
+    th = hash_token(raw_token)
+    cur.execute(
+        """
+        SELECT a.id, a.cf_handle, a.verified_handle
+        FROM account_tokens t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE t.token_hash = %s
+        """,
+        (th,),
+    )
+    row = cur.fetchone()
+    if row:
+        cur.execute("UPDATE account_tokens SET last_used_at = NOW() WHERE token_hash = %s", (th,))
+        return {
+            "id": row[0],
+            "cf_handle": row[1] or "",
+            "verified_handle": row[2] or "",
+            "is_verified": bool(row[2]),
+            "token_hash": th,
+        }
+    return None
+
+
+def issue_device_token(cur, account_id: str, device_label: str = "web") -> str:
+    raw_token = f"cfrec_{secrets.token_urlsafe(24)}"
+    th = hash_token(raw_token)
+    cur.execute(
+        """
+        INSERT INTO account_tokens (token_hash, account_id, device_label)
+        VALUES (%s, %s, %s)
+        """,
+        (th, account_id, (device_label or "web")[:32]),
+    )
+    return raw_token
+
+
+def fetch_cf_api_json(endpoint: str, params: Dict[str, Any], timeout: int = 10) -> Dict[str, Any]:
+    qs = urllib.parse.urlencode(params)
+    url = f"https://codeforces.com/api/{endpoint}?{qs}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "cf-recommender-cloud-api/1.1",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("comment"):
+                raise HTTPException(status_code=400, detail=f"Codeforces 返回错误: {parsed['comment']}")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+        raise HTTPException(status_code=502, detail=f"Codeforces API 请求失败 (HTTP {e.code})")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"无法连接 Codeforces API，请稍后重试 ({type(e).__name__})")
+
+    try:
+        data = json.loads(raw)
+    except Exception:
+        raise HTTPException(status_code=502, detail="Codeforces API 响应解析失败")
+
+    if not isinstance(data, dict) or data.get("status") != "OK":
+        comment = data.get("comment", "未知错误") if isinstance(data, dict) else "未知错误"
+        raise HTTPException(status_code=400, detail=f"Codeforces API 错误: {comment}")
+    return data
+
+
+def pick_ce_challenge_problem(submissions: List[Dict[str, Any]]) -> Tuple[int, str, str, int]:
+    """优先挑选用户已 AC 的题目，避免污染未 AC 题目的 Attempted 状态。"""
+    solved_map: Dict[str, Tuple[int, str, str]] = {}
+    latest_ce_by_pid: Dict[str, int] = {}
+
+    for sub in submissions:
+        if not isinstance(sub, dict):
+            continue
+        prob = sub.get("problem") or {}
+        cid = prob.get("contestId")
+        idx = str(prob.get("index") or "").strip()
+        if not isinstance(cid, int) or cid <= 0 or cid >= 100000 or not idx:
+            continue
+        pid = f"{cid}{idx}"
+        verdict = sub.get("verdict")
+        sub_id = int(sub.get("id") or 0)
+        if verdict == "COMPILATION_ERROR" and sub_id > latest_ce_by_pid.get(pid, 0):
+            latest_ce_by_pid[pid] = sub_id
+        if verdict == "OK" and pid not in solved_map:
+            solved_map[pid] = (cid, idx, str(prob.get("name") or pid))
+
+    for cid, idx, name in CLASSIC_CE_PROBLEMS:
+        pid = f"{cid}{idx}"
+        if pid in solved_map:
+            scid, sidx, sname = solved_map[pid]
+            return scid, sidx, sname, latest_ce_by_pid.get(pid, 0)
+
+    if solved_map:
+        first_pid = next(iter(solved_map.keys()))
+        scid, sidx, sname = solved_map[first_pid]
+        return scid, sidx, sname, latest_ce_by_pid.get(first_pid, 0)
+
+    cid, idx, name = CLASSIC_CE_PROBLEMS[0]
+    return cid, idx, name, latest_ce_by_pid.get(f"{cid}{idx}", 0)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_schema()
@@ -76,7 +238,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="cf-recommender Cloud API",
-    version="1.0.0",
+    version="1.1.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -92,24 +254,30 @@ app.add_middleware(
 
 
 def require_account(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing Bearer sync token")
-    raw = authorization[7:].strip()
-    if len(raw) < 16:
-        raise HTTPException(status_code=401, detail="Invalid sync token")
-    th = hash_token(raw)
+    raw = extract_bearer_token(authorization)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Missing or invalid Bearer sync token")
     with get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, cf_handle FROM accounts WHERE token_hash = %s", (th,))
-            row = cur.fetchone()
-            if not row:
+            acc = find_account_by_raw_token(cur, raw)
+            if not acc:
                 raise HTTPException(status_code=401, detail="Unknown or expired sync token")
-            return {"id": row[0], "cf_handle": row[1]}
+            return acc
 
 
 # ==================== 请求模型 ====================
 class AuthInitReq(BaseModel):
     cf_handle: str = Field(default="", max_length=64)
+    device_label: str = Field(default="web", max_length=32)
+
+
+class CfChallengeReq(BaseModel):
+    handle: str = Field(..., min_length=1, max_length=64)
+
+
+class CfVerifyReq(BaseModel):
+    challenge_id: str = Field(..., min_length=8, max_length=64)
+    device_label: str = Field(default="web", max_length=32)
 
 
 class BookmarkUpsertReq(BaseModel):
@@ -156,37 +324,287 @@ def health():
     return {"status": "ok", "postgres": True, "redis": bool(pong)}
 
 
-# ==================== 零门槛 Sync Token 鉴权 ====================
+# ==================== 账户与多设备 Sync Token 鉴权 ====================
 @app.post("/api/v1/auth/init")
 def auth_init(req: AuthInitReq, authorization: Optional[str] = Header(default=None)):
-    # 若已带有效 Token，直接复用并更新 handle
-    if authorization and authorization.startswith("Bearer "):
-        raw = authorization[7:].strip()
-        if len(raw) >= 16:
-            th = hash_token(raw)
-            with get_db() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT id, cf_handle FROM accounts WHERE token_hash = %s", (th,))
-                    row = cur.fetchone()
-                    if row:
-                        handle = req.cf_handle.strip() or row[1]
-                        if handle != row[1]:
-                            cur.execute(
-                                "UPDATE accounts SET cf_handle = %s, updated_at = NOW() WHERE id = %s",
-                                (handle, row[0]),
-                            )
-                        return {"account_id": row[0], "cf_handle": handle, "token": raw, "reused": True}
-
-    account_id = f"acc_{secrets.token_hex(8)}"
-    raw_token = f"cfrec_{secrets.token_urlsafe(24)}"
-    th = hash_token(raw_token)
+    raw = extract_bearer_token(authorization)
     with get_db() as conn:
         with conn.cursor() as cur:
+            if raw:
+                acc = find_account_by_raw_token(cur, raw)
+                if acc:
+                    handle = req.cf_handle.strip() or acc["cf_handle"]
+                    if handle != acc["cf_handle"] and not acc["is_verified"]:
+                        cur.execute(
+                            "UPDATE accounts SET cf_handle = %s, updated_at = NOW() WHERE id = %s",
+                            (handle, acc["id"]),
+                        )
+                    return {
+                        "account_id": acc["id"],
+                        "cf_handle": acc["verified_handle"] or handle,
+                        "verified_handle": acc["verified_handle"],
+                        "is_verified": acc["is_verified"],
+                        "token": raw,
+                        "reused": True,
+                    }
+
+            account_id = f"acc_{secrets.token_hex(8)}"
+            raw_token = f"cfrec_{secrets.token_urlsafe(24)}"
+            th = hash_token(raw_token)
+            clean_handle = req.cf_handle.strip()
             cur.execute(
                 "INSERT INTO accounts (id, cf_handle, token_hash) VALUES (%s, %s, %s)",
-                (account_id, req.cf_handle.strip(), th),
+                (account_id, clean_handle, th),
             )
-    return {"account_id": account_id, "cf_handle": req.cf_handle.strip(), "token": raw_token, "reused": False}
+            cur.execute(
+                "INSERT INTO account_tokens (token_hash, account_id, device_label) VALUES (%s, %s, %s)",
+                (th, account_id, (req.device_label or "web")[:32]),
+            )
+    return {
+        "account_id": account_id,
+        "cf_handle": clean_handle,
+        "verified_handle": "",
+        "is_verified": False,
+        "token": raw_token,
+        "reused": False,
+    }
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(account: Dict[str, Any] = Depends(require_account)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM account_tokens WHERE account_id = %s", (account["id"],))
+            device_count = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM bookmarks WHERE account_id = %s", (account["id"],))
+            bookmark_count = int(cur.fetchone()[0])
+    return {
+        "account_id": account["id"],
+        "cf_handle": account["verified_handle"] or account["cf_handle"],
+        "verified_handle": account["verified_handle"],
+        "is_verified": account["is_verified"],
+        "device_count": device_count,
+        "bookmark_count": bookmark_count,
+    }
+
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(account: Dict[str, Any] = Depends(require_account)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM account_tokens WHERE token_hash = %s", (account["token_hash"],))
+    return {"ok": True}
+
+
+# ==================== Codeforces CE 无密码归属认证 ====================
+@app.post("/api/v1/auth/cf/challenge")
+def cf_auth_challenge(req: CfChallengeReq):
+    raw_handle = req.handle.strip()
+    if not HANDLE_RE.match(raw_handle):
+        raise HTTPException(status_code=400, detail="请输入有效的 Codeforces 用户名")
+
+    # 1. 验证 CF 用户名真实存在并获取规范大小写
+    info_data = fetch_cf_api_json("user.info", {"handles": raw_handle}, timeout=10)
+    users = info_data.get("result") or []
+    if not users or not isinstance(users[0], dict):
+        raise HTTPException(status_code=404, detail=f"未找到 Codeforces 用户 {raw_handle}")
+    user_info = users[0]
+    canonical_handle = str(user_info.get("handle") or raw_handle)
+    avatar = str(user_info.get("titlePhoto") or user_info.get("avatar") or "")
+    rating = int(user_info.get("rating") or 0)
+
+    # 2. 拉取近期提交，优先挑选该用户已 AC 的题目交 CE（零污染、零罚时）
+    recent_subs: List[Dict[str, Any]] = []
+    try:
+        st_data = fetch_cf_api_json("user.status", {"handle": canonical_handle, "from": 1, "count": 40}, timeout=8)
+        if isinstance(st_data.get("result"), list):
+            recent_subs = st_data["result"]
+    except HTTPException:
+        recent_subs = []
+
+    contest_id, index, problem_name, baseline_ce_id = pick_ce_challenge_problem(recent_subs)
+    problem_id = f"{contest_id}{index}"
+    challenge_id = secrets.token_hex(12)
+    now_ts = int(time.time())
+    ce_snippet = f"// CF-Recommender Auth #{challenge_id[:8]}\nINTENTIONAL_COMPILATION_ERROR_FOR_AUTH;"
+
+    payload = {
+        "challenge_id": challenge_id,
+        "handle": canonical_handle,
+        "handle_lower": canonical_handle.lower(),
+        "avatar": avatar,
+        "rating": rating,
+        "contest_id": contest_id,
+        "index": index,
+        "problem_id": problem_id,
+        "problem_name": problem_name,
+        "baseline_ce_id": baseline_ce_id,
+        "created_at": now_ts,
+        "expires_at": now_ts + CHALLENGE_TTL_SECONDS,
+    }
+    redis_client.setex(f"cf:auth:challenge:{challenge_id}", CHALLENGE_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
+
+    return {
+        "challenge_id": challenge_id,
+        "handle": canonical_handle,
+        "avatar": avatar,
+        "rating": rating,
+        "problem_id": problem_id,
+        "problem_name": problem_name,
+        "problem_url": f"https://codeforces.com/problemset/problem/{contest_id}/{index}",
+        "submit_url": f"https://codeforces.com/problemset/submit/{contest_id}/{index}",
+        "ce_snippet": ce_snippet,
+        "expires_in": CHALLENGE_TTL_SECONDS,
+    }
+
+
+@app.post("/api/v1/auth/cf/verify")
+def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(default=None)):
+    key = f"cf:auth:challenge:{req.challenge_id.strip()}"
+    raw_challenge = redis_client.get(key)
+    if not raw_challenge:
+        raise HTTPException(status_code=400, detail="认证挑战不存在或已过期（5 分钟有效），请重新发起")
+
+    challenge = json.loads(raw_challenge)
+    handle = challenge["handle"]
+    handle_lower = challenge["handle_lower"]
+    target_cid = int(challenge["contest_id"])
+    target_idx = str(challenge["index"])
+    baseline_ce_id = int(challenge.get("baseline_ce_id") or 0)
+    min_ts = int(challenge["created_at"]) - 30
+
+    # 由服务端亲自查询 Codeforces API，杜绝前端伪造
+    st_data = fetch_cf_api_json("user.status", {"handle": handle, "from": 1, "count": 15}, timeout=10)
+    subs = st_data.get("result") or []
+
+    matched_sub_id = 0
+    saw_pending = False
+    for sub in subs:
+        if not isinstance(sub, dict):
+            continue
+        prob = sub.get("problem") or {}
+        if int(prob.get("contestId") or 0) != target_cid or str(prob.get("index") or "") != target_idx:
+            continue
+        sub_id = int(sub.get("id") or 0)
+        sub_ts = int(sub.get("creationTimeSeconds") or 0)
+        if sub_id <= baseline_ce_id or sub_ts < min_ts:
+            continue
+        verdict = sub.get("verdict")
+        if verdict == "COMPILATION_ERROR":
+            matched_sub_id = sub_id
+            break
+        if verdict in (None, "", "TESTING"):
+            saw_pending = True
+
+    if not matched_sub_id:
+        if saw_pending:
+            raise HTTPException(
+                status_code=409,
+                detail=f"检测到 {handle} 在 {target_cid}{target_idx} 的新提交仍在评测中，请 3 秒后再点一次验证",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"暂未检测到 {handle} 在 {target_cid}{target_idx} 的新 Compilation Error 提交（请确认已提交无法编译的代码，若刚提交请等 3 秒重试）",
+        )
+
+    # 核验成功，立即销毁一次性挑战
+    redis_client.delete(key)
+
+    caller_raw = extract_bearer_token(authorization)
+    merged_from_anon = False
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            caller_acc = find_account_by_raw_token(cur, caller_raw) if caller_raw else None
+
+            cur.execute(
+                "SELECT id, verified_handle FROM accounts WHERE verified_handle_lower = %s",
+                (handle_lower,),
+            )
+            existing_verified = cur.fetchone()
+
+            if existing_verified:
+                target_account_id = existing_verified[0]
+                # 更新大小写规范
+                if existing_verified[1] != handle:
+                    cur.execute(
+                        "UPDATE accounts SET cf_handle = %s, verified_handle = %s, updated_at = NOW() WHERE id = %s",
+                        (handle, handle, target_account_id),
+                    )
+                # 如果当前设备已有未绑定的匿名补题本，无损合并到已认证账号下
+                if caller_acc and not caller_acc["is_verified"] and caller_acc["id"] != target_account_id:
+                    anon_id = caller_acc["id"]
+                    cur.execute(
+                        """
+                        INSERT INTO bookmarks (account_id, problem_id, title, url, rating, solved, tags_json, note, created_at, updated_at)
+                        SELECT %s, problem_id, title, url, rating, solved, tags_json, note, created_at, updated_at
+                        FROM bookmarks
+                        WHERE account_id = %s
+                        ON CONFLICT (account_id, problem_id) DO UPDATE SET
+                            note = CASE WHEN bookmarks.note = '' AND EXCLUDED.note <> '' THEN EXCLUDED.note ELSE bookmarks.note END
+                        """,
+                        (target_account_id, anon_id),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO skips (account_id, problem_id, created_at)
+                        SELECT %s, problem_id, created_at
+                        FROM skips
+                        WHERE account_id = %s
+                        ON CONFLICT DO NOTHING
+                        """,
+                        (target_account_id, anon_id),
+                    )
+                    merged_from_anon = True
+
+                new_token = issue_device_token(cur, target_account_id, req.device_label)
+                mode = "login"
+            else:
+                if caller_acc and not caller_acc["is_verified"]:
+                    # 直接把当前匿名账号升级为已认证 CF 账号，老数据原地保留
+                    target_account_id = caller_acc["id"]
+                    cur.execute(
+                        """
+                        UPDATE accounts
+                        SET cf_handle = %s,
+                            verified_handle = %s,
+                            verified_handle_lower = %s,
+                            verified_at = NOW(),
+                            updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (handle, handle, handle_lower, target_account_id),
+                    )
+                    new_token = caller_raw or issue_device_token(cur, target_account_id, req.device_label)
+                    mode = "bound"
+                else:
+                    target_account_id = f"acc_{secrets.token_hex(8)}"
+                    new_token = f"cfrec_{secrets.token_urlsafe(24)}"
+                    th = hash_token(new_token)
+                    cur.execute(
+                        """
+                        INSERT INTO accounts (id, cf_handle, token_hash, verified_handle, verified_handle_lower, verified_at)
+                        VALUES (%s, %s, %s, %s, %s, NOW())
+                        """,
+                        (target_account_id, handle, th, handle, handle_lower),
+                    )
+                    cur.execute(
+                        "INSERT INTO account_tokens (token_hash, account_id, device_label) VALUES (%s, %s, %s)",
+                        (th, target_account_id, (req.device_label or "web")[:32]),
+                    )
+                    mode = "created"
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "merged_from_anon": merged_from_anon,
+        "account_id": target_account_id,
+        "cf_handle": handle,
+        "verified_handle": handle,
+        "is_verified": True,
+        "submission_id": matched_sub_id,
+        "token": new_token,
+    }
 
 
 # ==================== 云端收藏夹 / 补题本（PostgreSQL） ====================

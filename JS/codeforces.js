@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      5.0
-// @description  原生融入 Codeforces 的全栈智能训练工作台（云端收藏补题本与笔记、Redis 6位模拟赛房间与队内首杀、MAP-IRT 能力雷达、相似题、赛后补题）
+// @version      5.1
+// @description  原生融入 Codeforces 的全栈智能训练工作台（CF CE无密码认证、云端补题本与独立网页版实时互通、Redis 6位模拟赛房间与队内首杀、MAP-IRT 能力雷达、相似题、赛后补题）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
@@ -1793,6 +1793,9 @@
         similarLoading: false,
         similarList: [],
         cloudToken: '',
+        verifiedHandle: '',
+        isVerified: false,
+        ceChallenge: null,
         bookmarks: [],
         bookmarkFilter: 'all',
         activeRoom: null,
@@ -2004,10 +2007,13 @@
 
     async function ensureCloudToken() {
         const res = await requestCloudApi('POST', '/api/v1/auth/init', {
-            cf_handle: getActivePersonalHandle()
+            cf_handle: getActivePersonalHandle(),
+            device_label: 'tampermonkey'
         }, Boolean(state.cloudToken));
         if (res.ok && res.data && res.data.token) {
             state.cloudToken = res.data.token;
+            state.verifiedHandle = res.data.verified_handle || '';
+            state.isVerified = Boolean(res.data.is_verified);
             writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
             return state.cloudToken;
         }
@@ -2017,10 +2023,15 @@
     async function syncCloudUserData() {
         const token = await ensureCloudToken();
         if (!token) return;
-        const [bmRes, skipRes] = await Promise.all([
+        const [meRes, bmRes, skipRes] = await Promise.all([
+            requestCloudApi('GET', '/api/v1/auth/me'),
             requestCloudApi('GET', '/api/v1/bookmarks'),
             requestCloudApi('GET', '/api/v1/skips')
         ]);
+        if (meRes.ok && meRes.data) {
+            state.verifiedHandle = meRes.data.verified_handle || '';
+            state.isVerified = Boolean(meRes.data.is_verified);
+        }
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
             state.bookmarks = bmRes.data.bookmarks;
             saveBookmarksLocal();
@@ -2031,6 +2042,114 @@
             saveSkippedIds();
         }
         renderAll();
+    }
+
+    async function startCfCeChallengeInPlugin(rawHandle) {
+        const handle = String(rawHandle || getActivePersonalHandle() || '').trim();
+        if (!handle) {
+            showToast('请先登录 Codeforces 或输入 CF 用户名', 'error');
+            return;
+        }
+        const res = await requestCloudApi('POST', '/api/v1/auth/cf/challenge', { handle }, false);
+        if (!res.ok || !res.data || !res.data.challenge_id) {
+            showToast(res.error || '发起 CF CE 认证失败', 'error');
+            return;
+        }
+        state.ceChallenge = res.data;
+        renderCeAuthBox();
+        showToast(`已生成 ${res.data.problem_id} 验证题，请提交一发 CE 后点“立即验证”`, 'info');
+    }
+
+    async function verifyCfCeChallengeInPlugin() {
+        if (!state.ceChallenge || !state.ceChallenge.challenge_id) return;
+        const res = await requestCloudApi('POST', '/api/v1/auth/cf/verify', {
+            challenge_id: state.ceChallenge.challenge_id,
+            device_label: 'tampermonkey'
+        }, Boolean(state.cloudToken));
+        if (!res.ok || !res.data || !res.data.ok) {
+            showToast(res.error || '暂未检测到新的 CE 提交，请稍等 3 秒重试', 'error');
+            return;
+        }
+        state.cloudToken = res.data.token;
+        state.verifiedHandle = res.data.verified_handle || '';
+        state.isVerified = true;
+        state.ceChallenge = null;
+        writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
+        await syncCloudUserData();
+        renderCeAuthBox();
+        const mergedTip = res.data.merged_from_anon ? '（已自动合并本地临时补题本）' : '';
+        showToast(`✓ 已认证 CF 账号 ${state.verifiedHandle}，与独立网页版补题本实时互通${mergedTip}`, 'success');
+    }
+
+    function renderCeAuthBox() {
+        if (!workspaceEl) return;
+        const box = workspaceEl.querySelector('#cfrecCeAuthBox');
+        const bmAuthHint = workspaceEl.querySelector('#cfrecBmAuthStatus');
+        if (bmAuthHint) {
+            if (state.isVerified && state.verifiedHandle) {
+                bmAuthHint.innerHTML = `<span style="color:#059669;font-weight:700;">✓ 已认证 ${escapeHtml(state.verifiedHandle)} · 与网页版互通</span>`;
+            } else {
+                bmAuthHint.innerHTML = `<button type="button" id="cfrecOpenCeFromBm" class="cfrec-add-btn" style="padding:3px 10px;font-size:11.5px;">CF 交 CE 绑定账号（防丢失/网页互通）</button>`;
+                const btn = bmAuthHint.querySelector('#cfrecOpenCeFromBm');
+                if (btn) {
+                    btn.addEventListener('click', () => {
+                        state.settingsOpen = true;
+                        workspaceEl.querySelector('#cfrecSettingsBtn').classList.add('active');
+                        workspaceEl.querySelector('#cfrecSettingsDrawer').classList.add('open');
+                        renderCeAuthBox();
+                    });
+                }
+            }
+        }
+        if (!box) return;
+        const defaultHandle = getActivePersonalHandle() || state.verifiedHandle || '';
+        if (state.ceChallenge) {
+            const ch = state.ceChallenge;
+            box.innerHTML = `
+                <div style="display:flex;flex-direction:column;gap:8px;width:100%;padding:10px 12px;border-radius:9px;background:#eff6ff;border:1px solid #bfdbfe;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                        <span><strong>CF CE 认证中（${escapeHtml(ch.handle)}）</strong> · 请在 5 分钟内向 <a href="${escapeHtml(ch.submit_url)}" target="_blank" rel="noopener" style="font-weight:700;color:#1d4ed8;">${escapeHtml(ch.problem_id)} ${escapeHtml(ch.problem_name)}</a> 提交一发 Compilation Error：</span>
+                        <button type="button" id="cfrecCancelCeBtn" class="cfrec-ghost-btn" style="padding:3px 8px;font-size:11px;">取消</button>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <code style="background:#0f172a;color:#e2e8f0;padding:4px 8px;border-radius:6px;font-size:11.5px;">${escapeHtml(ch.ce_snippet.replace(/\n/g, ' '))}</code>
+                        <button type="button" id="cfrecCopyCeBtn" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11.5px;">${ICONS.copy} 复制 CE 代码</button>
+                        <a href="${escapeHtml(ch.submit_url)}" target="_blank" rel="noopener" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11.5px;">打开提交页 ↗</a>
+                        <button type="button" id="cfrecVerifyCeBtn" class="cfrec-add-btn" style="padding:5px 12px;font-size:12px;">我已提交，立即验证</button>
+                    </div>
+                </div>
+            `;
+            box.querySelector('#cfrecCopyCeBtn').addEventListener('click', () => {
+                try { navigator.clipboard.writeText(ch.ce_snippet); } catch (_) {}
+                showToast('已复制 CE 验证代码', 'success');
+            });
+            box.querySelector('#cfrecVerifyCeBtn').addEventListener('click', verifyCfCeChallengeInPlugin);
+            box.querySelector('#cfrecCancelCeBtn').addEventListener('click', () => {
+                state.ceChallenge = null;
+                renderCeAuthBox();
+            });
+            return;
+        }
+        if (state.isVerified && state.verifiedHandle) {
+            box.innerHTML = `
+                <span style="color:#059669;font-weight:700;">✓ 已通过 CF 归属认证：${escapeHtml(state.verifiedHandle)}</span>
+                <a href="${escapeHtml(getBackendUrl())}/" target="_blank" rel="noopener" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11.5px;">打开独立网页版 ↗</a>
+                <button type="button" id="cfrecSwitchCeBtn" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11.5px;">切换 / 重新认证 CF 账号</button>
+            `;
+            box.querySelector('#cfrecSwitchCeBtn').addEventListener('click', () => {
+                state.isVerified = false;
+                renderCeAuthBox();
+            });
+            return;
+        }
+        box.innerHTML = `
+            <span><strong>CF 无密码归属认证</strong>（与独立网页版互通，丢密钥也能找回）：</span>
+            <input id="cfrecCeHandleInput" type="text" value="${escapeHtml(defaultHandle)}" placeholder="输入 CF Handle" style="max-width:170px;" />
+            <button type="button" id="cfrecStartCeBtn" class="cfrec-add-btn" style="padding:5px 12px;font-size:12px;">交一发 CE 绑定账号</button>
+            <a href="${escapeHtml(getBackendUrl())}/" target="_blank" rel="noopener" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11.5px;">打开独立网页版 ↗</a>
+        `;
+        const hInput = box.querySelector('#cfrecCeHandleInput');
+        box.querySelector('#cfrecStartCeBtn').addEventListener('click', () => startCfCeChallengeInPlugin(hInput.value));
     }
 
     async function toggleBookmarkProblem(problem) {
@@ -3731,8 +3850,9 @@
                     <span id="cfrecSkippedMeta" style="color:#64748b;"></span>
                     <button id="cfrecClearSkippedBtn" class="cfrec-ghost-btn">清空跳过列表</button>
                 </div>
+                <div class="cfrec-settings-row" id="cfrecCeAuthBox"></div>
                 <div class="cfrec-settings-row">
-                    <span><strong>云端同步密钥</strong>（用于跨设备同步补题本/笔记/跳过）：</span>
+                    <span><strong>云端同步密钥</strong>（高级备用，用于手动跨设备同步）：</span>
                     <input id="cfrecCloudTokenInput" type="text" value="${escapeHtml(state.cloudToken)}" placeholder="自动生成中..." />
                     <button id="cfrecCopyTokenBtn" class="cfrec-ghost-btn">${ICONS.copy} 复制密钥</button>
                     <button id="cfrecImportTokenBtn" class="cfrec-ghost-btn">导入密钥并同步</button>
@@ -3792,7 +3912,10 @@
                 </div>
 
                 <div id="cfrecBmToolbar" class="cfrec-bm-toolbar">
-                    <span>★ 云端补题本（PostgreSQL 持久同步，写完笔记失焦或回车自动保存）</span>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span>★ 云端补题本（写完笔记失焦或回车自动保存）</span>
+                        <span id="cfrecBmAuthStatus"></span>
+                    </div>
                     <div class="cfrec-segmented" id="cfrecBmFilterSeg">
                         <button type="button" class="cfrec-seg-btn" data-bm-filter="all">全部</button>
                         <button type="button" class="cfrec-seg-btn" data-bm-filter="todo">待补题</button>
@@ -4120,6 +4243,7 @@
         syncGuestPresetChips();
         syncHotTagChips();
         renderTeamRoster();
+        renderCeAuthBox();
     }
 
     function renderTeamRoster() {
@@ -4271,6 +4395,7 @@
                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                             <span class="cfrec-room-code-pill">${ICONS.trophy} 房间 ${escapeHtml(rm.code)}</span>
                             <button type="button" id="cfrecCopyRoomCodeBtn" class="cfrec-ghost-btn" style="padding:4px 8px;font-size:11px;">${ICONS.copy} 复制码</button>
+                            <button type="button" id="cfrecCopyRoomWebUrlBtn" class="cfrec-ghost-btn" style="padding:4px 8px;font-size:11px;">复制网页直链</button>
                             <span class="cfrec-room-timer">${ICONS.clock} <span id="cfrecRoomTimerText">${escapeHtml(formatCountdownText(rm))}</span></span>
                             <span style="font-weight:700;">全队进度 ${solvedP} / ${totalP}</span>
                         </div>
@@ -4284,6 +4409,11 @@
                 roomBar.querySelector('#cfrecCopyRoomCodeBtn').addEventListener('click', () => {
                     try { navigator.clipboard.writeText(rm.code); } catch (_) {}
                     showToast(`已复制房间码 ${rm.code}，发给队友即可同步题单`, 'success');
+                });
+                roomBar.querySelector('#cfrecCopyRoomWebUrlBtn').addEventListener('click', () => {
+                    const shareUrl = `${getBackendUrl()}/?room=${encodeURIComponent(rm.code)}`;
+                    try { navigator.clipboard.writeText(shareUrl); } catch (_) {}
+                    showToast(`已复制网页版直链（免装插件可直接打开）：${shareUrl}`, 'success');
                 });
                 const startBtn = roomBar.querySelector('#cfrecStartRoomBtn');
                 if (startBtn) startBtn.addEventListener('click', startActiveRoomCountdown);
