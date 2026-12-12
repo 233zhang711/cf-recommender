@@ -12,6 +12,103 @@
 #include "strategy/strategy.h"
 
 namespace suggest {
+namespace {
+
+// 解析前端分流上报的轻量用户画像摘要（由用户浏览器直连 CF API 提取，减轻服务器单 IP 限流压力）
+std::shared_ptr<UserProfile> ParseClientProfile(const butil::rapidjson::Value& obj,
+                                                const std::string& fallback_handle) {
+    if (!obj.IsObject()) {
+        return nullptr;
+    }
+    auto prof = std::make_shared<UserProfile>();
+    prof->handle = fallback_handle;
+    if (obj.HasMember("handle") && obj["handle"].IsString()) {
+        std::string h = obj["handle"].GetString();
+        if (!h.empty()) {
+            prof->handle = std::move(h);
+        }
+    }
+    prof->updated_at = std::time(nullptr);
+
+    if (obj.HasMember("solved_ids") && obj["solved_ids"].IsArray()) {
+        const auto& arr = obj["solved_ids"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsString()) prof->solved_ids.insert(arr[i].GetString());
+        }
+    }
+    if (obj.HasMember("solved_exact_titles") && obj["solved_exact_titles"].IsArray()) {
+        const auto& arr = obj["solved_exact_titles"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsString()) {
+                prof->solved_exact_titles.insert(NormalizeExactTitle(arr[i].GetString()));
+            }
+        }
+    }
+    if (obj.HasMember("solved_base_title_max_rating") &&
+        obj["solved_base_title_max_rating"].IsObject()) {
+        const auto& m = obj["solved_base_title_max_rating"];
+        for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+            if (it->value.IsInt()) {
+                prof->solved_base_title_max_rating[NormalizeBaseTitle(it->name.GetString())] =
+                    it->value.GetInt();
+            }
+        }
+    }
+    if (obj.HasMember("recent_solved_ids") && obj["recent_solved_ids"].IsArray()) {
+        const auto& arr = obj["recent_solved_ids"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size() && i < 15; ++i) {
+            if (arr[i].IsString()) prof->recent_solved_ids.push_back(arr[i].GetString());
+        }
+    }
+
+    auto parse_int_map = [&](const char* key, std::unordered_map<std::string, int>& dst) {
+        if (obj.HasMember(key) && obj[key].IsObject()) {
+            const auto& m = obj[key];
+            for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+                if (it->value.IsInt()) dst[it->name.GetString()] = it->value.GetInt();
+            }
+        }
+    };
+    parse_int_map("solved_tag_counts", prof->solved_tag_counts);
+    parse_int_map("attempted_tag_counts", prof->attempted_tag_counts);
+    parse_int_map("failed_only_tag_counts", prof->failed_only_tag_counts);
+    parse_int_map("recent_tag_counts", prof->recent_tag_counts);
+
+    auto parse_obs_map = [&](const char* key,
+                             std::unordered_map<std::string, std::vector<RatedObs>>& dst_obs,
+                             std::unordered_map<std::string, std::vector<int>>& dst_ratings) {
+        if (!obj.HasMember(key) || !obj[key].IsObject()) return;
+        const auto& m = obj[key];
+        for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+            if (!it->value.IsArray()) continue;
+            auto& ovec = dst_obs[it->name.GetString()];
+            auto& rvec = dst_ratings[it->name.GetString()];
+            for (butil::rapidjson::SizeType i = 0; i < it->value.Size(); ++i) {
+                const auto& elem = it->value[i];
+                if (elem.IsArray() && elem.Size() >= 2 && elem[0].IsInt() && elem[1].IsNumber()) {
+                    int r = elem[0].GetInt();
+                    double w = std::clamp(elem[1].GetDouble(), 0.05, 1.0);
+                    if (r > 0) {
+                        ovec.push_back(RatedObs{r, w});
+                        rvec.push_back(r);
+                    }
+                } else if (elem.IsInt()) {
+                    int r = elem.GetInt();
+                    if (r > 0) {
+                        ovec.push_back(RatedObs{r, 1.0});
+                        rvec.push_back(r);
+                    }
+                }
+            }
+        }
+    };
+    parse_obs_map("tag_solved_obs", prof->tag_solved_obs, prof->tag_solved_ratings);
+    parse_obs_map("tag_failed_obs", prof->tag_failed_obs, prof->tag_failed_ratings);
+
+    return prof;
+}
+
+}  // namespace
 
 base::Status RecallProcessor::Exec(Context* ctx) {
     if (ctx == nullptr || !ctx->cf_problems) {
@@ -33,6 +130,7 @@ base::Status RecallProcessor::Exec(Context* ctx) {
     ctx->min_contest_id = 0;
 
     bool has_explicit_rating = false;
+    std::unordered_map<std::string, std::shared_ptr<UserProfile>> client_profiles_by_lower;
 
     if (!ctx->query.empty()) {
         butil::rapidjson::Document query_doc;
@@ -240,6 +338,27 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                     }
                 }
             }
+
+            // 前端分流上报的个人/队友画像摘要（命中后直接注入缓存并免去服务端拉取 CF API）
+            if (query_doc.HasMember("client_profile") && query_doc["client_profile"].IsObject()) {
+                auto cp = ParseClientProfile(query_doc["client_profile"], ctx->username);
+                if (cp && !cp->handle.empty()) {
+                    const std::string low = ToLowerAscii(cp->handle);
+                    UserProfileCache::Instance().PutExternalProfile(cp->handle, cp);
+                    client_profiles_by_lower[low] = std::move(cp);
+                }
+            }
+            if (query_doc.HasMember("client_profiles") && query_doc["client_profiles"].IsObject()) {
+                const auto& cps = query_doc["client_profiles"];
+                for (auto it = cps.MemberBegin(); it != cps.MemberEnd(); ++it) {
+                    auto cp = ParseClientProfile(it->value, it->name.GetString());
+                    if (cp && !cp->handle.empty()) {
+                        const std::string low = ToLowerAscii(cp->handle);
+                        UserProfileCache::Instance().PutExternalProfile(cp->handle, cp);
+                        client_profiles_by_lower[low] = std::move(cp);
+                    }
+                }
+            }
         }
     }
 
@@ -258,11 +377,22 @@ base::Status RecallProcessor::Exec(Context* ctx) {
         }
         ctx->excluded_problem_ids.insert(pid);
     }
-    // 并发拉取多名队员画像，将团队冷启动的外网 HTTP 延迟从 O(K) 降为 O(1)
+    // 优先复用前端分流上报的画像摘要，未命中部分走 bthread 并发查询 UserProfileCache
     std::vector<std::shared_ptr<const UserProfile>> fetched_profiles(handles_to_fetch.size());
-    if (handles_to_fetch.size() == 1) {
-        fetched_profiles[0] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[0]);
-    } else if (handles_to_fetch.size() > 1) {
+    std::vector<size_t> missing_indices;
+    for (size_t i = 0; i < handles_to_fetch.size(); ++i) {
+        auto cit = client_profiles_by_lower.find(ToLowerAscii(handles_to_fetch[i]));
+        if (cit != client_profiles_by_lower.end()) {
+            fetched_profiles[i] = cit->second;
+        } else {
+            missing_indices.push_back(i);
+        }
+    }
+
+    if (missing_indices.size() == 1) {
+        size_t idx = missing_indices[0];
+        fetched_profiles[idx] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[idx]);
+    } else if (missing_indices.size() > 1) {
         struct FetchArg {
             const std::string* handle;
             std::shared_ptr<const UserProfile>* out;
@@ -272,13 +402,14 @@ base::Status RecallProcessor::Exec(Context* ctx) {
             *(arg->out) = UserProfileCache::Instance().GetUserProfile(*(arg->handle));
             return nullptr;
         };
-        std::vector<FetchArg> args(handles_to_fetch.size());
-        std::vector<bthread_t> tids(handles_to_fetch.size(), 0);
-        for (size_t i = 0; i < handles_to_fetch.size(); ++i) {
-            args[i] = FetchArg{&handles_to_fetch[i], &fetched_profiles[i]};
-            if (bthread_start_background(&tids[i], nullptr, fetch_fn, &args[i]) != 0) {
-                tids[i] = 0;
-                fetched_profiles[i] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[i]);
+        std::vector<FetchArg> args(missing_indices.size());
+        std::vector<bthread_t> tids(missing_indices.size(), 0);
+        for (size_t k = 0; k < missing_indices.size(); ++k) {
+            size_t idx = missing_indices[k];
+            args[k] = FetchArg{&handles_to_fetch[idx], &fetched_profiles[idx]};
+            if (bthread_start_background(&tids[k], nullptr, fetch_fn, &args[k]) != 0) {
+                tids[k] = 0;
+                fetched_profiles[idx] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[idx]);
             }
         }
         for (bthread_t tid : tids) {

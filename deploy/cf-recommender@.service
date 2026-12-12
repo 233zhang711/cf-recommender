@@ -1,0 +1,21 @@
+[Unit]
+Description=cf-recommender bRPC Service (Slot %i)
+After=network-online.target redis-server.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/cf-recommender
+ExecStart=/opt/cf-recommender/bin/cf-recommender-%i --port=%i --config=/opt/cf-recommender/config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

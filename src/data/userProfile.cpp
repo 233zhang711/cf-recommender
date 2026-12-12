@@ -211,6 +211,38 @@ const std::vector<std::string>& GetPrerequisiteTags(const std::string& tag) {
 
 }  // namespace irt
 
+void UserProfileCache::InsertLocked(const std::string& cache_key,
+                                    std::shared_ptr<UserProfile> profile) {
+    auto it = cache_.find(cache_key);
+    if (it != cache_.end()) {
+        lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+        it->second.profile = std::move(profile);
+        return;
+    }
+
+    lru_order_.push_front(cache_key);
+    cache_[cache_key] = CacheEntry{std::move(profile), lru_order_.begin()};
+
+    while (cache_.size() > max_entries_ && !lru_order_.empty()) {
+        const std::string& victim = lru_order_.back();
+        cache_.erase(victim);
+        lru_order_.pop_back();
+    }
+}
+
+void UserProfileCache::PutExternalProfile(const std::string& handle,
+                                          std::shared_ptr<UserProfile> profile) {
+    if (handle.empty() || !profile) {
+        return;
+    }
+    if (profile->updated_at == 0) {
+        profile->updated_at = std::time(nullptr);
+    }
+    const std::string cache_key = ToLowerAscii(handle);
+    std::lock_guard<std::mutex> lock(mutex_);
+    InsertLocked(cache_key, std::move(profile));
+}
+
 std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::string& handle) {
     if (handle.empty()) {
         return nullptr;
@@ -221,26 +253,54 @@ std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::s
     const int ttl = Config::Instance().user_cache_ttl_sec();
 
     std::shared_ptr<UserProfile> stale_entry;
+    std::shared_ptr<InFlightCall> call;
+    bool is_leader = false;
+
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = cache_.find(cache_key);
         if (it != cache_.end()) {
-            if (ttl > 0 && (now - it->second->updated_at) < ttl) {
-                return it->second;
+            if (ttl > 0 && (now - it->second.profile->updated_at) < ttl) {
+                lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+                return it->second.profile;
             }
-            stale_entry = it->second;
+            stale_entry = it->second.profile;
+        }
+
+        // Singleflight：同 handle 并发未命中时只放行 1 个请求去拉 CF，其余线程复用结果
+        auto fit = in_flight_.find(cache_key);
+        if (fit != in_flight_.end()) {
+            call = fit->second;
+        } else {
+            call = std::make_shared<InFlightCall>();
+            in_flight_[cache_key] = call;
+            is_leader = true;
         }
     }
 
-    auto fresh = FetchFromCodeforces(handle);
-    if (fresh) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        cache_[cache_key] = fresh;
-        return fresh;
+    if (!is_leader) {
+        std::unique_lock<std::mutex> lk(call->mu);
+        call->cv.wait(lk, [&]() { return call->done; });
+        return call->result ? call->result : stale_entry;
     }
 
+    auto fresh = FetchFromCodeforces(handle);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (fresh) {
+            InsertLocked(cache_key, fresh);
+        }
+        in_flight_.erase(cache_key);
+    }
+    {
+        std::lock_guard<std::mutex> lk(call->mu);
+        call->result = fresh;
+        call->done = true;
+    }
+    call->cv.notify_all();
+
     // API 失败时优雅降级到旧缓存
-    return stale_entry;
+    return fresh ? fresh : stale_entry;
 }
 
 std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::string& handle) {

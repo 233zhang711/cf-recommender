@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cmath>
+#include <condition_variable>
 #include <ctime>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -80,24 +82,45 @@ const std::vector<std::string>& GetPrerequisiteTags(const std::string& tag);
 
 }  // namespace irt
 
-// 线程安全的用户做题记录 TTL 缓存，用于个性化去重、分 Tag MAP-IRT 与相似题种子召回
+// 线程安全的用户做题记录有界 LRU + Singleflight 缓存（防 OOM 与并发缓存击穿）
 class UserProfileCache {
 public:
+    static constexpr size_t kDefaultMaxEntries = 3000;
+
     static UserProfileCache& Instance() {
         static UserProfileCache instance;
         return instance;
     }
 
-    // 获取用户画像（优先命中 TTL 缓存，未命中则请求 CF user.status API）
+    // 获取用户画像（优先命中 TTL+LRU 缓存；未命中时同 handle 走 Singleflight 合并请求）
     std::shared_ptr<const UserProfile> GetUserProfile(const std::string& handle);
+
+    // 写入前端分流上报的用户画像摘要，避免服务端重复请求 CF API
+    void PutExternalProfile(const std::string& handle, std::shared_ptr<UserProfile> profile);
 
 private:
     UserProfileCache() = default;
 
+    struct CacheEntry {
+        std::shared_ptr<UserProfile> profile;
+        std::list<std::string>::iterator lru_it;
+    };
+
+    struct InFlightCall {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::shared_ptr<UserProfile> result;
+    };
+
+    void InsertLocked(const std::string& cache_key, std::shared_ptr<UserProfile> profile);
     std::shared_ptr<UserProfile> FetchFromCodeforces(const std::string& handle);
 
     std::mutex mutex_;
-    std::unordered_map<std::string, std::shared_ptr<UserProfile>> cache_;
+    size_t max_entries_ = kDefaultMaxEntries;
+    std::list<std::string> lru_order_;
+    std::unordered_map<std::string, CacheEntry> cache_;
+    std::unordered_map<std::string, std::shared_ptr<InFlightCall>> in_flight_;
 };
 
 }  // namespace suggest

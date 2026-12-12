@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      3.3
-// @description  原生融入 Codeforces 导航栏与侧边栏的现代简洁智能推题工作台（防重复换批、单题跳过补换、近年新题/禁交互、团队头像名片与分队员配槽）
+// @version      3.4
+// @description  原生融入 Codeforces 导航栏与侧边栏的现代简洁智能推题工作台（前端分流防限流、防重复换批、单题跳过补换、团队头像名片）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
+// @connect      122.51.68.31
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      codeforces.com
@@ -15,9 +16,11 @@
 (function () {
     'use strict';
 
-    const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8010';
+    const DEFAULT_BACKEND_URL = 'http://122.51.68.31';
     const DEFAULT_GUEST_RATING = 1100;
     const STORAGE_KEY_BACKEND = 'cf_like_backend_url';
+    const CLIENT_PROFILE_TTL_MS = 5 * 60 * 1000;
+    const clientProfileCache = new Map();
     const STORAGE_KEY_LAST_DATA = 'cf_like_last_recommendations_v3';
     const STORAGE_KEY_SETTINGS = 'cf_like_panel_settings_v2';
     const STORAGE_KEY_TEAM_PROFILES = 'cf_like_team_profiles_v1';
@@ -2079,6 +2082,150 @@
         renderTeamRoster();
     }
 
+    // ==================== 前端分流：由用户浏览器直连 CF API 提取轻量画像摘要 ====================
+    function normalizeExactTitleJs(title) {
+        return String(title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+
+    function normalizeBaseTitleJs(title) {
+        let s = normalizeExactTitleJs(title);
+        if (!s || !s.endsWith(')')) return s;
+        const lp = s.lastIndexOf('(');
+        if (lp > 0) {
+            const inside = s.slice(lp + 1, -1);
+            if (inside.includes('version') || inside === 'easy' || inside === 'medium' ||
+                inside === 'hard' || inside === 'extreme' || inside === 'simplified' ||
+                inside.includes('div.') || inside.includes('part ')) {
+                s = s.slice(0, lp).replace(/[\s\-:]+$/, '');
+            }
+        }
+        return s;
+    }
+
+    function fetchClientProfileSummary(handle) {
+        const clean = String(handle || '').trim();
+        if (!clean) return Promise.resolve(null);
+        const key = clean.toLowerCase();
+        const cached = clientProfileCache.get(key);
+        if (cached && Date.now() - cached.ts < CLIENT_PROFILE_TTL_MS) {
+            return Promise.resolve(cached.profile);
+        }
+        return new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}&from=1&count=1500`,
+                timeout: 10000,
+                onload: function (response) {
+                    try {
+                        const data = JSON.parse(response.responseText);
+                        if (data.status !== 'OK' || !Array.isArray(data.result)) {
+                            resolve(null);
+                            return;
+                        }
+                        const nowSec = Math.floor(Date.now() / 1000);
+                        const recentWindowSec = 30 * 24 * 3600;
+                        const halfLifeDays = 180.0;
+                        const minWeight = 0.25;
+                        const calcWeight = (ts) => {
+                            if (!ts || ts <= 0) return 0.7;
+                            const ageDays = Math.max(0, (nowSec - ts) / 86400);
+                            return Math.round(Math.max(minWeight, Math.exp(-Math.LN2 * ageDays / halfLifeDays)) * 1000) / 1000;
+                        };
+
+                        const solvedIds = new Set();
+                        const solvedExactTitles = new Set();
+                        const solvedBaseMax = {};
+                        const recentSolvedIds = [];
+                        const solvedTagCounts = {};
+                        const attemptedTagCounts = {};
+                        const failedOnlyTagCounts = {};
+                        const recentTagCounts = {};
+                        const tagSolvedObs = {};
+                        const tagFailedObs = {};
+                        const attemptedMap = new Map();
+
+                        for (const sub of data.result) {
+                            const prob = sub && sub.problem;
+                            if (!prob || !prob.contestId || !prob.index) continue;
+                            const pid = `${prob.contestId}${prob.index}`;
+                            const rating = Number(prob.rating) || 0;
+                            const tags = Array.isArray(prob.tags) ? prob.tags : [];
+                            const ctime = Number(sub.creationTimeSeconds) || 0;
+                            const weight = calcWeight(ctime);
+                            const isRecent = ctime > 0 && (nowSec - ctime) <= recentWindowSec;
+
+                            if (!attemptedMap.has(pid)) {
+                                attemptedMap.set(pid, { rating, weight, tags });
+                            }
+
+                            if (sub.verdict === 'OK' && !solvedIds.has(pid)) {
+                                solvedIds.add(pid);
+                                if (prob.name) {
+                                    const exactT = normalizeExactTitleJs(prob.name);
+                                    if (exactT) solvedExactTitles.add(exactT);
+                                    const baseT = normalizeBaseTitleJs(prob.name);
+                                    if (baseT) {
+                                        if (!(baseT in solvedBaseMax) || rating > solvedBaseMax[baseT]) {
+                                            solvedBaseMax[baseT] = rating;
+                                        }
+                                    }
+                                }
+                                if (recentSolvedIds.length < 15) {
+                                    recentSolvedIds.push(pid);
+                                }
+                                for (const t of tags) {
+                                    solvedTagCounts[t] = (solvedTagCounts[t] || 0) + 1;
+                                    if (rating > 0) {
+                                        if (!tagSolvedObs[t]) tagSolvedObs[t] = [];
+                                        tagSolvedObs[t].push([rating, weight]);
+                                    }
+                                    if (isRecent) {
+                                        recentTagCounts[t] = (recentTagCounts[t] || 0) + 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        for (const [pid, meta] of attemptedMap.entries()) {
+                            for (const t of meta.tags) {
+                                attemptedTagCounts[t] = (attemptedTagCounts[t] || 0) + 1;
+                            }
+                            if (!solvedIds.has(pid)) {
+                                for (const t of meta.tags) {
+                                    failedOnlyTagCounts[t] = (failedOnlyTagCounts[t] || 0) + 1;
+                                    if (meta.rating > 0) {
+                                        if (!tagFailedObs[t]) tagFailedObs[t] = [];
+                                        tagFailedObs[t].push([meta.rating, meta.weight]);
+                                    }
+                                }
+                            }
+                        }
+
+                        const profile = {
+                            handle: clean,
+                            solved_ids: Array.from(solvedIds),
+                            solved_exact_titles: Array.from(solvedExactTitles),
+                            solved_base_title_max_rating: solvedBaseMax,
+                            recent_solved_ids: recentSolvedIds,
+                            solved_tag_counts: solvedTagCounts,
+                            attempted_tag_counts: attemptedTagCounts,
+                            failed_only_tag_counts: failedOnlyTagCounts,
+                            recent_tag_counts: recentTagCounts,
+                            tag_solved_obs: tagSolvedObs,
+                            tag_failed_obs: tagFailedObs
+                        };
+                        clientProfileCache.set(key, { ts: Date.now(), profile });
+                        resolve(profile);
+                    } catch (_) {
+                        resolve(null);
+                    }
+                },
+                onerror: function () { resolve(null); },
+                ontimeout: function () { resolve(null); }
+            });
+        });
+    }
+
     // ==================== 推荐请求 ====================
     async function buildFeedRequestContext(reqMode, overrideCount = null, extraExcludeIds = [], includeRecentHistory = true) {
         const prefs = getModePrefs(reqMode);
@@ -2161,6 +2308,23 @@
             payload.handles = teamHandlesPayload;
             if (memberRatings && Object.keys(memberRatings).length > 0) {
                 payload.member_ratings = memberRatings;
+            }
+            // 前端分流：由用户浏览器直连 CF 拉取队员提交摘要（最多前 4 人），避免云服务器单 IP 被 CF 限流
+            if (teamHandlesPayload.length > 0) {
+                const toFetch = teamHandlesPayload.slice(0, 4);
+                const profs = await Promise.all(toFetch.map((h) => fetchClientProfileSummary(h)));
+                const cpMap = {};
+                profs.forEach((p, idx) => {
+                    if (p) cpMap[toFetch[idx]] = p;
+                });
+                if (Object.keys(cpMap).length > 0) {
+                    payload.client_profiles = cpMap;
+                }
+            }
+        } else if (effectiveUsername) {
+            const cp = await fetchClientProfileSummary(effectiveUsername);
+            if (cp) {
+                payload.client_profile = cp;
             }
         }
 
@@ -2533,8 +2697,8 @@
             </div>
 
             <div id="cfrecSettingsDrawer" class="cfrec-settings-drawer">
-                <span><strong>后端接口地址</strong>（默认 http://127.0.0.1:8010）：</span>
-                <input id="cfrecBackendInput" type="text" value="${escapeHtml(getBackendUrl())}" placeholder="http://127.0.0.1:8010" />
+                <span><strong>后端接口地址</strong>（默认 http://122.51.68.31）：</span>
+                <input id="cfrecBackendInput" type="text" value="${escapeHtml(getBackendUrl())}" placeholder="http://122.51.68.31" />
                 <button id="cfrecSaveBackendBtn" class="cfrec-ghost-btn">保存地址</button>
                 <span id="cfrecSkippedMeta" style="margin-left:auto;color:#64748b;"></span>
                 <button id="cfrecClearSkippedBtn" class="cfrec-ghost-btn">清空跳过列表</button>

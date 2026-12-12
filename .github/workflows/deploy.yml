@@ -1,0 +1,63 @@
+name: Zero-Downtime Deploy to Lighthouse
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      sync_data:
+        description: 'Also upload cf_problems_cache.json and cf_item_sim.json'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev build-essential curl
+          if ! command -v bazel >/dev/null 2>&1; then
+            curl -fsSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /tmp/bazel
+            chmod +x /tmp/bazel
+            sudo mv /tmp/bazel /usr/local/bin/bazel
+          fi
+
+      - name: Cache Bazel repository & build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel
+            ~/.cache/bazelisk
+          key: bazel-${{ runner.os }}-${{ hashFiles('WORKSPACE', 'brpc_workspace.bzl', '.bazelrc', 'BUILD.bazel') }}
+          restore-keys: |
+            bazel-${{ runner.os }}-
+
+      - name: Build cf-recommender (Release)
+        run: |
+          USE_BAZEL_VERSION=5.4.0 bazel build -c opt //:cf-recommender
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload binary & trigger zero-downtime blue-green switch
+        env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p /opt/cf-recommender/incoming"
+          scp -i ~/.ssh/id_deploy bazel-bin/cf-recommender "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/cf-recommender/incoming/cf-recommender.new"
+          if [ "${{ inputs.sync_data }}" = "true" ]; then
+            scp -i ~/.ssh/id_deploy cf_problems_cache.json cf_item_sim.json "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/cf-recommender/incoming/"
+          fi
+          ssh -i ~/.ssh/id_deploy "${DEPLOY_USER}@${DEPLOY_HOST}" "/opt/cf-recommender/deploy_switch.sh"
