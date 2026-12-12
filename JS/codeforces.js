@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      4.0
-// @description  原生融入 Codeforces 的智能训练工作台（相似题侧边栏、实时 AC 打卡同步、MAP-IRT 能力雷达诊断、赛后补题 Upsolve、团队头像名片与分队员配槽）
+// @version      5.0
+// @description  原生融入 Codeforces 的全栈智能训练工作台（云端收藏补题本与笔记、Redis 6位模拟赛房间与队内首杀、MAP-IRT 能力雷达、相似题、赛后补题）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @connect      122.51.68.31
 // @connect      127.0.0.1
 // @connect      localhost
@@ -26,6 +28,9 @@
     const STORAGE_KEY_TEAM_PROFILES = 'cf_like_team_profiles_v1';
     const STORAGE_KEY_SKIPPED_IDS = 'cf_like_skipped_ids_v1';
     const STORAGE_KEY_RECENT_SHOWN = 'cf_like_recent_shown_v1';
+    const STORAGE_KEY_CLOUD_TOKEN = 'cf_like_cloud_token_v1';
+    const STORAGE_KEY_BOOKMARKS = 'cf_like_bookmarks_cache_v1';
+    const STORAGE_KEY_ACTIVE_ROOM = 'cf_like_active_room_v1';
     const RECENT_CONTEST_ID_THRESHOLD = 1500;
     const MAX_RECENT_SHOWN_PER_MODE = 18;
 
@@ -63,7 +68,12 @@
         radar: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 18.5 20 5.5 20 2 8.5 12 2"/><circle cx="12" cy="12" r="2.5"/></svg>',
         upsolve: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>',
         link: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
-        check: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+        check: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+        star: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        starFilled: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        trophy: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>',
+        clock: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+        copy: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
     };
 
     GM_addStyle(`
@@ -1614,28 +1624,164 @@
             color: #dc2626;
             font-weight: 700;
         }
+
+        /* ==================== 云端收藏 / 补题本 & 笔记 ==================== */
+        .cfrec-star-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 29px;
+            border-radius: 8px;
+            border: 1px solid var(--cfrec-border);
+            background: #ffffff;
+            color: #94a3b8;
+            cursor: pointer;
+            transition: all 0.14s;
+        }
+        .cfrec-star-btn:hover {
+            border-color: #fcd34d;
+            color: #d97706;
+            background: #fffbeb;
+        }
+        .cfrec-star-btn.starred {
+            border-color: #fcd34d;
+            color: #f59e0b;
+            background: #fffbeb;
+        }
+        .cfrec-note-box {
+            width: 100%;
+            padding: 6px 9px;
+            border-radius: 7px;
+            border: 1px dashed #cbd5e1;
+            background: #f8fafc;
+            color: var(--cfrec-text);
+            font-size: 12px;
+            transition: all 0.14s;
+        }
+        .cfrec-note-box:focus {
+            border-style: solid;
+            border-color: var(--cfrec-primary);
+            background: #ffffff;
+        }
+        .cfrec-bm-toolbar {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding: 8px 12px;
+            border-radius: 10px;
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            font-size: 12px;
+            color: #92400e;
+        }
+        .cfrec-bm-toolbar.visible {
+            display: flex;
+        }
+
+        /* ==================== 团队 6 位短码模拟赛房间 & 队内首杀 ==================== */
+        .cfrec-room-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding-top: 8px;
+            border-top: 1px dashed #e2e8f0;
+            width: 100%;
+        }
+        .cfrec-room-active-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            width: 100%;
+            padding: 10px 12px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+            border: 1px solid #c7d2fe;
+            color: #312e81;
+            font-size: 12px;
+        }
+        .cfrec-room-code-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 10px;
+            border-radius: 8px;
+            background: #4f46e5;
+            color: #ffffff;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+        }
+        .cfrec-room-timer {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 9px;
+            border-radius: 7px;
+            background: #ffffff;
+            border: 1px solid #c7d2fe;
+            color: #3730a3;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 12.5px;
+            font-weight: 750;
+        }
+        .cfrec-fb-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding: 5px 8px;
+            border-radius: 8px;
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            font-size: 11px;
+            color: #92400e;
+            font-weight: 650;
+        }
+        .cfrec-fb-avatar {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            object-fit: cover;
+            border: 1.5px solid #f59e0b;
+            vertical-align: middle;
+        }
+        .cfrec-settings-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            width: 100%;
+        }
     `);
 
     // ==================== 状态管理 ====================
     const state = {
-        mode: 'personal',           // 'personal' | 'upsolve' | 'team'
+        mode: 'personal',           // 'personal' | 'upsolve' | 'team' | 'bookmarks'
         modePrefs: {
             personal: { difficultyMode: 'moderate', count: 4, tags: '', excludeInteractive: false, recentOnly: false },
             upsolve: { difficultyMode: 'moderate', count: 4, tags: '', excludeInteractive: false, recentOnly: false },
             team: { difficultyMode: 'moderate', count: 6, tags: '', excludeInteractive: false, recentOnly: false }
         },
-        handles: '',                // 兼容保留，自动由 teamMembers 同步
-        teamMembers: [],            // 已验证队员完整名片列表
-        includeSelfInTeam: true,    // 已登录时是否把当前账号包含进队伍
-        selfProfile: null,          // 当前已登录用户的 CF 个人名片
+        handles: '',
+        teamMembers: [],
+        includeSelfInTeam: true,
+        selfProfile: null,
         teamAddLoading: false,
         teamError: '',
         teamRating: '',
         guestTarget: '',
         showSpoilers: false,
         resolvedRating: null,
-        skippedIds: [],             // 用户主动跳过/不想做的题目 ID（持久忽略）
-        recentShownByMode: { personal: [], upsolve: [], team: [] },  // 最近已展示题号队列，防换批重复
+        skippedIds: [],
+        recentShownByMode: { personal: [], upsolve: [], team: [] },
         loadingByMode: { personal: false, upsolve: false, team: false },
         userSolvedSet: new Set(),
         userAttemptedSet: new Set(),
@@ -1646,6 +1792,12 @@
         similarProblemId: '',
         similarLoading: false,
         similarList: [],
+        cloudToken: '',
+        bookmarks: [],
+        bookmarkFilter: 'all',
+        activeRoom: null,
+        roomStandings: {},
+        roomStandingsLoading: false,
         isWorkspaceOpen: false,
         settingsOpen: false
     };
@@ -1656,21 +1808,48 @@
     let workspaceEl = null;
     let toastEl = null;
     let toastTimer = null;
+    let roomCountdownTimer = null;
+    let roomPollTimer = null;
     const cachedByMode = { personal: null, upsolve: null, team: null };
     const requestSeqByMode = { personal: 0, upsolve: 0, team: 0 };
-    const revealedByMode = { personal: new Set(), upsolve: new Set(), team: new Set() };
+    const revealedByMode = { personal: new Set(), upsolve: new Set(), team: new Set(), bookmarks: new Set() };
 
     function normalizeMode(mode) {
-        if (mode === 'team' || mode === 'upsolve') return mode;
+        if (mode === 'team' || mode === 'upsolve' || mode === 'bookmarks') return mode;
         return 'personal';
     }
 
     function getModePrefs(mode = state.mode) {
-        return state.modePrefs[normalizeMode(mode)];
+        const m = normalizeMode(mode);
+        return state.modePrefs[m] || state.modePrefs.personal;
     }
 
     function isModeLoading(mode = state.mode) {
-        return Boolean(state.loadingByMode[normalizeMode(mode)]);
+        const m = normalizeMode(mode);
+        return Boolean(state.loadingByMode[m]);
+    }
+
+    function readPersist(key, fallback = '') {
+        try {
+            if (typeof GM_getValue === 'function') {
+                const v = GM_getValue(key, null);
+                if (v !== null && v !== undefined && v !== '') return String(v);
+            }
+        } catch (_) {}
+        try {
+            const lv = localStorage.getItem(key);
+            if (lv !== null) return lv;
+        } catch (_) {}
+        return fallback;
+    }
+
+    function writePersist(key, val) {
+        try {
+            if (typeof GM_setValue === 'function') GM_setValue(key, String(val));
+        } catch (_) {}
+        try {
+            localStorage.setItem(key, String(val));
+        } catch (_) {}
     }
 
     // ==================== 工具函数 ====================
@@ -1692,7 +1871,7 @@
             const rawV2 = localStorage.getItem(STORAGE_KEY_SETTINGS);
             const rawLegacy = !rawV2 ? localStorage.getItem('cf_like_panel_settings_v1') : null;
             const parsed = JSON.parse(rawV2 || rawLegacy || '{}');
-            if (parsed.mode === 'personal' || parsed.mode === 'upsolve' || parsed.mode === 'team') {
+            if (['personal', 'upsolve', 'team', 'bookmarks'].includes(parsed.mode)) {
                 state.mode = parsed.mode;
             }
 
@@ -1752,6 +1931,387 @@
                 }
             }
         } catch (_) {}
+
+        state.cloudToken = readPersist(STORAGE_KEY_CLOUD_TOKEN, '');
+        try {
+            const rawBm = localStorage.getItem(STORAGE_KEY_BOOKMARKS);
+            if (rawBm) {
+                const list = JSON.parse(rawBm);
+                if (Array.isArray(list)) state.bookmarks = list;
+            }
+        } catch (_) {}
+        try {
+            const rawRoom = localStorage.getItem(STORAGE_KEY_ACTIVE_ROOM);
+            if (rawRoom) {
+                const rm = JSON.parse(rawRoom);
+                if (rm && rm.code && Array.isArray(rm.problems)) {
+                    state.activeRoom = rm;
+                }
+            }
+        } catch (_) {}
+    }
+
+    function saveBookmarksLocal() {
+        try {
+            localStorage.setItem(STORAGE_KEY_BOOKMARKS, JSON.stringify(state.bookmarks));
+        } catch (_) {}
+    }
+
+    function saveActiveRoomLocal() {
+        try {
+            if (state.activeRoom) {
+                localStorage.setItem(STORAGE_KEY_ACTIVE_ROOM, JSON.stringify(state.activeRoom));
+            } else {
+                localStorage.removeItem(STORAGE_KEY_ACTIVE_ROOM);
+            }
+        } catch (_) {}
+    }
+
+    function isBookmarked(pid) {
+        return state.bookmarks.some((b) => String(b.id) === String(pid));
+    }
+
+    // ==================== 云端网关 API（PostgreSQL 补题本 + Redis 房间） ====================
+    function requestCloudApi(method, path, bodyObj = null, useAuth = true) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (useAuth && state.cloudToken) {
+            headers.Authorization = `Bearer ${state.cloudToken}`;
+        }
+        return new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method,
+                url: `${getBackendUrl()}${path}`,
+                headers,
+                timeout: 12000,
+                data: bodyObj ? JSON.stringify(bodyObj) : undefined,
+                onload: function (response) {
+                    try {
+                        const data = response.responseText ? JSON.parse(response.responseText) : {};
+                        if (response.status >= 200 && response.status < 300) {
+                            resolve({ ok: true, status: response.status, data });
+                        } else {
+                            resolve({ ok: false, status: response.status, error: data.detail || `HTTP ${response.status}` });
+                        }
+                    } catch (_) {
+                        resolve({ ok: false, status: response.status, error: '云端响应解析失败' });
+                    }
+                },
+                onerror: function () { resolve({ ok: false, status: 0, error: '连接云端网关失败' }); },
+                ontimeout: function () { resolve({ ok: false, status: 0, error: '云端网关请求超时' }); }
+            });
+        });
+    }
+
+    async function ensureCloudToken() {
+        const res = await requestCloudApi('POST', '/api/v1/auth/init', {
+            cf_handle: getActivePersonalHandle()
+        }, Boolean(state.cloudToken));
+        if (res.ok && res.data && res.data.token) {
+            state.cloudToken = res.data.token;
+            writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
+            return state.cloudToken;
+        }
+        return state.cloudToken;
+    }
+
+    async function syncCloudUserData() {
+        const token = await ensureCloudToken();
+        if (!token) return;
+        const [bmRes, skipRes] = await Promise.all([
+            requestCloudApi('GET', '/api/v1/bookmarks'),
+            requestCloudApi('GET', '/api/v1/skips')
+        ]);
+        if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
+            state.bookmarks = bmRes.data.bookmarks;
+            saveBookmarksLocal();
+        }
+        if (skipRes.ok && skipRes.data && Array.isArray(skipRes.data.problem_ids)) {
+            const merged = Array.from(new Set([...state.skippedIds, ...skipRes.data.problem_ids]));
+            state.skippedIds = merged;
+            saveSkippedIds();
+        }
+        renderAll();
+    }
+
+    async function toggleBookmarkProblem(problem) {
+        const pid = String(problem && problem.id ? problem.id : '').trim();
+        if (!pid) return;
+        await ensureCloudToken();
+
+        if (isBookmarked(pid)) {
+            state.bookmarks = state.bookmarks.filter((b) => String(b.id) !== pid);
+            saveBookmarksLocal();
+            renderAll();
+            const res = await requestCloudApi('DELETE', `/api/v1/bookmarks/${encodeURIComponent(pid)}`);
+            showToast(res.ok ? `已从云端补题本移出 ${pid}` : `本地已移出 ${pid}`, 'info');
+            return;
+        }
+
+        const entry = {
+            id: pid,
+            title: String(problem.title || ''),
+            url: String(problem.url || ''),
+            rating: Number(problem.rating) || 0,
+            solved: Number(problem.solved) || 0,
+            tag: Array.isArray(problem.tag) ? problem.tag : [],
+            note: '',
+            updated_at: Date.now()
+        };
+        state.bookmarks = [entry, ...state.bookmarks];
+        saveBookmarksLocal();
+        renderAll();
+
+        const res = await requestCloudApi('POST', '/api/v1/bookmarks', {
+            problem_id: pid,
+            title: entry.title,
+            url: entry.url,
+            rating: entry.rating,
+            solved: entry.solved,
+            tags: entry.tag,
+            note: ''
+        });
+        showToast(res.ok ? `★ 已云端收藏 ${pid} 到补题本` : `已本地收藏 ${pid}（云端稍后同步）`, 'success');
+    }
+
+    async function saveBookmarkNote(pid, noteText) {
+        const target = state.bookmarks.find((b) => String(b.id) === String(pid));
+        if (!target) return;
+        const cleanNote = String(noteText || '').trim();
+        if (target.note === cleanNote) return;
+        target.note = cleanNote;
+        target.updated_at = Date.now();
+        saveBookmarksLocal();
+        await ensureCloudToken();
+        const res = await requestCloudApi('POST', '/api/v1/bookmarks', {
+            problem_id: String(target.id),
+            title: target.title || '',
+            url: target.url || '',
+            rating: Number(target.rating) || 0,
+            solved: Number(target.solved) || 0,
+            tags: Array.isArray(target.tag) ? target.tag : [],
+            note: cleanNote
+        });
+        if (res.ok) {
+            showToast(`已云端保存 ${pid} 笔记`, 'success');
+        }
+    }
+
+    async function createTeamContestRoom() {
+        const teamCache = getActiveCache('team');
+        const problems = (teamCache && teamCache.data && Array.isArray(teamCache.data.feedList))
+            ? teamCache.data.feedList
+            : [];
+        if (problems.length === 0) {
+            showToast('请先点击“生成团队题单”，再创建模拟赛房间', 'error');
+            return;
+        }
+        const roster = getActiveTeamRoster();
+        const res = await requestCloudApi('POST', '/api/v1/rooms', {
+            title: '团队模拟赛',
+            duration_min: 120,
+            members: roster.map((m) => ({
+                handle: m.handle,
+                rating: Number(m.rating) || 0,
+                maxRating: Number(m.maxRating) || 0,
+                rank: String(m.rank || ''),
+                avatar: String(m.avatar || '')
+            })),
+            problems,
+            start_now: false
+        }, false);
+
+        if (!res.ok || !res.data || !res.data.code) {
+            showToast(res.error || '创建房间失败', 'error');
+            return;
+        }
+        state.activeRoom = res.data;
+        state.roomStandings = {};
+        saveActiveRoomLocal();
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(res.data.code);
+            }
+        } catch (_) {}
+        showToast(`模拟赛房间 ${res.data.code} 已创建（已复制 6 位房间码）`, 'success');
+        startRoomTimers();
+        refreshRoomStandings(true);
+        renderAll();
+    }
+
+    async function joinTeamContestRoom(rawCode) {
+        const code = String(rawCode || '').trim().toUpperCase();
+        if (!code) {
+            showToast('请输入 6 位模拟赛房间码', 'error');
+            return;
+        }
+        const res = await requestCloudApi('GET', `/api/v1/rooms/${encodeURIComponent(code)}`, null, false);
+        if (!res.ok || !res.data || !res.data.code) {
+            showToast(res.error || `未找到房间 ${code}`, 'error');
+            return;
+        }
+        const room = res.data;
+        state.activeRoom = room;
+        state.roomStandings = {};
+        saveActiveRoomLocal();
+
+        const loggedInLow = getLoggedInUsername().toLowerCase();
+        const roomMembers = Array.isArray(room.members) ? room.members : [];
+        if (roomMembers.length > 0) {
+            state.teamMembers = roomMembers
+                .filter((m) => m && m.handle && m.handle.toLowerCase() !== loggedInLow)
+                .map((m) => ({
+                    handle: m.handle,
+                    rating: Number(m.rating) || 0,
+                    maxRating: Number(m.maxRating) || 0,
+                    rank: String(m.rank || ''),
+                    maxRank: String(m.rank || ''),
+                    avatar: normalizeAvatarUrl(m.avatar),
+                    organization: '',
+                    country: '',
+                    city: '',
+                    contribution: 0,
+                    friendOfCount: 0,
+                    fetchedAt: 0
+                }));
+            saveTeamProfiles();
+        }
+        saveModeCache('team', { feedList: room.problems || [], rating: 0 }, 0, 'team');
+        state.mode = 'team';
+        saveSettings();
+        showToast(`已加入模拟赛房间 ${room.code}（${(room.problems || []).length} 题）`, 'success');
+        startRoomTimers();
+        refreshRoomStandings(true);
+        renderAll();
+    }
+
+    async function startActiveRoomCountdown() {
+        if (!state.activeRoom || !state.activeRoom.code) return;
+        const res = await requestCloudApi('POST', `/api/v1/rooms/${encodeURIComponent(state.activeRoom.code)}/start`, {
+            duration_min: state.activeRoom.duration_min || 120
+        }, false);
+        if (res.ok && res.data) {
+            state.activeRoom = res.data;
+            saveActiveRoomLocal();
+            showToast(`房间 ${state.activeRoom.code} 2 小时模拟赛计时开始！`, 'success');
+            startRoomTimers();
+            renderTeamRoster();
+        } else {
+            showToast(res.error || '启动计时失败', 'error');
+        }
+    }
+
+    function leaveActiveRoom() {
+        state.activeRoom = null;
+        state.roomStandings = {};
+        saveActiveRoomLocal();
+        stopRoomTimers();
+        showToast('已退出当前模拟赛房间', 'info');
+        renderAll();
+    }
+
+    function formatCountdownText(room) {
+        if (!room || !room.started_at) return '未开始计时';
+        const endMs = Number(room.started_at) + (Number(room.duration_min) || 120) * 60 * 1000;
+        const remainSec = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+        if (remainSec === 0) return '已结束 00:00:00';
+        const h = String(Math.floor(remainSec / 3600)).padStart(2, '0');
+        const m = String(Math.floor((remainSec % 3600) / 60)).padStart(2, '0');
+        const s = String(remainSec % 60).padStart(2, '0');
+        return `${h}:${m}:${s}`;
+    }
+
+    function stopRoomTimers() {
+        if (roomCountdownTimer) { clearInterval(roomCountdownTimer); roomCountdownTimer = null; }
+        if (roomPollTimer) { clearInterval(roomPollTimer); roomPollTimer = null; }
+    }
+
+    function startRoomTimers() {
+        stopRoomTimers();
+        if (!state.activeRoom) return;
+        roomCountdownTimer = setInterval(() => {
+            if (!state.activeRoom || !workspaceEl) return;
+            const timerEl = workspaceEl.querySelector('#cfrecRoomTimerText');
+            if (timerEl) timerEl.textContent = formatCountdownText(state.activeRoom);
+        }, 1000);
+        roomPollTimer = setInterval(() => {
+            if (document.visibilityState === 'visible' && state.activeRoom && state.mode === 'team') {
+                refreshRoomStandings(true);
+            }
+        }, 60 * 1000);
+    }
+
+    function fetchRecentSubmissionsForHandle(handle) {
+        return new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: `https://codeforces.com/api/user.status?handle=${encodeURIComponent(handle)}&from=1&count=50`,
+                timeout: 10000,
+                onload: function (response) {
+                    try {
+                        const data = JSON.parse(response.responseText);
+                        if (data.status === 'OK' && Array.isArray(data.result)) {
+                            resolve(data.result);
+                            return;
+                        }
+                    } catch (_) {}
+                    resolve([]);
+                },
+                onerror: function () { resolve([]); },
+                ontimeout: function () { resolve([]); }
+            });
+        });
+    }
+
+    async function refreshRoomStandings(silent = false) {
+        if (!state.activeRoom || !Array.isArray(state.activeRoom.problems)) return;
+        const members = (state.activeRoom.members && state.activeRoom.members.length > 0)
+            ? state.activeRoom.members
+            : getActiveTeamRoster();
+        if (members.length === 0) return;
+
+        state.roomStandingsLoading = true;
+        renderTeamRoster();
+
+        const targetIds = new Set(state.activeRoom.problems.map((p) => String(p.id)));
+        const standings = {};
+        const results = await Promise.all(members.slice(0, 6).map(async (m) => ({
+            member: m,
+            subs: await fetchRecentSubmissionsForHandle(m.handle)
+        })));
+
+        for (const { member, subs } of results) {
+            const earliestByPid = new Map();
+            for (const sub of subs) {
+                if (sub.verdict !== 'OK' || !sub.problem) continue;
+                const pid = `${sub.problem.contestId}${sub.problem.index}`;
+                if (!targetIds.has(pid)) continue;
+                const ts = Number(sub.creationTimeSeconds) || 0;
+                if (!earliestByPid.has(pid) || ts < earliestByPid.get(pid)) {
+                    earliestByPid.set(pid, ts);
+                }
+            }
+            for (const [pid, ts] of earliestByPid.entries()) {
+                if (!standings[pid]) standings[pid] = { firstBlood: null, solvers: [] };
+                const solverObj = {
+                    handle: member.handle,
+                    avatar: normalizeAvatarUrl(member.avatar),
+                    ts
+                };
+                standings[pid].solvers.push(solverObj);
+                if (!standings[pid].firstBlood || ts < standings[pid].firstBlood.ts) {
+                    standings[pid].firstBlood = solverObj;
+                }
+            }
+        }
+
+        state.roomStandings = standings;
+        state.roomStandingsLoading = false;
+        renderTeamRoster();
+        renderWorkspaceList();
+        if (!silent) {
+            const solvedCnt = Object.keys(standings).length;
+            showToast(`战况已刷新：全队已 AC ${solvedCnt} / ${state.activeRoom.problems.length} 题`, 'success');
+        }
     }
 
     function saveSkippedIds() {
@@ -2782,6 +3342,7 @@
         if (!state.skippedIds.includes(cleanPid)) {
             state.skippedIds.push(cleanPid);
             saveSkippedIds();
+            ensureCloudToken().then(() => requestCloudApi('POST', '/api/v1/skips', { problem_ids: [cleanPid] }));
         }
         if (btnEl) {
             btnEl.disabled = true;
@@ -3163,11 +3724,19 @@
             <div id="cfrecProfileDrawer" class="cfrec-profile-drawer"></div>
 
             <div id="cfrecSettingsDrawer" class="cfrec-settings-drawer">
-                <span><strong>后端接口地址</strong>（默认 http://122.51.68.31）：</span>
-                <input id="cfrecBackendInput" type="text" value="${escapeHtml(getBackendUrl())}" placeholder="http://122.51.68.31" />
-                <button id="cfrecSaveBackendBtn" class="cfrec-ghost-btn">保存地址</button>
-                <span id="cfrecSkippedMeta" style="margin-left:auto;color:#64748b;"></span>
-                <button id="cfrecClearSkippedBtn" class="cfrec-ghost-btn">清空跳过列表</button>
+                <div class="cfrec-settings-row">
+                    <span><strong>后端地址</strong>（默认 http://122.51.68.31）：</span>
+                    <input id="cfrecBackendInput" type="text" value="${escapeHtml(getBackendUrl())}" placeholder="http://122.51.68.31" />
+                    <button id="cfrecSaveBackendBtn" class="cfrec-ghost-btn">保存地址</button>
+                    <span id="cfrecSkippedMeta" style="color:#64748b;"></span>
+                    <button id="cfrecClearSkippedBtn" class="cfrec-ghost-btn">清空跳过列表</button>
+                </div>
+                <div class="cfrec-settings-row">
+                    <span><strong>云端同步密钥</strong>（用于跨设备同步补题本/笔记/跳过）：</span>
+                    <input id="cfrecCloudTokenInput" type="text" value="${escapeHtml(state.cloudToken)}" placeholder="自动生成中..." />
+                    <button id="cfrecCopyTokenBtn" class="cfrec-ghost-btn">${ICONS.copy} 复制密钥</button>
+                    <button id="cfrecImportTokenBtn" class="cfrec-ghost-btn">导入密钥并同步</button>
+                </div>
             </div>
 
             <div class="cfrec-controls-card">
@@ -3177,6 +3746,7 @@
                             <button type="button" class="cfrec-seg-btn" data-mode="personal">${ICONS.user} 个人推荐</button>
                             <button type="button" class="cfrec-seg-btn" data-mode="upsolve">${ICONS.upsolve} 赛后补题</button>
                             <button type="button" class="cfrec-seg-btn" data-mode="team">${ICONS.users} 团队训练</button>
+                            <button type="button" class="cfrec-seg-btn" data-mode="bookmarks">${ICONS.star} 补题本 <span id="cfrecBmTabCount"></span></button>
                         </div>
                         <div class="cfrec-segmented" id="cfrecDiffSeg">
                             <button type="button" class="cfrec-seg-btn" data-diff="easy">热身 ~75%</button>
@@ -3217,6 +3787,16 @@
                     <div class="cfrec-roster-bar">
                         <div id="cfrecAvatarRoster" class="cfrec-avatar-roster"></div>
                         <div id="cfrecRosterSummary" class="cfrec-roster-summary"></div>
+                    </div>
+                    <div id="cfrecRoomBar" class="cfrec-room-bar"></div>
+                </div>
+
+                <div id="cfrecBmToolbar" class="cfrec-bm-toolbar">
+                    <span>★ 云端补题本（PostgreSQL 持久同步，写完笔记失焦或回车自动保存）</span>
+                    <div class="cfrec-segmented" id="cfrecBmFilterSeg">
+                        <button type="button" class="cfrec-seg-btn" data-bm-filter="all">全部</button>
+                        <button type="button" class="cfrec-seg-btn" data-bm-filter="todo">待补题</button>
+                        <button type="button" class="cfrec-seg-btn" data-bm-filter="ac">已 AC</button>
                     </div>
                 </div>
 
@@ -3299,8 +3879,40 @@
         workspaceEl.querySelector('#cfrecClearSkippedBtn').addEventListener('click', () => {
             state.skippedIds = [];
             saveSkippedIds();
+            ensureCloudToken().then(() => requestCloudApi('DELETE', '/api/v1/skips'));
             syncControlsToDOM();
-            showToast('已清空永久跳过列表', 'success');
+            showToast('已清空本地与云端跳过列表', 'success');
+        });
+
+        workspaceEl.querySelector('#cfrecCopyTokenBtn').addEventListener('click', () => {
+            const val = workspaceEl.querySelector('#cfrecCloudTokenInput').value.trim();
+            if (!val) return;
+            try {
+                navigator.clipboard.writeText(val);
+                showToast('已复制云端同步密钥，可在其他浏览器导入', 'success');
+            } catch (_) {
+                showToast('请手动全选输入框中的密钥复制', 'info');
+            }
+        });
+
+        workspaceEl.querySelector('#cfrecImportTokenBtn').addEventListener('click', async () => {
+            const val = workspaceEl.querySelector('#cfrecCloudTokenInput').value.trim();
+            if (val.length < 16) {
+                showToast('请输入有效的云端同步密钥', 'error');
+                return;
+            }
+            state.cloudToken = val;
+            writePersist(STORAGE_KEY_CLOUD_TOKEN, val);
+            await syncCloudUserData();
+            showToast(`已切换云端密钥并同步 ${state.bookmarks.length} 道补题本题目`, 'success');
+        });
+
+        workspaceEl.querySelectorAll('#cfrecBmFilterSeg .cfrec-seg-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.bookmarkFilter = btn.getAttribute('data-bm-filter') || 'all';
+                syncControlsToDOM();
+                renderWorkspaceList();
+            });
         });
 
         workspaceEl.querySelector('#cfrecRecentOnlyBtn').addEventListener('click', () => {
@@ -3468,8 +4080,26 @@
             btn.classList.toggle('active', Number(btn.getAttribute('data-count')) === prefs.count);
         });
 
-        workspaceEl.querySelector('#cfrecGuestRow').classList.toggle('visible', !loggedIn && state.mode !== 'team');
+        workspaceEl.querySelector('#cfrecGuestRow').classList.toggle('visible', !loggedIn && (state.mode === 'personal' || state.mode === 'upsolve'));
         workspaceEl.querySelector('#cfrecTeamRow').classList.toggle('visible', state.mode === 'team');
+        const bmToolbar = workspaceEl.querySelector('#cfrecBmToolbar');
+        if (bmToolbar) bmToolbar.classList.toggle('visible', state.mode === 'bookmarks');
+        const tagsToolbar = workspaceEl.querySelector('.cfrec-tags-toolbar');
+        if (tagsToolbar) tagsToolbar.style.display = state.mode === 'bookmarks' ? 'none' : 'flex';
+        const diffSeg = workspaceEl.querySelector('#cfrecDiffSeg');
+        if (diffSeg) diffSeg.style.display = state.mode === 'bookmarks' ? 'none' : 'inline-flex';
+        const countSeg = workspaceEl.querySelector('#cfrecCountSeg');
+        if (countSeg) countSeg.style.display = state.mode === 'bookmarks' ? 'none' : 'inline-flex';
+
+        const bmCountEl = workspaceEl.querySelector('#cfrecBmTabCount');
+        if (bmCountEl) bmCountEl.textContent = state.bookmarks.length > 0 ? `(${state.bookmarks.length})` : '';
+        workspaceEl.querySelectorAll('#cfrecBmFilterSeg .cfrec-seg-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.getAttribute('data-bm-filter') === state.bookmarkFilter);
+        });
+        const tokenInput = workspaceEl.querySelector('#cfrecCloudTokenInput');
+        if (tokenInput && document.activeElement !== tokenInput) {
+            tokenInput.value = state.cloudToken || '';
+        }
 
         const guestInput = workspaceEl.querySelector('#cfrecGuestInput');
         if (guestInput.value !== state.guestTarget) guestInput.value = state.guestTarget;
@@ -3629,6 +4259,58 @@
                 renderTeamRoster();
             });
         }
+
+        const roomBar = workspaceEl.querySelector('#cfrecRoomBar');
+        if (roomBar) {
+            if (state.activeRoom && state.activeRoom.code) {
+                const rm = state.activeRoom;
+                const totalP = (rm.problems || []).length;
+                const solvedP = Object.keys(state.roomStandings || {}).length;
+                roomBar.innerHTML = `
+                    <div class="cfrec-room-active-banner">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <span class="cfrec-room-code-pill">${ICONS.trophy} 房间 ${escapeHtml(rm.code)}</span>
+                            <button type="button" id="cfrecCopyRoomCodeBtn" class="cfrec-ghost-btn" style="padding:4px 8px;font-size:11px;">${ICONS.copy} 复制码</button>
+                            <span class="cfrec-room-timer">${ICONS.clock} <span id="cfrecRoomTimerText">${escapeHtml(formatCountdownText(rm))}</span></span>
+                            <span style="font-weight:700;">全队进度 ${solvedP} / ${totalP}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            ${!rm.started_at ? `<button type="button" id="cfrecStartRoomBtn" class="cfrec-add-btn" style="padding:4px 10px;">开始 2h 计时</button>` : ''}
+                            <button type="button" id="cfrecRefreshStandingsBtn" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11px;" ${state.roomStandingsLoading ? 'disabled' : ''}>${state.roomStandingsLoading ? '拉取中...' : '刷新战况'}</button>
+                            <button type="button" id="cfrecLeaveRoomBtn" class="cfrec-ghost-btn" style="padding:4px 9px;font-size:11px;color:#b91c1c;">退出房间</button>
+                        </div>
+                    </div>
+                `;
+                roomBar.querySelector('#cfrecCopyRoomCodeBtn').addEventListener('click', () => {
+                    try { navigator.clipboard.writeText(rm.code); } catch (_) {}
+                    showToast(`已复制房间码 ${rm.code}，发给队友即可同步题单`, 'success');
+                });
+                const startBtn = roomBar.querySelector('#cfrecStartRoomBtn');
+                if (startBtn) startBtn.addEventListener('click', startActiveRoomCountdown);
+                roomBar.querySelector('#cfrecRefreshStandingsBtn').addEventListener('click', () => refreshRoomStandings(false));
+                roomBar.querySelector('#cfrecLeaveRoomBtn').addEventListener('click', leaveActiveRoom);
+            } else {
+                roomBar.innerHTML = `
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <button type="button" id="cfrecCreateRoomBtn" class="cfrec-add-btn">
+                            ${ICONS.trophy}
+                            <span>创建 6 位模拟赛房间</span>
+                        </button>
+                        <span style="font-size:11.5px;color:#64748b;">生成短码发群里，队友输入即同步同一套题 + 首杀追踪</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <input id="cfrecJoinRoomInput" class="cfrec-input" style="width:130px;padding:5px 9px;font-size:12px;text-transform:uppercase;" maxlength="10" placeholder="输入房间码" />
+                        <button type="button" id="cfrecJoinRoomBtn" class="cfrec-ghost-btn" style="padding:5px 10px;">加入房间</button>
+                    </div>
+                `;
+                roomBar.querySelector('#cfrecCreateRoomBtn').addEventListener('click', createTeamContestRoom);
+                const joinInput = roomBar.querySelector('#cfrecJoinRoomInput');
+                roomBar.querySelector('#cfrecJoinRoomBtn').addEventListener('click', () => joinTeamContestRoom(joinInput.value));
+                joinInput.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') joinTeamContestRoom(joinInput.value);
+                });
+            }
+        }
     }
 
     function buildRadarSvg(tagsList, baseRating) {
@@ -3776,6 +4458,7 @@
         const activeCache = getActiveCache(state.mode);
 
         if (refreshBtn) {
+            refreshBtn.style.display = state.mode === 'bookmarks' ? 'none' : 'inline-flex';
             refreshBtn.disabled = loading;
             refreshBtn.classList.toggle('cfrec-spinning', loading);
             const btnText = state.mode === 'team'
@@ -3847,9 +4530,21 @@
             return;
         }
 
-        const list = (activeCache && activeCache.data && activeCache.data.feedList) || [];
+        const list = state.mode === 'bookmarks'
+            ? state.bookmarks.filter((p) => {
+                const isAc = state.userSolvedSet.has(String(p.id || ''));
+                if (state.bookmarkFilter === 'todo') return !isAc;
+                if (state.bookmarkFilter === 'ac') return isAc;
+                return true;
+            })
+            : ((activeCache && activeCache.data && activeCache.data.feedList) || []);
+
         if (list.length === 0) {
             if (acBanner) acBanner.classList.remove('visible');
+            if (state.mode === 'bookmarks') {
+                gridEl.innerHTML = `<div class="cfrec-empty-state">补题本里还没有题目：在任意推荐卡片点击 <strong>☆</strong> 即可云端收藏并记录补题笔记！</div>`;
+                return;
+            }
             const msg = state.mode === 'team'
                 ? '还没有生成团队训练题单：先在上方添加队友（或确认队伍成员），再点击右上角“生成团队题单”。'
                 : (state.mode === 'upsolve'
@@ -3873,7 +4568,9 @@
             return;
         }
 
-        const acCount = list.filter((p) => state.userSolvedSet.has(String(p.id || ''))).length;
+        const acCount = state.mode === 'bookmarks'
+            ? 0
+            : list.filter((p) => state.userSolvedSet.has(String(p.id || ''))).length;
         if (acBanner && acBannerText) {
             acBanner.classList.toggle('visible', acCount > 0);
             if (acCount > 0) {
@@ -3943,6 +4640,22 @@
                 tagsHtml = '<span style="font-size:11px;color:#94a3b8;">无标签</span>';
             }
 
+            const starred = isBookmarked(pid);
+            const roomStat = (state.mode === 'team' && state.activeRoom && state.roomStandings)
+                ? state.roomStandings[pid]
+                : null;
+            const fbHtml = roomStat && roomStat.firstBlood
+                ? `<div class="cfrec-fb-row">
+                       <span>🏆 首杀</span>
+                       <img class="cfrec-fb-avatar" src="${escapeHtml(roomStat.firstBlood.avatar)}" alt="${escapeHtml(roomStat.firstBlood.handle)}" />
+                       <span>${escapeHtml(roomStat.firstBlood.handle)}</span>
+                       ${roomStat.solvers.length > 1 ? `<span style="margin-left:auto;color:#b45309;">共 ${roomStat.solvers.length} 人 AC</span>` : ''}
+                   </div>`
+                : '';
+            const noteHtml = state.mode === 'bookmarks'
+                ? `<input type="text" class="cfrec-note-box" data-note-pid="${escapeHtml(pid)}" value="${escapeHtml(problem.note || '')}" placeholder="写点补题思路或复盘笔记（回车或失焦自动云端保存）" />`
+                : '';
+
             return `
                 <div class="${cardCls}">
                     <div class="cfrec-card-top">
@@ -3954,14 +4667,17 @@
                             <span class="cfrec-rating-dot"></span>${escapeHtml(problem.rating)}
                         </span>
                     </div>
+                    ${fbHtml}
                     ${probHtml}
                     ${reasonHtml}
+                    ${noteHtml}
                     <div class="cfrec-card-bottom">
                         <div class="cfrec-card-tags">${tagsHtml}</div>
                         <div class="cfrec-card-actions">
-                            <button type="button" class="cfrec-skip-btn" data-skip-pid="${escapeHtml(pid)}" title="跳过此题并补换一道新题（后续不再推荐）">
-                                ${ICONS.skip}<span>跳过</span>
+                            <button type="button" class="cfrec-star-btn ${starred ? 'starred' : ''}" data-star-pid="${escapeHtml(pid)}" title="${starred ? '移出云端补题本' : '收藏到云端补题本'}">
+                                ${starred ? ICONS.starFilled : ICONS.star}
                             </button>
+                            ${state.mode !== 'bookmarks' ? `<button type="button" class="cfrec-skip-btn" data-skip-pid="${escapeHtml(pid)}" title="跳过此题并补换一道新题（后续不再推荐）">${ICONS.skip}<span>跳过</span></button>` : ''}
                             <a class="cfrec-solve-btn" href="${escapeHtml(problem.url)}" target="_blank" rel="noopener">
                                 <span>去做题</span>${ICONS.external}
                             </a>
@@ -3982,6 +4698,25 @@
                     revealedSet.add(pid);
                 }
                 renderWorkspaceList();
+            });
+        });
+
+        gridEl.querySelectorAll('.cfrec-star-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const pid = btn.getAttribute('data-star-pid');
+                const prob = list.find((p) => String(p.id) === String(pid));
+                if (prob) toggleBookmarkProblem(prob);
+            });
+        });
+
+        gridEl.querySelectorAll('.cfrec-note-box').forEach((input) => {
+            const pid = input.getAttribute('data-note-pid');
+            input.addEventListener('blur', () => saveBookmarkNote(pid, input.value));
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    input.blur();
+                }
             });
         });
 
@@ -4049,10 +4784,15 @@
         buildWorkspace();
         renderAll();
 
-        // 后台拉取当前登录账号名片、做题 AC 状态、相似题 & 兼容迁移旧版队友 handles
+        // 后台拉取当前登录账号名片、做题 AC 状态、云端补题本/跳过、相似题 & 兼容迁移旧版队友 handles
         ensureSelfProfile();
         hydrateLegacyTeamMembers();
         syncUserSubmissionStatus(false, true);
+        syncCloudUserData();
+        if (state.activeRoom) {
+            startRoomTimers();
+            refreshRoomStandings(true);
+        }
         if (detectCurrentProblemId()) {
             fetchSimilarProblemsForCurrentPage(false);
         }

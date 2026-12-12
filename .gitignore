@@ -24,3 +24,6 @@ package.json
 cf_submissions.jsonl
 key.pem
 cert.pem
+__pycache__/
+*.pyc
+.venv/
