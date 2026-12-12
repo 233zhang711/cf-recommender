@@ -129,11 +129,24 @@ double ComputeRecencyQualityScore(const Feed& prob) {
     return 0.65 * recency + 0.35 * pop;
 }
 
-std::string BuildReasonText(size_t idx, const Feed& prob, const ProblemEval& eval, const Context& ctx) {
+std::string BuildReasonText(size_t idx,
+                            const Feed& prob,
+                            const ProblemEval& eval,
+                            const Context& ctx,
+                            const TeamMember* target_member = nullptr) {
     std::vector<std::string> parts;
     const int pct = static_cast<int>(std::round(eval.solve_prob * 100.0));
 
-    if (ctx.is_team_mode) {
+    if (ctx.is_team_mode && target_member != nullptr) {
+        if (!target_member->handle.empty()) {
+            parts.push_back("适配 " + target_member->handle + " (" +
+                            std::to_string(target_member->rating) + ") · 预计攻克率 " +
+                            std::to_string(pct) + "%");
+        } else {
+            parts.push_back("适配 " + std::to_string(target_member->rating) +
+                            " 分段 · 预计攻克率 " + std::to_string(pct) + "%");
+        }
+    } else if (ctx.is_team_mode) {
         parts.push_back("团队梯度难度 " + std::to_string(prob.rating()) + "（预计攻克率 " +
                         std::to_string(pct) + "%）");
     } else if (!eval.primary_tag.empty() && ctx.tag_abilities.count(eval.primary_tag) > 0) {
@@ -255,16 +268,24 @@ base::Status SortProcessor::Exec(Context* ctx) {
     std::unordered_set<int> used_contests;
     int untagged_picked = 0;
 
-    auto evaluate_problem = [&](size_t idx, double target_prob, double override_target_rating) -> ProblemEval {
+    auto evaluate_problem = [&](size_t idx,
+                                double target_prob,
+                                double override_target_rating,
+                                double override_theta = 0.0) -> ProblemEval {
         const auto& prob = *problems[idx];
         ProblemEval eval;
 
-        eval.effective_theta = ComputeEffectiveTheta(prob, *ctx, eval.primary_tag);
+        if (override_theta > 0.0) {
+            eval.effective_theta = override_theta;
+        } else {
+            eval.effective_theta = ComputeEffectiveTheta(prob, *ctx, eval.primary_tag);
+        }
         eval.solve_prob = irt::PredictSolveProb(eval.effective_theta, static_cast<double>(prob.rating()));
 
         if (override_target_rating > 0.0) {
-            // 团队模式各槽位按目标难度梯度贴合度打分
-            double diff = std::abs(static_cast<double>(prob.rating()) - override_target_rating) / 350.0;
+            // 团队模式各槽位按目标难度梯度贴合度打分（分队员配槽时收紧方差，避免飘到其他分段）
+            const double sigma = (override_theta > 0.0) ? 220.0 : 350.0;
+            double diff = std::abs(static_cast<double>(prob.rating()) - override_target_rating) / sigma;
             eval.irt_fit = std::exp(-0.5 * diff * diff);
         } else {
             // 个人模式按 IRT 目标攻克概率高斯核打分（Easy~0.75, Moderate~0.55, Hard~0.30）
@@ -288,8 +309,135 @@ base::Status SortProcessor::Exec(Context* ctx) {
     };
 
     if (ctx->is_team_mode) {
-        // 团队训练模式：按难度梯度逐题挑选全队未做过、覆盖不同算法的高质量题单
         const int target_count = ctx->count;
+
+        if (!ctx->team_members.empty()) {
+            // 团队分队员配槽模式：按各队员自身 Rating 分配题目名额，避免分差大时被平均值拉偏
+            struct TeamSlotSpec {
+                const TeamMember* member;
+                double target_rating;
+                int band_low;
+                int band_high;
+            };
+
+            auto compute_member_band = [&](int r, int& out_low, int& out_high) {
+                if (ctx->difficulty_mode == "easy") {
+                    out_low = r - 350;
+                    out_high = r + 50;
+                } else if (ctx->difficulty_mode == "hard") {
+                    out_low = r;
+                    out_high = r + 350;
+                } else {
+                    out_low = r - 150;
+                    out_high = r + 250;
+                }
+                out_high = std::clamp(out_high, 800, 3500);
+                out_low = std::clamp(out_low, 800, out_high);
+            };
+
+            std::vector<TeamSlotSpec> slot_specs;
+            slot_specs.reserve(static_cast<size_t>(target_count));
+            const int num_members = static_cast<int>(ctx->team_members.size());
+
+            if (target_count >= num_members) {
+                const int base_slots = target_count / num_members;
+                const int rem_slots = target_count % num_members;
+                for (int i = 0; i < num_members; ++i) {
+                    const int slots_for_m = base_slots + (i < rem_slots ? 1 : 0);
+                    const auto& member = ctx->team_members[static_cast<size_t>(i)];
+                    int m_low = 800;
+                    int m_high = 3500;
+                    compute_member_band(member.rating, m_low, m_high);
+                    for (int s = 0; s < slots_for_m; ++s) {
+                        double ratio = (slots_for_m > 1)
+                                           ? static_cast<double>(s) / static_cast<double>(slots_for_m - 1)
+                                           : 0.5;
+                        double slot_target = m_low + ratio * (m_high - m_low);
+                        slot_specs.push_back(TeamSlotSpec{
+                            &member,
+                            slot_target,
+                            std::max(800, m_low - 250),
+                            std::min(3500, m_high + 250),
+                        });
+                    }
+                }
+            } else {
+                for (int slot = 0; slot < target_count; ++slot) {
+                    int m_idx = (target_count > 1)
+                                    ? static_cast<int>(std::round(
+                                          static_cast<double>(slot) * (num_members - 1) /
+                                          static_cast<double>(target_count - 1)))
+                                    : 0;
+                    const auto& member = ctx->team_members[static_cast<size_t>(m_idx)];
+                    int m_low = 800;
+                    int m_high = 3500;
+                    compute_member_band(member.rating, m_low, m_high);
+                    double slot_target = 0.5 * (m_low + m_high);
+                    slot_specs.push_back(TeamSlotSpec{
+                        &member,
+                        slot_target,
+                        std::max(800, m_low - 250),
+                        std::min(3500, m_high + 250),
+                    });
+                }
+            }
+
+            for (const auto& spec : slot_specs) {
+                size_t best_idx = problems.size();
+                ProblemEval best_eval;
+                best_eval.total_score = -1e9;
+
+                const std::pair<bool, bool> passes[3] = {
+                    {true, true},    // 严格 tag 去重 + 在该队员难度区间内
+                    {false, true},   // 放宽 tag 去重 + 保持在该队员难度区间内
+                    {false, false},  // 最终兜底
+                };
+                for (const auto& pass : passes) {
+                    const bool strict_tag = pass.first;
+                    const bool require_band = pass.second;
+                    for (size_t idx : ctx->candidate_indices) {
+                        if (selected_set.count(idx) > 0) {
+                            continue;
+                        }
+                        const auto& prob = *problems[idx];
+                        if (require_band &&
+                            (prob.rating() < spec.band_low || prob.rating() > spec.band_high)) {
+                            continue;
+                        }
+                        if (HasConflict(prob, used_tags, used_contests, untagged_picked,
+                                        ctx->include_analyzed_tags, strict_tag)) {
+                            continue;
+                        }
+                        ProblemEval ev = evaluate_problem(
+                            idx, ctx->target_solve_prob, spec.target_rating,
+                            static_cast<double>(spec.member->rating));
+                        if (ev.total_score > best_eval.total_score) {
+                            best_eval = std::move(ev);
+                            best_idx = idx;
+                        }
+                    }
+                    if (best_idx < problems.size()) {
+                        break;
+                    }
+                }
+
+                if (best_idx < problems.size()) {
+                    selected_set.insert(best_idx);
+                    ctx->selected_indices.push_back(best_idx);
+                    ctx->selected_solve_probs[best_idx] = best_eval.solve_prob;
+                    ctx->selected_reasons[best_idx] = BuildReasonText(
+                        best_idx, *problems[best_idx], best_eval, *ctx, spec.member);
+                    MarkUsed(*problems[best_idx], used_tags, used_contests, untagged_picked,
+                             ctx->include_analyzed_tags);
+                }
+            }
+
+            std::sort(ctx->selected_indices.begin(), ctx->selected_indices.end(),
+                      [&](size_t a, size_t b) { return problems[a]->rating() < problems[b]->rating(); });
+            return base::Status::OK;
+        }
+
+        // 团队统一分段模式：按单个目标 Rating 线性梯度挑选全队未做过的高质量题单
         const int low_r = std::max(800, ctx->rating + ctx->min_rating_offset);
         const int high_r = std::max(low_r, ctx->rating + ctx->max_rating_offset);
 

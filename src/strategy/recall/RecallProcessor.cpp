@@ -30,6 +30,8 @@ base::Status RecallProcessor::Exec(Context* ctx) {
     ctx->exclude_special = true;
     ctx->exclude_interactive = false;
 
+    bool has_explicit_rating = false;
+
     if (!ctx->query.empty()) {
         butil::rapidjson::Document query_doc;
         if (query_doc.Parse(ctx->query.c_str()).HasParseError() || !query_doc.IsObject()) {
@@ -39,6 +41,7 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                 int r = query_doc["rating"].GetInt();
                 if (r > 0) {
                     ctx->rating = r;
+                    has_explicit_rating = true;
                 }
             }
             if (query_doc.HasMember("username") && query_doc["username"].IsString()) {
@@ -102,6 +105,51 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                 if (std::find(ctx->team_handles.begin(), ctx->team_handles.end(), ctx->username) ==
                     ctx->team_handles.end()) {
                     ctx->team_handles.push_back(ctx->username);
+                }
+            }
+
+            // 解析团队各队员独立 Rating（支持 {"alice": 3500, "bob": 1100} 或数组形式）
+            if (ctx->is_team_mode && query_doc.HasMember("member_ratings")) {
+                const auto& mr = query_doc["member_ratings"];
+                auto add_member = [&](const std::string& handle, int r) {
+                    int clamped = std::clamp(r, 800, 3500);
+                    ctx->team_members.push_back(TeamMember{handle, clamped});
+                    if (!handle.empty() &&
+                        std::find(ctx->team_handles.begin(), ctx->team_handles.end(), handle) ==
+                            ctx->team_handles.end()) {
+                        ctx->team_handles.push_back(handle);
+                    }
+                };
+                if (mr.IsObject()) {
+                    for (auto it = mr.MemberBegin(); it != mr.MemberEnd(); ++it) {
+                        if (it->value.IsNumber()) {
+                            add_member(it->name.GetString(),
+                                       static_cast<int>(it->value.GetDouble()));
+                        }
+                    }
+                } else if (mr.IsArray()) {
+                    for (butil::rapidjson::SizeType i = 0; i < mr.Size(); ++i) {
+                        if (mr[i].IsObject() && mr[i].HasMember("rating") &&
+                            mr[i]["rating"].IsNumber()) {
+                            std::string h;
+                            if (mr[i].HasMember("handle") && mr[i]["handle"].IsString()) {
+                                h = mr[i]["handle"].GetString();
+                            }
+                            add_member(h, static_cast<int>(mr[i]["rating"].GetDouble()));
+                        } else if (mr[i].IsNumber()) {
+                            std::string h = (i < ctx->team_handles.size()) ? ctx->team_handles[i] : "";
+                            add_member(h, static_cast<int>(mr[i].GetDouble()));
+                        }
+                    }
+                }
+                if (!ctx->team_members.empty()) {
+                    std::stable_sort(ctx->team_members.begin(), ctx->team_members.end(),
+                                     [](const TeamMember& a, const TeamMember& b) {
+                                         return a.rating < b.rating;
+                                     });
+                    if (!has_explicit_rating) {
+                        ctx->rating = ctx->team_members[ctx->team_members.size() / 2].rating;
+                    }
                 }
             }
 
@@ -253,28 +301,44 @@ base::Status RecallProcessor::Exec(Context* ctx) {
     std::unordered_set<size_t> candidate_set;
 
     // === 召回通道 1：内存 Rating + Tag 倒排索引召回 ===
-    std::vector<size_t> rating_candidates =
-        ctx->cf_problems->QueryByRatingRange(min_rating, max_rating);
-
-    if (!ctx->preferred_tags.empty()) {
-        std::unordered_set<size_t> tag_matched;
+    std::unordered_set<size_t> tag_matched;
+    const bool has_pref_tags = !ctx->preferred_tags.empty();
+    if (has_pref_tags) {
         for (const auto& tag : ctx->preferred_tags) {
             const auto* indices = ctx->cf_problems->QueryByTag(tag, ctx->include_analyzed_tags);
             if (indices != nullptr) {
                 tag_matched.insert(indices->begin(), indices->end());
             }
         }
-        for (size_t idx : rating_candidates) {
-            if (tag_matched.count(idx) > 0 && candidate_set.insert(idx).second) {
+    }
+
+    auto collect_rating_range = [&](int low_r, int high_r) -> size_t {
+        size_t added = 0;
+        std::vector<size_t> range_candidates = ctx->cf_problems->QueryByRatingRange(low_r, high_r);
+        for (size_t idx : range_candidates) {
+            if (has_pref_tags && tag_matched.count(idx) == 0) {
+                continue;
+            }
+            if (candidate_set.insert(idx).second) {
                 ctx->candidate_indices.push_back(idx);
+                ++added;
+            }
+        }
+        return added;
+    };
+
+    if (ctx->is_team_mode && !ctx->team_members.empty()) {
+        // 团队分队员模式：为每位队员独立召回匹配其自身 Rating 段的候选，避免高/低分段被平均值拉偏
+        for (const auto& member : ctx->team_members) {
+            const int m_low = std::max(800, member.rating + ctx->min_rating_offset);
+            const int m_high = member.rating + ctx->max_rating_offset;
+            size_t added = collect_rating_range(m_low, m_high);
+            if (added < 15) {
+                collect_rating_range(std::max(800, m_low - 400), m_high + 300);
             }
         }
     } else {
-        for (size_t idx : rating_candidates) {
-            if (candidate_set.insert(idx).second) {
-                ctx->candidate_indices.push_back(idx);
-            }
-        }
+        collect_rating_range(min_rating, max_rating);
     }
 
     // === 召回通道 2：Item-CF / 内容相似题召回（基于最近 AC 的最多 10 道种子题）===

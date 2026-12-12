@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Rating & Problems
 // @namespace    http://tampermonkey.net/
-// @version      2.2
-// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表（支持本地记忆题单、防剧透标签隐藏）
+// @version      2.4
+// @description  显示 Rating 并展示个性化 / 团队训练推荐题目列表（支持未登录保护、团队分队员配槽、本地记忆题单、防剧透标签隐藏）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,8 +16,9 @@
     'use strict';
 
     const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8010';
+    const DEFAULT_GUEST_RATING = 1100;
     const STORAGE_KEY_BACKEND = 'cf_like_backend_url';
-    const STORAGE_KEY_LAST_DATA = 'cf_like_last_recommendations_v1';
+    const STORAGE_KEY_LAST_DATA = 'cf_like_last_recommendations_v2';
     const STORAGE_KEY_SETTINGS = 'cf_like_panel_settings_v1';
 
     GM_addStyle(`
@@ -101,6 +102,26 @@
         }
         .cf-like-close:hover {
             color: #222;
+        }
+        .cf-like-identity {
+            font-size: 11px;
+            padding: 5px 8px;
+            border-radius: 5px;
+            margin-bottom: 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+        }
+        .cf-like-identity.logged-in {
+            background: #e8f5e9;
+            color: #2e7d32;
+            border: 1px solid #c8e6c9;
+        }
+        .cf-like-identity.guest {
+            background: #fff8e1;
+            color: #8d6e00;
+            border: 1px solid #ffe082;
         }
         .cf-like-controls {
             display: flex;
@@ -231,9 +252,11 @@
     let problemPanel = null;
     let problemListContainer = null;
     let headerMetaSpan = null;
+    let identityBar = null;
     let statusDiv = null;
     let statusTimer = null;
     let cachedResult = null;
+    let requestSeq = 0;
     // 记录在“防剧透模式”下单题临时展开查看标签的 problem.id
     const revealedProblemIds = new Set();
 
@@ -271,6 +294,8 @@
             difficultyMode: problemPanel.querySelector('#cfLikeDiffMode').value,
             count: problemPanel.querySelector('#cfLikeCount').value,
             handles: problemPanel.querySelector('#cfLikeHandles').value,
+            teamRating: problemPanel.querySelector('#cfLikeTeamRating').value,
+            guestTarget: problemPanel.querySelector('#cfLikeGuestTarget').value,
             tags: problemPanel.querySelector('#cfLikeTags').value,
             showSpoilers: isSpoilerEnabled()
         };
@@ -279,22 +304,36 @@
         } catch (_) {}
     }
 
+    function getCurrentIdentityKey() {
+        const loggedIn = getLoggedInUsername();
+        if (loggedIn) {
+            return `user:${loggedIn.toLowerCase()}`;
+        }
+        const guestInput = problemPanel ? problemPanel.querySelector('#cfLikeGuestTarget') : null;
+        const guestVal = guestInput ? guestInput.value.trim() : '';
+        return guestVal ? `guest:${guestVal.toLowerCase()}` : 'guest:default';
+    }
+
     function loadCachedResult() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY_LAST_DATA);
             if (!raw) return null;
             const parsed = JSON.parse(raw);
             if (parsed && parsed.data && Array.isArray(parsed.data.feedList) && parsed.data.feedList.length > 0) {
+                if (parsed.identityKey && parsed.identityKey !== getCurrentIdentityKey()) {
+                    return null;
+                }
                 return parsed;
             }
         } catch (_) {}
         return null;
     }
 
-    function saveCachedResult(data, rating) {
+    function saveCachedResult(data, rating, identityKey) {
         const entry = {
             data,
             rating,
+            identityKey: identityKey || getCurrentIdentityKey(),
             updatedAt: Date.now()
         };
         cachedResult = entry;
@@ -363,11 +402,71 @@
     }
 
     function getLoggedInUsername() {
-        const profileLink = document.querySelector('a[href^="/profile/"]');
+        // 严格限定在顶部导航栏内查找，并且必须存在登出链接，防止未登录时误抓首页/侧边栏其他大佬的 /profile/ 链接
+        const header = document.querySelector('#header .lang-chooser') || document.querySelector('#header');
+        if (!header) {
+            return '';
+        }
+        const logoutLink = header.querySelector('a[href$="/logout"]');
+        if (!logoutLink) {
+            return '';
+        }
+        const container = logoutLink.parentElement || header;
+        const profileLink = container.querySelector('a[href^="/profile/"]') || header.querySelector('a[href^="/profile/"]');
         if (!profileLink) {
             return '';
         }
+        const href = profileLink.getAttribute('href') || '';
+        const match = href.match(/^\/profile\/([^/?#]+)/);
+        if (match && match[1]) {
+            try {
+                return decodeURIComponent(match[1]).trim();
+            } catch (_) {
+                return match[1].trim();
+            }
+        }
         return profileLink.textContent.trim();
+    }
+
+    function parseGuestTarget(rawVal) {
+        const val = String(rawVal || '').trim();
+        if (!val) {
+            return { username: '', manualRating: DEFAULT_GUEST_RATING };
+        }
+        if (/^\d{3,4}$/.test(val)) {
+            const r = Math.min(3500, Math.max(800, Number(val)));
+            return { username: '', manualRating: r };
+        }
+        return { username: val, manualRating: null };
+    }
+
+    function updateIdentityBar(resolvedRating) {
+        if (!identityBar || !problemPanel) return;
+        const loggedIn = getLoggedInUsername();
+        const mode = problemPanel.querySelector('#cfLikeMode').value;
+        const guestRow = problemPanel.querySelector('#cfLikeGuestRow');
+
+        if (guestRow) {
+            guestRow.style.display = (!loggedIn && mode === 'personal') ? 'flex' : 'none';
+        }
+
+        if (loggedIn) {
+            identityBar.className = 'cf-like-identity logged-in';
+            const rText = resolvedRating ? ` · Rating ${resolvedRating}` : '';
+            identityBar.innerHTML = `<span>已登录：<strong>${escapeHtml(loggedIn)}</strong>${escapeHtml(rText)}</span>`;
+        } else {
+            identityBar.className = 'cf-like-identity guest';
+            const guestRaw = problemPanel.querySelector('#cfLikeGuestTarget').value.trim();
+            const parsed = parseGuestTarget(guestRaw);
+            let hint = `未登录 · 默认按 Rating ${DEFAULT_GUEST_RATING} 推荐`;
+            if (parsed.username) {
+                const rText = resolvedRating ? ` (Rating ${resolvedRating})` : '';
+                hint = `未登录 · 按指定 Handle: ${parsed.username}${rText}`;
+            } else if (guestRaw && parsed.manualRating) {
+                hint = `未登录 · 按目标 Rating ${parsed.manualRating} 推荐`;
+            }
+            identityBar.innerHTML = `<span>${escapeHtml(hint)}</span><a href="/enter" style="color:#1565c0;text-decoration:none;white-space:nowrap;">去登录</a>`;
+        }
     }
 
     function createUI() {
@@ -388,6 +487,7 @@
                 </div>
                 <button id="cfLikeCloseBtn" class="cf-like-close" title="收起（保留当前题单）">&times;</button>
             </div>
+            <div id="cfLikeIdentityBar" class="cf-like-identity guest"></div>
             <div class="cf-like-controls">
                 <div class="cf-like-row">
                     <select id="cfLikeMode">
@@ -405,8 +505,12 @@
                         <option value="8">8 题</option>
                     </select>
                 </div>
-                <div class="cf-like-row" id="cfLikeTeamRow" style="display:none;">
+                <div class="cf-like-row" id="cfLikeGuestRow" style="display:none;">
+                    <input id="cfLikeGuestTarget" type="text" placeholder="未登录可选：填目标 Rating（如 1400）或 Handle，留空默认 1100" />
+                </div>
+                <div class="cf-like-row" id="cfLikeTeamRow" style="display:none;flex-direction:column;align-items:stretch;">
                     <input id="cfLikeHandles" type="text" placeholder="队员 handles，逗号分隔（如 alice,bob）" />
+                    <input id="cfLikeTeamRating" type="text" placeholder="可选：手动统一目标 Rating（如 1800），留空按各队员实力分别配题" />
                 </div>
                 <div class="cf-like-row">
                     <input id="cfLikeTags" type="text" placeholder="指定 tag（可选，逗号分隔，如 dp,graphs）" />
@@ -429,11 +533,14 @@
 
         problemListContainer = problemPanel.querySelector('#cfLikeProblemList');
         headerMetaSpan = problemPanel.querySelector('#cfLikeHeaderMeta');
+        identityBar = problemPanel.querySelector('#cfLikeIdentityBar');
 
         const modeSelect = problemPanel.querySelector('#cfLikeMode');
         const diffSelect = problemPanel.querySelector('#cfLikeDiffMode');
         const countSelect = problemPanel.querySelector('#cfLikeCount');
         const handlesInput = problemPanel.querySelector('#cfLikeHandles');
+        const teamRatingInput = problemPanel.querySelector('#cfLikeTeamRating');
+        const guestTargetInput = problemPanel.querySelector('#cfLikeGuestTarget');
         const tagsInput = problemPanel.querySelector('#cfLikeTags');
         const spoilerToggle = problemPanel.querySelector('#cfLikeSpoilerToggle');
         const teamRow = problemPanel.querySelector('#cfLikeTeamRow');
@@ -443,17 +550,26 @@
         if (saved.difficultyMode) diffSelect.value = saved.difficultyMode;
         if (saved.count) countSelect.value = saved.count;
         if (saved.handles) handlesInput.value = saved.handles;
+        if (saved.teamRating) teamRatingInput.value = saved.teamRating;
+        if (saved.guestTarget) guestTargetInput.value = saved.guestTarget;
         if (saved.tags) tagsInput.value = saved.tags;
         spoilerToggle.checked = Boolean(saved.showSpoilers);
         teamRow.style.display = modeSelect.value === 'team' ? 'flex' : 'none';
+        updateIdentityBar();
 
         modeSelect.addEventListener('change', () => {
             teamRow.style.display = modeSelect.value === 'team' ? 'flex' : 'none';
+            updateIdentityBar();
             saveSettings();
         });
         diffSelect.addEventListener('change', saveSettings);
         countSelect.addEventListener('change', saveSettings);
         handlesInput.addEventListener('change', saveSettings);
+        teamRatingInput.addEventListener('change', saveSettings);
+        guestTargetInput.addEventListener('change', () => {
+            updateIdentityBar();
+            saveSettings();
+        });
         tagsInput.addEventListener('change', saveSettings);
         spoilerToggle.addEventListener('change', () => {
             saveSettings();
@@ -579,34 +695,87 @@
         });
     }
 
-    function fetchUserRating(username) {
-        if (!username) return Promise.resolve(1100);
+    function fetchUserInfoBatch(handles) {
+        const clean = (handles || []).map((h) => String(h || '').trim()).filter(Boolean);
+        if (clean.length === 0) return Promise.resolve(null);
+        const query = clean.map((h) => encodeURIComponent(h)).join(';');
         return new Promise((resolve) => {
             GM_xmlhttpRequest({
                 method: 'GET',
-                url: `https://codeforces.com/api/user.info?handles=${encodeURIComponent(username)}`,
+                url: `https://codeforces.com/api/user.info?handles=${query}`,
+                timeout: 10000,
                 onload: function (response) {
                     try {
                         const data = JSON.parse(response.responseText);
-                        if (data.status === 'OK' && data.result && data.result[0] && data.result[0].rating) {
-                            resolve(Number(data.result[0].rating));
+                        if (data.status === 'OK' && Array.isArray(data.result)) {
+                            resolve(data.result);
                             return;
                         }
                     } catch (_) {}
-                    resolve(1100);
+                    resolve(null);
                 },
                 onerror: function () {
-                    resolve(1100);
+                    resolve(null);
+                },
+                ontimeout: function () {
+                    resolve(null);
                 }
             });
         });
     }
 
-    async function fetchAndDisplayRecommendations() {
-        updateStatus('正在获取推荐...', '#2196F3');
-        const username = getLoggedInUsername();
-        const rating = await fetchUserRating(username);
+    async function fetchHandlesRatingMap(handles, fallbackRating = DEFAULT_GUEST_RATING) {
+        const deduped = [];
+        const seenLower = new Set();
+        for (const raw of handles || []) {
+            const h = String(raw || '').trim();
+            if (!h) continue;
+            const low = h.toLowerCase();
+            if (!seenLower.has(low)) {
+                seenLower.add(low);
+                deduped.push(h);
+            }
+        }
+        const ratingMap = {};
+        if (deduped.length === 0) return ratingMap;
 
+        let users = await fetchUserInfoBatch(deduped);
+        // 若批量请求失败（例如其中一个 handle 拼写错误），降级为逐个查询，避免影响其他队友
+        if (!users && deduped.length > 1) {
+            const perUser = await Promise.all(deduped.map((h) => fetchUserInfoBatch([h])));
+            users = perUser.filter(Boolean).flat();
+        }
+
+        const lowerToRating = new Map();
+        if (Array.isArray(users)) {
+            for (const u of users) {
+                if (u && u.handle) {
+                    const r = Number(u.rating);
+                    if (Number.isFinite(r) && r > 0) {
+                        lowerToRating.set(String(u.handle).toLowerCase(), Math.round(r));
+                    }
+                }
+            }
+        }
+
+        for (const h of deduped) {
+            const r = lowerToRating.get(h.toLowerCase());
+            ratingMap[h] = r || fallbackRating;
+        }
+        return ratingMap;
+    }
+
+    async function fetchSingleUserRating(username, fallbackRating = DEFAULT_GUEST_RATING) {
+        if (!username) return fallbackRating;
+        const map = await fetchHandlesRatingMap([username], fallbackRating);
+        return map[username] || fallbackRating;
+    }
+
+    async function fetchAndDisplayRecommendations() {
+        const currentSeq = ++requestSeq;
+        updateStatus('正在获取推荐...', '#2196F3');
+
+        const loggedInUsername = getLoggedInUsername();
         const mode = problemPanel.querySelector('#cfLikeMode').value;
         const difficultyMode = problemPanel.querySelector('#cfLikeDiffMode').value;
         const count = Number(problemPanel.querySelector('#cfLikeCount').value) || 4;
@@ -614,10 +783,60 @@
         const tags = rawTags ? rawTags.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const rawHandles = problemPanel.querySelector('#cfLikeHandles').value.trim();
         const handles = rawHandles ? rawHandles.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        const rawTeamRating = problemPanel.querySelector('#cfLikeTeamRating').value.trim();
 
+        let effectiveUsername = loggedInUsername;
+        let rating = DEFAULT_GUEST_RATING;
+        let memberRatings = null;
+        let teamStatusSummary = '';
+
+        if (mode === 'team') {
+            const teamPool = [];
+            const seenLower = new Set();
+            for (const h of (loggedInUsername ? [loggedInUsername, ...handles] : handles)) {
+                const low = h.toLowerCase();
+                if (!seenLower.has(low)) {
+                    seenLower.add(low);
+                    teamPool.push(h);
+                }
+            }
+
+            if (/^\d{3,4}$/.test(rawTeamRating)) {
+                // 用户手动指定了统一目标 Rating：不传 member_ratings，按统一分段组单
+                rating = Math.min(3500, Math.max(800, Number(rawTeamRating)));
+                teamStatusSummary = `团队统一目标 Rating ${rating}`;
+            } else if (teamPool.length > 0) {
+                // 默认按各队员自身 Rating 分别配槽，不再取平均值
+                memberRatings = await fetchHandlesRatingMap(teamPool, DEFAULT_GUEST_RATING);
+                const sortedRatings = Object.values(memberRatings).sort((a, b) => a - b);
+                rating = sortedRatings[Math.floor(sortedRatings.length / 2)] || DEFAULT_GUEST_RATING;
+                teamStatusSummary = `按队员分段配题 (${sortedRatings.join(' / ')})`;
+            } else {
+                rating = DEFAULT_GUEST_RATING;
+                teamStatusSummary = `团队默认分段 ${rating}`;
+            }
+        } else if (loggedInUsername) {
+            rating = await fetchSingleUserRating(loggedInUsername, DEFAULT_GUEST_RATING);
+        } else {
+            const guestRaw = problemPanel.querySelector('#cfLikeGuestTarget').value.trim();
+            const parsed = parseGuestTarget(guestRaw);
+            effectiveUsername = parsed.username;
+            if (parsed.username) {
+                rating = await fetchSingleUserRating(parsed.username, DEFAULT_GUEST_RATING);
+            } else {
+                rating = parsed.manualRating || DEFAULT_GUEST_RATING;
+            }
+        }
+
+        if (currentSeq !== requestSeq) {
+            return;
+        }
+        updateIdentityBar(mode === 'team' ? null : rating);
+
+        const identityKey = getCurrentIdentityKey();
         const endpoint = mode === 'team' ? '/HttpService/TeamFeed' : '/HttpService/Echo';
         const payload = {
-            username,
+            username: effectiveUsername,
             rating,
             count,
             difficulty_mode: difficultyMode,
@@ -627,19 +846,29 @@
         };
         if (mode === 'team') {
             payload.handles = handles;
+            if (memberRatings && Object.keys(memberRatings).length > 0) {
+                payload.member_ratings = memberRatings;
+            }
         }
 
         GM_xmlhttpRequest({
             method: 'POST',
             url: `${getBackendUrl()}${endpoint}`,
             headers: { 'Content-Type': 'application/json' },
+            timeout: 15000,
             data: JSON.stringify(payload),
             onload: function (response) {
+                if (currentSeq !== requestSeq) {
+                    return;
+                }
                 try {
                     const data = JSON.parse(response.responseText);
                     if (response.status === 200) {
-                        updateStatus(`当前 Rating: ${rating} · 推荐已更新`, '#4CAF50');
-                        saveCachedResult(data, rating);
+                        const who = mode === 'team'
+                            ? teamStatusSummary
+                            : (effectiveUsername ? `${effectiveUsername} (${rating})` : `未登录 · Rating ${rating}`);
+                        updateStatus(`${who} · 推荐已更新`, '#4CAF50');
+                        saveCachedResult(data, rating, identityKey);
                         renderProblems(data);
                     } else {
                         updateStatus(`服务错误: HTTP ${response.status}`, 'red');
@@ -649,12 +878,20 @@
                 }
             },
             onerror: function () {
+                if (currentSeq !== requestSeq) return;
                 updateStatus('连接后端失败，请检查服务地址', 'red');
+            },
+            ontimeout: function () {
+                if (currentSeq !== requestSeq) return;
+                updateStatus('请求超时，请检查后端服务状态', 'red');
             }
         });
     }
 
     function init() {
+        if (document.getElementById('ratingButton')) {
+            return;
+        }
         const btn = createUI();
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -663,8 +900,9 @@
                 problemPanel.style.display = 'none';
             } else {
                 problemPanel.style.display = 'block';
-                // 若已有缓存题单则直接展示，不再自动刷新覆盖；仅首次无缓存时拉取
-                if (!cachedResult) {
+                updateIdentityBar(cachedResult ? cachedResult.rating : null);
+                // 若已有同身份缓存题单则直接展示；登录态切换或首次无缓存时自动拉取
+                if (!cachedResult || cachedResult.identityKey !== getCurrentIdentityKey()) {
                     fetchAndDisplayRecommendations();
                 }
             }
@@ -678,5 +916,9 @@
         });
     }
 
-    window.addEventListener('load', init, false);
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init, { once: true });
+    } else {
+        init();
+    }
 })();

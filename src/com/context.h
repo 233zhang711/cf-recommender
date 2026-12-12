@@ -13,6 +13,11 @@
 
 namespace suggest {
 
+struct TeamMember {
+    std::string handle;
+    int rating = 1100;
+};
+
 class Context {
 public:
     Context(const HttpRequest* req, HttpResponse* rep, bool team_mode = false)
@@ -40,6 +45,7 @@ public:
     std::string query;
     std::string username;
     std::vector<std::string> team_handles;
+    std::vector<TeamMember> team_members;
     std::vector<std::string> preferred_tags;
 
     // 可选外部覆盖信号（便于冷启动手动指定或本地评测）
