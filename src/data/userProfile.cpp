@@ -71,6 +71,113 @@ std::string NormalizeBaseTitle(const std::string& title) {
     return s;
 }
 
+std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Value& obj,
+                                                    const std::string& fallback_handle) {
+    if (!obj.IsObject()) {
+        return nullptr;
+    }
+    auto prof = std::make_shared<UserProfile>();
+    prof->handle = fallback_handle;
+    if (obj.HasMember("handle") && obj["handle"].IsString()) {
+        std::string h = obj["handle"].GetString();
+        if (!h.empty()) {
+            prof->handle = std::move(h);
+        }
+    }
+    prof->updated_at = std::time(nullptr);
+
+    if (obj.HasMember("solved_ids") && obj["solved_ids"].IsArray()) {
+        const auto& arr = obj["solved_ids"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsString()) prof->solved_ids.insert(arr[i].GetString());
+        }
+    }
+    if (obj.HasMember("attempted_ids") && obj["attempted_ids"].IsArray()) {
+        const auto& arr = obj["attempted_ids"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsString()) prof->attempted_ids.insert(arr[i].GetString());
+        }
+    }
+    if (obj.HasMember("participated_contests") && obj["participated_contests"].IsArray()) {
+        const auto& arr = obj["participated_contests"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsInt() && arr[i].GetInt() > 0) {
+                prof->participated_contests.insert(arr[i].GetInt());
+            }
+        }
+    }
+    if (obj.HasMember("solved_exact_titles") && obj["solved_exact_titles"].IsArray()) {
+        const auto& arr = obj["solved_exact_titles"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size(); ++i) {
+            if (arr[i].IsString()) {
+                prof->solved_exact_titles.insert(NormalizeExactTitle(arr[i].GetString()));
+            }
+        }
+    }
+    if (obj.HasMember("solved_base_title_max_rating") &&
+        obj["solved_base_title_max_rating"].IsObject()) {
+        const auto& m = obj["solved_base_title_max_rating"];
+        for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+            if (it->value.IsInt()) {
+                prof->solved_base_title_max_rating[NormalizeBaseTitle(it->name.GetString())] =
+                    it->value.GetInt();
+            }
+        }
+    }
+    if (obj.HasMember("recent_solved_ids") && obj["recent_solved_ids"].IsArray()) {
+        const auto& arr = obj["recent_solved_ids"];
+        for (butil::rapidjson::SizeType i = 0; i < arr.Size() && i < 15; ++i) {
+            if (arr[i].IsString()) prof->recent_solved_ids.push_back(arr[i].GetString());
+        }
+    }
+
+    auto parse_int_map = [&](const char* key, std::unordered_map<std::string, int>& dst) {
+        if (obj.HasMember(key) && obj[key].IsObject()) {
+            const auto& m = obj[key];
+            for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+                if (it->value.IsInt()) dst[it->name.GetString()] = it->value.GetInt();
+            }
+        }
+    };
+    parse_int_map("solved_tag_counts", prof->solved_tag_counts);
+    parse_int_map("attempted_tag_counts", prof->attempted_tag_counts);
+    parse_int_map("failed_only_tag_counts", prof->failed_only_tag_counts);
+    parse_int_map("recent_tag_counts", prof->recent_tag_counts);
+
+    auto parse_obs_map = [&](const char* key,
+                             std::unordered_map<std::string, std::vector<RatedObs>>& dst_obs,
+                             std::unordered_map<std::string, std::vector<int>>& dst_ratings) {
+        if (!obj.HasMember(key) || !obj[key].IsObject()) return;
+        const auto& m = obj[key];
+        for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
+            if (!it->value.IsArray()) continue;
+            auto& ovec = dst_obs[it->name.GetString()];
+            auto& rvec = dst_ratings[it->name.GetString()];
+            for (butil::rapidjson::SizeType i = 0; i < it->value.Size(); ++i) {
+                const auto& elem = it->value[i];
+                if (elem.IsArray() && elem.Size() >= 2 && elem[0].IsInt() && elem[1].IsNumber()) {
+                    int r = elem[0].GetInt();
+                    double w = std::clamp(elem[1].GetDouble(), 0.05, 1.0);
+                    if (r > 0) {
+                        ovec.push_back(RatedObs{r, w});
+                        rvec.push_back(r);
+                    }
+                } else if (elem.IsInt()) {
+                    int r = elem.GetInt();
+                    if (r > 0) {
+                        ovec.push_back(RatedObs{r, 1.0});
+                        rvec.push_back(r);
+                    }
+                }
+            }
+        }
+    };
+    parse_obs_map("tag_solved_obs", prof->tag_solved_obs, prof->tag_solved_ratings);
+    parse_obs_map("tag_failed_obs", prof->tag_failed_obs, prof->tag_failed_ratings);
+
+    return prof;
+}
+
 namespace irt {
 
 double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
@@ -379,7 +486,19 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         std::vector<std::string> tags;
         utils::get_rapidjon_vector_string(prob, "tags", tags);
 
+        // 记录正式/虚拟参赛场次，供 Upsolve 赛后补题模式使用
+        if (sub.HasMember("author") && sub["author"].IsObject()) {
+            std::string ptype;
+            if (utils::get_rapidjon_string(sub["author"], "participantType", ptype, false)) {
+                if (ptype == "CONTESTANT" || ptype == "VIRTUAL" ||
+                    ptype == "OUT_OF_COMPETITION") {
+                    profile->participated_contests.insert(contest_id);
+                }
+            }
+        }
+
         // submissions 按时间倒序，首次见到该题即为最近一次提交
+        profile->attempted_ids.insert(problem_id);
         if (attempted_problems.find(problem_id) == attempted_problems.end()) {
             attempted_problems[problem_id] = {prob_rating, obs_weight, tags};
         }

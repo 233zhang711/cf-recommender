@@ -48,6 +48,9 @@ public:
     // 通过 problem_id (如 "1900C") O(1) 查找在 problemList 中的下标，未找到返回 -1
     int FindIndexById(const std::string& problem_id) const;
 
+    // 通过 contest_id O(1) 查找该场比赛的所有题目索引（供 Upsolve 赛后补题模式使用）
+    const std::vector<size_t>* QueryByContestId(int contest_id) const;
+
     // 导出当前所有题目的 analyzed_tags 备份（key: problem_id）
     std::unordered_map<std::string, std::vector<std::string>> ExportAnalyzedTags() const;
 
@@ -68,6 +71,7 @@ private:
     std::map<int, std::vector<size_t>> rating_index_;
     std::unordered_map<std::string, std::vector<size_t>> official_tag_index_;
     std::unordered_map<std::string, std::vector<size_t>> combined_tag_index_;
+    std::unordered_map<int, std::vector<size_t>> contest_index_;
 
     void BuildIndices();
     void ParseProblemsFromJson(const butil::rapidjson::Value& problems,

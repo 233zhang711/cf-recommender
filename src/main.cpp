@@ -5,17 +5,26 @@
 #include <butil/logging.h>
 #include <gflags/gflags.h>
 #include <json2pb/pb_to_json.h>
+#include <json2pb/rapidjson.h>
+
+#include <algorithm>
+#include <cmath>
+#include <random>
+#include <unordered_set>
+#include <vector>
 
 #include "com/baseStrategy.h"
 #include "com/context.h"
 #include "data/cfProblems.h"
 #include "data/itemSimilarity.h"
+#include "data/userProfile.h"
 #include "handler/server.h"
 #include "proto/http.pb.h"
 #include "util/config.h"
 #include "util/jsonUtils.h"
 #include "util/timeWheel.h"
 
+DEFINE_string(listen_ip, "0.0.0.0", "Listen IP address (use 127.0.0.1 behind Nginx in production)");
 DEFINE_int32(port, 8010, "TCP Port of this server");
 DEFINE_int32(idle_timeout_s, -1,
              "Connection will be closed if there is no "
@@ -46,23 +55,462 @@ public:
         HandleFeedRequest(cntl_base, req, done, true);
     }
 
+    void Similar(google::protobuf::RpcController* cntl_base,
+                 const HttpRequest*,
+                 HttpResponse*,
+                 google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        auto* cntl = static_cast<brpc::Controller*>(cntl_base);
+        if (HandleCorsAndPreflight(cntl)) return;
+
+        const std::string body = cntl->request_attachment().to_string();
+        butil::rapidjson::Document doc;
+        std::string problem_id;
+        std::string username;
+        int rating = 1100;
+        int count = 5;
+        std::unordered_set<std::string> exclude_ids;
+        std::shared_ptr<const UserProfile> user_prof;
+
+        if (!body.empty() && !doc.Parse(body.c_str()).HasParseError() && doc.IsObject()) {
+            if (doc.HasMember("problem_id") && doc["problem_id"].IsString()) {
+                problem_id = doc["problem_id"].GetString();
+            }
+            if (doc.HasMember("username") && doc["username"].IsString()) {
+                username = doc["username"].GetString();
+            }
+            if (doc.HasMember("rating") && doc["rating"].IsInt() && doc["rating"].GetInt() > 0) {
+                rating = std::clamp(doc["rating"].GetInt(), 800, 3500);
+            }
+            if (doc.HasMember("count") && doc["count"].IsInt()) {
+                count = std::clamp(doc["count"].GetInt(), 1, 12);
+            }
+            if (doc.HasMember("exclude_ids") && doc["exclude_ids"].IsArray()) {
+                for (butil::rapidjson::SizeType i = 0; i < doc["exclude_ids"].Size(); ++i) {
+                    if (doc["exclude_ids"][i].IsString()) {
+                        exclude_ids.insert(doc["exclude_ids"][i].GetString());
+                    }
+                }
+            }
+            user_prof = ResolveUserProfile(doc, username);
+        }
+
+        HttpResponse resp;
+        resp.set_rating(rating);
+        auto problems_ptr = CfProblemHandler::Get();
+        auto item_sim = ItemSimilarityTable::GetSnapshot();
+
+        if (problems_ptr && item_sim && !problem_id.empty()) {
+            const auto& problems = problems_ptr->GetProblems();
+            std::string seed_base_title;
+            int seed_idx = problems_ptr->FindIndexById(problem_id);
+            if (seed_idx >= 0 && static_cast<size_t>(seed_idx) < problems.size()) {
+                seed_base_title = NormalizeBaseTitle(problems[static_cast<size_t>(seed_idx)]->title());
+            }
+
+            auto sit = item_sim->find(problem_id);
+            if (sit != item_sim->end()) {
+                std::unordered_set<std::string> used_base_titles;
+                if (!seed_base_title.empty()) {
+                    used_base_titles.insert(seed_base_title);
+                }
+
+                for (const auto& nb : sit->second) {
+                    if (resp.feedlist_size() >= count) break;
+                    if (nb.problem_id == problem_id || exclude_ids.count(nb.problem_id) > 0) continue;
+                    int idx = problems_ptr->FindIndexById(nb.problem_id);
+                    if (idx < 0 || static_cast<size_t>(idx) >= problems.size()) continue;
+                    const auto& prob = *problems[static_cast<size_t>(idx)];
+                    if (prob.rating() <= 0 || HasOfficialTag(prob, "*special")) continue;
+                    if (IsSolvedByProfile(prob, user_prof)) continue;
+
+                    const std::string base_t = NormalizeBaseTitle(prob.title());
+                    if (!base_t.empty() && !used_base_titles.insert(base_t).second) continue;
+
+                    auto* feed = resp.add_feedlist();
+                    feed->CopyFrom(prob);
+                    double prob_solve = irt::PredictSolveProb(static_cast<double>(rating),
+                                                              static_cast<double>(prob.rating()));
+                    feed->set_solve_prob(std::round(prob_solve * 100.0) / 100.0);
+                    int sim_pct = std::clamp(static_cast<int>(std::round(nb.score * 100.0)), 1, 99);
+                    int solve_pct = static_cast<int>(std::round(prob_solve * 100.0));
+                    feed->set_reason("与 " + problem_id + " 相似度 " + std::to_string(sim_pct) +
+                                     "% | 预计攻克率 " + std::to_string(solve_pct) + "%");
+                }
+            }
+        }
+
+        std::string json_str;
+        utils::pb_2_json(resp, json_str);
+        SendJsonResponse(cntl, json_str);
+    }
+
+    void Profile(google::protobuf::RpcController* cntl_base,
+                 const HttpRequest*,
+                 HttpResponse*,
+                 google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        auto* cntl = static_cast<brpc::Controller*>(cntl_base);
+        if (HandleCorsAndPreflight(cntl)) return;
+
+        const std::string body = cntl->request_attachment().to_string();
+        butil::rapidjson::Document req_doc;
+        std::string username;
+        int rating = 1100;
+        std::shared_ptr<const UserProfile> user_prof;
+
+        if (!body.empty() && !req_doc.Parse(body.c_str()).HasParseError() && req_doc.IsObject()) {
+            if (req_doc.HasMember("username") && req_doc["username"].IsString()) {
+                username = req_doc["username"].GetString();
+            }
+            if (req_doc.HasMember("rating") && req_doc["rating"].IsInt() && req_doc["rating"].GetInt() > 0) {
+                rating = std::clamp(req_doc["rating"].GetInt(), 800, 3500);
+            }
+            user_prof = ResolveUserProfile(req_doc, username);
+        }
+
+        static const std::vector<std::string> kCoreTags = {
+            "dp", "greedy", "graphs", "trees", "data structures",
+            "binary search", "math", "constructive algorithms",
+            "number theory", "strings", "implementation", "sortings",
+        };
+
+        std::unordered_set<std::string> tag_set(kCoreTags.begin(), kCoreTags.end());
+        if (user_prof) {
+            for (const auto& kv : user_prof->solved_tag_counts) tag_set.insert(kv.first);
+            for (const auto& kv : user_prof->failed_only_tag_counts) tag_set.insert(kv.first);
+        }
+
+        struct TagDiag {
+            std::string tag;
+            int theta = 1100;
+            int delta = 0;
+            int solved = 0;
+            int attempted = 0;
+            int failed_only = 0;
+            int recent_30d = 0;
+            bool struggled = false;
+            bool is_core = false;
+            std::vector<std::string> prereqs;
+        };
+        std::unordered_set<std::string> core_lookup(kCoreTags.begin(), kCoreTags.end());
+        std::vector<TagDiag> diags;
+        diags.reserve(tag_set.size());
+
+        const std::vector<RatedObs> kEmptyObs;
+        for (const auto& tag : tag_set) {
+            if (tag == "*special") continue;
+            TagDiag d;
+            d.tag = tag;
+            d.is_core = core_lookup.count(tag) > 0;
+            if (user_prof) {
+                auto sit = user_prof->solved_tag_counts.find(tag);
+                if (sit != user_prof->solved_tag_counts.end()) d.solved = sit->second;
+                auto ait = user_prof->attempted_tag_counts.find(tag);
+                if (ait != user_prof->attempted_tag_counts.end()) d.attempted = ait->second;
+                auto fit = user_prof->failed_only_tag_counts.find(tag);
+                if (fit != user_prof->failed_only_tag_counts.end()) d.failed_only = fit->second;
+                auto rit = user_prof->recent_tag_counts.find(tag);
+                if (rit != user_prof->recent_tag_counts.end()) d.recent_30d = rit->second;
+
+                auto so_it = user_prof->tag_solved_obs.find(tag);
+                auto fo_it = user_prof->tag_failed_obs.find(tag);
+                const auto& so = so_it != user_prof->tag_solved_obs.end() ? so_it->second : kEmptyObs;
+                const auto& fo = fo_it != user_prof->tag_failed_obs.end() ? fo_it->second : kEmptyObs;
+                d.theta = static_cast<int>(
+                    std::round(irt::EstimateTagAbilityMAPWeighted(so, fo, static_cast<double>(rating))));
+            } else {
+                d.theta = std::clamp(rating - 100, 800, 3500);
+            }
+            d.delta = d.theta - rating;
+            double pass_rate =
+                d.attempted > 0 ? static_cast<double>(d.solved) / static_cast<double>(d.attempted) : 1.0;
+            d.struggled =
+                (d.failed_only >= 2) || (d.attempted >= 5 && d.failed_only >= 1 && pass_rate < 0.45);
+            d.prereqs = irt::GetPrerequisiteTags(tag);
+            diags.push_back(std::move(d));
+        }
+
+        // 排序：优先薄弱/卡壳项靠前，方便前端直接高亮短板
+        std::sort(diags.begin(), diags.end(), [](const TagDiag& a, const TagDiag& b) {
+            if (a.struggled != b.struggled) return a.struggled > b.struggled;
+            if (a.delta != b.delta) return a.delta < b.delta;
+            return a.solved > b.solved;
+        });
+
+        butil::rapidjson::Document out;
+        out.SetObject();
+        auto& alloc = out.GetAllocator();
+        out.AddMember("username", butil::rapidjson::Value(username.c_str(), alloc), alloc);
+        out.AddMember("rating", rating, alloc);
+        out.AddMember("total_solved",
+                      user_prof ? static_cast<int>(user_prof->solved_ids.size()) : 0, alloc);
+        out.AddMember("participated_contests",
+                      user_prof ? static_cast<int>(user_prof->participated_contests.size()) : 0,
+                      alloc);
+
+        butil::rapidjson::Value tags_arr(butil::rapidjson::kArrayType);
+        for (const auto& d : diags) {
+            butil::rapidjson::Value item(butil::rapidjson::kObjectType);
+            item.AddMember("tag", butil::rapidjson::Value(d.tag.c_str(), alloc), alloc);
+            item.AddMember("theta", d.theta, alloc);
+            item.AddMember("delta", d.delta, alloc);
+            item.AddMember("solved", d.solved, alloc);
+            item.AddMember("attempted", d.attempted, alloc);
+            item.AddMember("failed_only", d.failed_only, alloc);
+            item.AddMember("recent_30d", d.recent_30d, alloc);
+            item.AddMember("struggled", d.struggled, alloc);
+            item.AddMember("is_core", d.is_core, alloc);
+            butil::rapidjson::Value pre_arr(butil::rapidjson::kArrayType);
+            for (const auto& p : d.prereqs) {
+                pre_arr.PushBack(butil::rapidjson::Value(p.c_str(), alloc), alloc);
+            }
+            item.AddMember("prereqs", pre_arr, alloc);
+            tags_arr.PushBack(item, alloc);
+        }
+        out.AddMember("tags", tags_arr, alloc);
+
+        butil::rapidjson::StringBuffer buf;
+        butil::rapidjson::Writer<butil::rapidjson::StringBuffer> writer(buf);
+        out.Accept(writer);
+        SendJsonResponse(cntl, buf.GetString());
+    }
+
+    void Upsolve(google::protobuf::RpcController* cntl_base,
+                 const HttpRequest*,
+                 HttpResponse*,
+                 google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        auto* cntl = static_cast<brpc::Controller*>(cntl_base);
+        if (HandleCorsAndPreflight(cntl)) return;
+
+        const std::string body = cntl->request_attachment().to_string();
+        butil::rapidjson::Document doc;
+        std::string username;
+        int rating = 1100;
+        int count = 4;
+        std::string diff_mode = "moderate";
+        double target_prob = 0.50;
+        bool exclude_interactive = false;
+        std::vector<std::string> preferred_tags;
+        std::unordered_set<std::string> exclude_ids;
+        std::shared_ptr<const UserProfile> user_prof;
+
+        if (!body.empty() && !doc.Parse(body.c_str()).HasParseError() && doc.IsObject()) {
+            if (doc.HasMember("username") && doc["username"].IsString()) {
+                username = doc["username"].GetString();
+            }
+            if (doc.HasMember("rating") && doc["rating"].IsInt() && doc["rating"].GetInt() > 0) {
+                rating = std::clamp(doc["rating"].GetInt(), 800, 3500);
+            }
+            if (doc.HasMember("count") && doc["count"].IsInt()) {
+                count = std::clamp(doc["count"].GetInt(), 1, 20);
+            }
+            if (doc.HasMember("difficulty_mode") && doc["difficulty_mode"].IsString()) {
+                diff_mode = doc["difficulty_mode"].GetString();
+                if (diff_mode == "easy") target_prob = 0.72;
+                else if (diff_mode == "hard") target_prob = 0.28;
+                else target_prob = 0.50;
+            }
+            if (doc.HasMember("exclude_interactive") && doc["exclude_interactive"].IsBool()) {
+                exclude_interactive = doc["exclude_interactive"].GetBool();
+            }
+            if (doc.HasMember("tags") && doc["tags"].IsArray()) {
+                for (butil::rapidjson::SizeType i = 0; i < doc["tags"].Size(); ++i) {
+                    if (doc["tags"][i].IsString()) preferred_tags.push_back(doc["tags"][i].GetString());
+                }
+            }
+            if (doc.HasMember("exclude_ids") && doc["exclude_ids"].IsArray()) {
+                for (butil::rapidjson::SizeType i = 0; i < doc["exclude_ids"].Size(); ++i) {
+                    if (doc["exclude_ids"][i].IsString()) {
+                        exclude_ids.insert(doc["exclude_ids"][i].GetString());
+                    }
+                }
+            }
+            user_prof = ResolveUserProfile(doc, username);
+        }
+
+        HttpResponse resp;
+        resp.set_rating(rating);
+        auto problems_ptr = CfProblemHandler::Get();
+
+        if (problems_ptr && user_prof && !user_prof->participated_contests.empty()) {
+            const auto& problems = problems_ptr->GetProblems();
+
+            // 预计算分 Tag MAP-IRT 能力值
+            std::unordered_map<std::string, double> tag_thetas;
+            const std::vector<RatedObs> kEmptyObs;
+            for (const auto& kv : user_prof->tag_solved_obs) {
+                auto fit = user_prof->tag_failed_obs.find(kv.first);
+                const auto& fo = fit != user_prof->tag_failed_obs.end() ? fit->second : kEmptyObs;
+                tag_thetas[kv.first] =
+                    irt::EstimateTagAbilityMAPWeighted(kv.second, fo, static_cast<double>(rating));
+            }
+
+            std::vector<int> contests(user_prof->participated_contests.begin(),
+                                      user_prof->participated_contests.end());
+            std::sort(contests.begin(), contests.end(), std::greater<int>());
+            const int max_cid = contests.front();
+
+            struct UpsolveCand {
+                size_t idx = 0;
+                double score = 0.0;
+                double solve_prob = 0.5;
+                bool attempted = false;
+            };
+            std::vector<UpsolveCand> cands;
+            std::unordered_set<std::string> seen_ids;
+            thread_local std::mt19937 rng{std::random_device{}()};
+            std::uniform_real_distribution<double> jitter(0.0, 0.08);
+
+            for (size_t ci = 0; ci < contests.size() && ci < 60; ++ci) {
+                const int cid = contests[ci];
+                const auto* idxs = problems_ptr->QueryByContestId(cid);
+                if (!idxs) continue;
+                for (size_t idx : *idxs) {
+                    if (idx >= problems.size()) continue;
+                    const auto& prob = *problems[idx];
+                    if (prob.rating() <= 0 || !seen_ids.insert(prob.id()).second) continue;
+                    if (exclude_ids.count(prob.id()) > 0) continue;
+                    if (HasOfficialTag(prob, "*special")) continue;
+                    if (exclude_interactive && HasOfficialTag(prob, "interactive")) continue;
+                    if (IsSolvedByProfile(prob, user_prof)) continue;
+
+                    if (!preferred_tags.empty()) {
+                        bool matched = false;
+                        for (const auto& pt : preferred_tags) {
+                            if (HasOfficialTag(prob, pt) || HasAnalyzedTag(prob, pt)) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched) continue;
+                    }
+
+                    // 计算该题的有效能力与预计攻克率
+                    double sum_theta = 0.0;
+                    int matched_tags = 0;
+                    for (int t = 0; t < prob.tag_size(); ++t) {
+                        auto tit = tag_thetas.find(prob.tag(t));
+                        if (tit != tag_thetas.end()) {
+                            sum_theta += tit->second;
+                            ++matched_tags;
+                        }
+                    }
+                    double theta = matched_tags > 0 ? (sum_theta / matched_tags) : static_cast<double>(rating);
+                    double sp = irt::PredictSolveProb(theta, static_cast<double>(prob.rating()));
+
+                    // 补题综合分：攻克率贴合度 + 近期比赛加权 + 赛时尝试过未 AC 强加权
+                    double dp = (sp - target_prob) / 0.22;
+                    double irt_fit = std::exp(-0.5 * dp * dp);
+                    double recency = std::clamp(1.0 - static_cast<double>(max_cid - cid) / 800.0, 0.25, 1.0);
+                    bool attempted = user_prof->attempted_ids.count(prob.id()) > 0;
+                    double attempt_bonus = attempted ? 0.22 : 0.0;
+
+                    double total_score = 0.52 * irt_fit + 0.26 * recency + attempt_bonus + jitter(rng);
+                    cands.push_back(UpsolveCand{idx, total_score, sp, attempted});
+                }
+            }
+
+            std::sort(cands.begin(), cands.end(),
+                      [](const UpsolveCand& a, const UpsolveCand& b) { return a.score > b.score; });
+
+            std::unordered_set<std::string> used_base_titles;
+            for (const auto& c : cands) {
+                if (resp.feedlist_size() >= count) break;
+                const auto& prob = *problems[c.idx];
+                const std::string base_t = NormalizeBaseTitle(prob.title());
+                if (!base_t.empty() && !used_base_titles.insert(base_t).second) continue;
+
+                auto* feed = resp.add_feedlist();
+                feed->CopyFrom(prob);
+                feed->set_solve_prob(std::round(c.solve_prob * 100.0) / 100.0);
+                int pct = static_cast<int>(std::round(c.solve_prob * 100.0));
+                std::string reason = "Round #" + std::to_string(prob.contest_id()) +
+                                     " 赛后补题 · 预计攻克率 " + std::to_string(pct) + "%";
+                if (c.attempted) {
+                    reason += " | 曾尝试未 AC，补题收益最高";
+                }
+                feed->set_reason(reason);
+            }
+        }
+
+        std::string json_str;
+        utils::pb_2_json(resp, json_str);
+        SendJsonResponse(cntl, json_str);
+    }
+
 private:
+    static bool HandleCorsAndPreflight(brpc::Controller* cntl) {
+        cntl->http_response().SetHeader("Access-Control-Allow-Origin", "*");
+        cntl->http_response().SetHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+        cntl->http_response().SetHeader("Access-Control-Allow-Headers", "Content-Type");
+        if (cntl->http_request().method() == brpc::HTTP_METHOD_OPTIONS) {
+            cntl->http_response().set_status_code(brpc::HTTP_STATUS_NO_CONTENT);
+            return true;
+        }
+        return false;
+    }
+
+    static void SendJsonResponse(brpc::Controller* cntl, const std::string& json_str) {
+        cntl->http_response().set_content_type("application/json; charset=utf-8");
+        butil::IOBufBuilder os;
+        os << json_str;
+        os.move_to(cntl->response_attachment());
+    }
+
+    static bool HasOfficialTag(const Feed& prob, const std::string& tag) {
+        for (int i = 0; i < prob.tag_size(); ++i) {
+            if (prob.tag(i) == tag) return true;
+        }
+        return false;
+    }
+
+    static bool HasAnalyzedTag(const Feed& prob, const std::string& tag) {
+        for (int i = 0; i < prob.analyzed_tag_size(); ++i) {
+            if (prob.analyzed_tag(i) == tag) return true;
+        }
+        return false;
+    }
+
+    static std::shared_ptr<const UserProfile> ResolveUserProfile(
+        const butil::rapidjson::Document& doc, const std::string& username) {
+        if (doc.HasMember("client_profile") && doc["client_profile"].IsObject()) {
+            auto cp = ParseClientProfileJson(doc["client_profile"], username);
+            if (cp && !cp->handle.empty()) {
+                UserProfileCache::Instance().PutExternalProfile(cp->handle, cp);
+                return cp;
+            }
+        }
+        if (!username.empty()) {
+            return UserProfileCache::Instance().GetUserProfile(username);
+        }
+        return nullptr;
+    }
+
+    static bool IsSolvedByProfile(const Feed& prob, const std::shared_ptr<const UserProfile>& prof) {
+        if (!prof) return false;
+        if (prof->solved_ids.count(prob.id()) > 0) return true;
+        const std::string exact_t = NormalizeExactTitle(prob.title());
+        if (!exact_t.empty() && prof->solved_exact_titles.count(exact_t) > 0) return true;
+        const std::string base_t = NormalizeBaseTitle(prob.title());
+        if (!base_t.empty()) {
+            auto it = prof->solved_base_title_max_rating.find(base_t);
+            if (it != prof->solved_base_title_max_rating.end() &&
+                (it->second == 0 || it->second >= prob.rating())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void HandleFeedRequest(google::protobuf::RpcController* cntl_base,
                            const HttpRequest* req,
                            google::protobuf::Closure* done,
                            bool is_team_mode) {
         brpc::ClosureGuard done_guard(done);
         auto* cntl = static_cast<brpc::Controller*>(cntl_base);
-
-        // 支持浏览器/油猴脚本跨域请求
-        cntl->http_response().SetHeader("Access-Control-Allow-Origin", "*");
-        cntl->http_response().SetHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-        cntl->http_response().SetHeader("Access-Control-Allow-Headers", "Content-Type");
-
-        if (cntl->http_request().method() == brpc::HTTP_METHOD_OPTIONS) {
-            cntl->http_response().set_status_code(brpc::HTTP_STATUS_NO_CONTENT);
-            return;
-        }
+        if (HandleCorsAndPreflight(cntl)) return;
 
         HttpResponse resp;
         Context ctx(req, &resp, is_team_mode);
@@ -72,13 +520,9 @@ private:
         server.Init(&ctx);
         server.Exec(&ctx);
 
-        cntl->http_response().set_content_type("application/json; charset=utf-8");
         std::string json_str;
         utils::pb_2_json(resp, json_str);
-
-        butil::IOBufBuilder os;
-        os << json_str;
-        os.move_to(cntl->response_attachment());
+        SendJsonResponse(cntl, json_str);
     }
 };
 
@@ -120,8 +564,9 @@ int main(int argc, char* argv[]) {
         options.mutable_ssl_options()->ciphers = FLAGS_ciphers;
     }
 
-    if (server.Start(FLAGS_port, &options) != 0) {
-        LOG(ERROR) << "Fail to start HttpServer";
+    std::string listen_endpoint = FLAGS_listen_ip + ":" + std::to_string(FLAGS_port);
+    if (server.Start(listen_endpoint.c_str(), &options) != 0) {
+        LOG(ERROR) << "Fail to start HttpServer on " << listen_endpoint;
         return -1;
     }
 

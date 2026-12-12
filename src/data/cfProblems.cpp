@@ -41,11 +41,20 @@ int CfProblems::FindIndexById(const std::string& problem_id) const {
     return static_cast<int>(it->second);
 }
 
+const std::vector<size_t>* CfProblems::QueryByContestId(int contest_id) const {
+    auto it = contest_index_.find(contest_id);
+    if (it == contest_index_.end()) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
 void CfProblems::BuildIndices() {
     id_to_index_.clear();
     rating_index_.clear();
     official_tag_index_.clear();
     combined_tag_index_.clear();
+    contest_index_.clear();
 
     id_to_index_.reserve(problemList.size());
     for (size_t i = 0; i < problemList.size(); ++i) {
@@ -53,6 +62,9 @@ void CfProblems::BuildIndices() {
         id_to_index_[problem->id()] = i;
         if (problem->rating() > 0) {
             rating_index_[problem->rating()].push_back(i);
+        }
+        if (problem->contest_id() > 0) {
+            contest_index_[problem->contest_id()].push_back(i);
         }
 
         std::unordered_set<std::string> seen_tags;

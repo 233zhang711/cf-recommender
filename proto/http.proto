@@ -29,6 +29,9 @@ message HttpResponse {
 service HttpService {
   rpc Echo(HttpRequest) returns (HttpResponse);
   rpc TeamFeed(HttpRequest) returns (HttpResponse);
+  rpc Similar(HttpRequest) returns (HttpResponse);
+  rpc Profile(HttpRequest) returns (HttpResponse);
+  rpc Upsolve(HttpRequest) returns (HttpResponse);
 };
 
 service FileService {

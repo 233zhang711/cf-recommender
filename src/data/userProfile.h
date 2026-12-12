@@ -1,5 +1,7 @@
 #pragma once
 
+#include <json2pb/rapidjson.h>
+
 #include <cmath>
 #include <condition_variable>
 #include <ctime>
@@ -30,6 +32,8 @@ std::string NormalizeBaseTitle(const std::string& title);
 struct UserProfile {
     std::string handle;
     std::unordered_set<std::string> solved_ids;
+    std::unordered_set<std::string> attempted_ids;        // 曾提交过的题目 ID（用于 Upsolve 优先补赛时卡住的题）
+    std::unordered_set<int> participated_contests;        // 正式/虚拟参加过的 contestId 集合（供 Upsolve 赛后补题）
     std::unordered_set<std::string> solved_exact_titles;  // 已 AC 题目的规范化完整标题（Div1/Div2 去重）
     std::unordered_map<std::string, int> solved_base_title_max_rating;  // 同源题已 AC 的最高难度（过滤低版本）
     std::vector<std::string> recent_solved_ids;  // 最近 AC 的题目（最多 15 题，用于相似题召回）
@@ -81,6 +85,10 @@ double EstimateTagAbility(const std::vector<int>& solved_ratings,
 const std::vector<std::string>& GetPrerequisiteTags(const std::string& tag);
 
 }  // namespace irt
+
+// 解析前端分流上报的轻量用户画像摘要（Echo / TeamFeed / Similar / Profile / Upsolve 共用）
+std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Value& obj,
+                                                    const std::string& fallback_handle);
 
 // 线程安全的用户做题记录有界 LRU + Singleflight 缓存（防 OOM 与并发缓存击穿）
 class UserProfileCache {

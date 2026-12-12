@@ -8,7 +8,7 @@ Type=simple
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/cf-recommender
-ExecStart=/opt/cf-recommender/bin/cf-recommender-%i --port=%i --config=/opt/cf-recommender/config.json
+ExecStart=/opt/cf-recommender/bin/cf-recommender-%i --listen_ip=127.0.0.1 --port=%i --config=/opt/cf-recommender/config.json
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15

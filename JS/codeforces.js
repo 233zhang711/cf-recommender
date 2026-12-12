@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      3.4
-// @description  原生融入 Codeforces 导航栏与侧边栏的现代简洁智能推题工作台（前端分流防限流、防重复换批、单题跳过补换、团队头像名片）
+// @version      4.0
+// @description  原生融入 Codeforces 的智能训练工作台（相似题侧边栏、实时 AC 打卡同步、MAP-IRT 能力雷达诊断、赛后补题 Upsolve、团队头像名片与分队员配槽）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
@@ -59,7 +59,11 @@
         plus: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
         trash: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
         building: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>',
-        skip: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+        skip: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+        radar: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 18.5 20 5.5 20 2 8.5 12 2"/><circle cx="12" cy="12" r="2.5"/></svg>',
+        upsolve: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>',
+        link: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+        check: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
     };
 
     GM_addStyle(`
@@ -243,7 +247,7 @@
         }
         .cfrec-sb-tabs {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: repeat(3, 1fr);
             gap: 3px;
             padding: 6px 8px 2px;
             background: #ffffff;
@@ -1424,13 +1428,200 @@
             opacity: 0.55;
             cursor: wait;
         }
+
+        /* ==================== AC / 尝试状态打卡 ==================== */
+        .cfrec-card.is-solved {
+            border-color: #86efac;
+            background: linear-gradient(180deg, #ffffff 0%, #f0fdf4 100%);
+        }
+        .cfrec-card.is-attempted {
+            border-color: #fde68a;
+        }
+        .cfrec-verdict-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 700;
+            margin-right: 5px;
+            vertical-align: middle;
+        }
+        .cfrec-verdict-pill.ac {
+            background: #dcfce7;
+            color: #15803d;
+            border: 1px solid #86efac;
+        }
+        .cfrec-verdict-pill.try {
+            background: #fef3c7;
+            color: #b45309;
+            border: 1px solid #fde68a;
+        }
+        .cfrec-ac-banner {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 9px 14px;
+            margin-bottom: 14px;
+            border-radius: 11px;
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #065f46;
+            font-size: 12.5px;
+            font-weight: 600;
+        }
+        .cfrec-ac-banner.visible {
+            display: flex;
+        }
+        .cfrec-ac-replace-btn {
+            padding: 5px 12px;
+            border: none;
+            border-radius: 7px;
+            background: #059669;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.14s;
+        }
+        .cfrec-ac-replace-btn:hover {
+            background: #047857;
+        }
+
+        /* ==================== 分 Tag MAP-IRT 能力诊断面板 ==================== */
+        .cfrec-profile-drawer {
+            display: none;
+            margin-bottom: 16px;
+            padding: 16px 18px;
+            background: #ffffff;
+            border: 1px solid var(--cfrec-border);
+            border-radius: var(--cfrec-radius-lg);
+            box-shadow: var(--cfrec-shadow);
+        }
+        .cfrec-profile-drawer.open {
+            display: block;
+        }
+        .cfrec-prof-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 12px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #f1f5f9;
+        }
+        .cfrec-prof-title {
+            font-size: 14px;
+            font-weight: 750;
+            color: var(--cfrec-text);
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .cfrec-prof-summary {
+            font-size: 12px;
+            color: var(--cfrec-text-sub);
+        }
+        .cfrec-prof-body {
+            display: grid;
+            grid-template-columns: 240px 1fr;
+            gap: 18px;
+            align-items: center;
+        }
+        @media (max-width: 760px) {
+            .cfrec-prof-body {
+                grid-template-columns: 1fr;
+            }
+        }
+        .cfrec-radar-wrap {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        .cfrec-tag-bars {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 8px;
+            max-height: 250px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+        .cfrec-tag-bar-item {
+            padding: 8px 10px;
+            border-radius: 9px;
+            border: 1px solid #eef2f7;
+            background: #f8fafc;
+            cursor: pointer;
+            transition: all 0.14s;
+        }
+        .cfrec-tag-bar-item:hover {
+            border-color: #93c5fd;
+            background: #eff6ff;
+            transform: translateY(-1px);
+        }
+        .cfrec-tag-bar-item.struggled {
+            border-color: #fecaca;
+            background: #fef2f2;
+        }
+        .cfrec-tag-bar-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 12px;
+            margin-bottom: 5px;
+        }
+        .cfrec-tag-bar-name {
+            font-weight: 700;
+            color: var(--cfrec-text);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .cfrec-tag-bar-score {
+            font-weight: 750;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .cfrec-tag-bar-track {
+            width: 100%;
+            height: 5px;
+            border-radius: 999px;
+            background: #e2e8f0;
+            overflow: hidden;
+            margin-bottom: 4px;
+        }
+        .cfrec-tag-bar-fill {
+            height: 100%;
+            border-radius: 999px;
+        }
+        .cfrec-tag-bar-meta {
+            font-size: 10.5px;
+            color: var(--cfrec-text-sub);
+            display: flex;
+            justify-content: space-between;
+            gap: 4px;
+        }
+        .cfrec-struggle-badge {
+            font-size: 10px;
+            padding: 0 5px;
+            border-radius: 999px;
+            background: #fee2e2;
+            color: #dc2626;
+            font-weight: 700;
+        }
     `);
 
     // ==================== 状态管理 ====================
     const state = {
-        mode: 'personal',           // 'personal' | 'team'
+        mode: 'personal',           // 'personal' | 'upsolve' | 'team'
         modePrefs: {
             personal: { difficultyMode: 'moderate', count: 4, tags: '', excludeInteractive: false, recentOnly: false },
+            upsolve: { difficultyMode: 'moderate', count: 4, tags: '', excludeInteractive: false, recentOnly: false },
             team: { difficultyMode: 'moderate', count: 6, tags: '', excludeInteractive: false, recentOnly: false }
         },
         handles: '',                // 兼容保留，自动由 teamMembers 同步
@@ -1444,27 +1635,42 @@
         showSpoilers: false,
         resolvedRating: null,
         skippedIds: [],             // 用户主动跳过/不想做的题目 ID（持久忽略）
-        recentShownByMode: { personal: [], team: [] },  // 最近已展示题号队列，防换批重复
-        loadingByMode: { personal: false, team: false },
+        recentShownByMode: { personal: [], upsolve: [], team: [] },  // 最近已展示题号队列，防换批重复
+        loadingByMode: { personal: false, upsolve: false, team: false },
+        userSolvedSet: new Set(),
+        userAttemptedSet: new Set(),
+        lastStatusSyncTs: 0,
+        profileDrawerOpen: false,
+        profileDiagLoading: false,
+        profileDiagData: null,
+        similarProblemId: '',
+        similarLoading: false,
+        similarList: [],
         isWorkspaceOpen: false,
         settingsOpen: false
     };
 
     let navItemEl = null;
     let sidebarEl = null;
+    let similarSidebarEl = null;
     let workspaceEl = null;
     let toastEl = null;
     let toastTimer = null;
-    const cachedByMode = { personal: null, team: null };
-    const requestSeqByMode = { personal: 0, team: 0 };
-    const revealedByMode = { personal: new Set(), team: new Set() };
+    const cachedByMode = { personal: null, upsolve: null, team: null };
+    const requestSeqByMode = { personal: 0, upsolve: 0, team: 0 };
+    const revealedByMode = { personal: new Set(), upsolve: new Set(), team: new Set() };
+
+    function normalizeMode(mode) {
+        if (mode === 'team' || mode === 'upsolve') return mode;
+        return 'personal';
+    }
 
     function getModePrefs(mode = state.mode) {
-        return mode === 'team' ? state.modePrefs.team : state.modePrefs.personal;
+        return state.modePrefs[normalizeMode(mode)];
     }
 
     function isModeLoading(mode = state.mode) {
-        return Boolean(state.loadingByMode[mode === 'team' ? 'team' : 'personal']);
+        return Boolean(state.loadingByMode[normalizeMode(mode)]);
     }
 
     // ==================== 工具函数 ====================
@@ -1486,7 +1692,9 @@
             const rawV2 = localStorage.getItem(STORAGE_KEY_SETTINGS);
             const rawLegacy = !rawV2 ? localStorage.getItem('cf_like_panel_settings_v1') : null;
             const parsed = JSON.parse(rawV2 || rawLegacy || '{}');
-            if (parsed.mode === 'personal' || parsed.mode === 'team') state.mode = parsed.mode;
+            if (parsed.mode === 'personal' || parsed.mode === 'upsolve' || parsed.mode === 'team') {
+                state.mode = parsed.mode;
+            }
 
             const loadPref = (src, dst) => {
                 if (!src || typeof src !== 'object') return;
@@ -1499,6 +1707,7 @@
 
             if (parsed.modePrefs) {
                 loadPref(parsed.modePrefs.personal, state.modePrefs.personal);
+                loadPref(parsed.modePrefs.upsolve, state.modePrefs.upsolve);
                 loadPref(parsed.modePrefs.team, state.modePrefs.team);
             } else {
                 // 从旧版共享配置迁移到个人偏好
@@ -1538,6 +1747,7 @@
                 const parsed = JSON.parse(rawRecent);
                 if (parsed && typeof parsed === 'object') {
                     if (Array.isArray(parsed.personal)) state.recentShownByMode.personal = parsed.personal;
+                    if (Array.isArray(parsed.upsolve)) state.recentShownByMode.upsolve = parsed.upsolve;
                     if (Array.isArray(parsed.team)) state.recentShownByMode.team = parsed.team;
                 }
             }
@@ -1551,7 +1761,7 @@
     }
 
     function recordRecentShown(mode, feedList) {
-        const key = mode === 'team' ? 'team' : 'personal';
+        const key = normalizeMode(mode);
         const cur = state.recentShownByMode[key] || [];
         const merged = [...cur];
         for (const p of feedList || []) {
@@ -1634,7 +1844,7 @@
         if (!entry || !entry.data || !Array.isArray(entry.data.feedList) || entry.data.feedList.length === 0) {
             return false;
         }
-        if (mode === 'personal' && entry.identityKey && entry.identityKey !== getPersonalIdentityKey()) {
+        if ((mode === 'personal' || mode === 'upsolve') && entry.identityKey && entry.identityKey !== getPersonalIdentityKey()) {
             return false;
         }
         return true;
@@ -1642,40 +1852,39 @@
 
     function loadAllCaches() {
         cachedByMode.personal = null;
+        cachedByMode.upsolve = null;
         cachedByMode.team = null;
         try {
             const raw = localStorage.getItem(STORAGE_KEY_LAST_DATA);
             if (!raw) return;
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object') {
-                if (isValidCacheEntry(parsed.personal, 'personal')) {
-                    cachedByMode.personal = parsed.personal;
-                }
-                if (isValidCacheEntry(parsed.team, 'team')) {
-                    cachedByMode.team = parsed.team;
-                }
+                if (isValidCacheEntry(parsed.personal, 'personal')) cachedByMode.personal = parsed.personal;
+                if (isValidCacheEntry(parsed.upsolve, 'upsolve')) cachedByMode.upsolve = parsed.upsolve;
+                if (isValidCacheEntry(parsed.team, 'team')) cachedByMode.team = parsed.team;
             }
         } catch (_) {}
     }
 
     function getActiveCache(mode = state.mode) {
-        const key = mode === 'team' ? 'team' : 'personal';
+        const key = normalizeMode(mode);
         const entry = cachedByMode[key];
         return isValidCacheEntry(entry, key) ? entry : null;
     }
 
     function saveModeCache(mode, data, rating, identityKey) {
-        const key = mode === 'team' ? 'team' : 'personal';
+        const key = normalizeMode(mode);
         cachedByMode[key] = {
             data,
             rating,
-            identityKey: identityKey || (key === 'personal' ? getPersonalIdentityKey() : 'team'),
+            identityKey: identityKey || (key === 'team' ? 'team' : getPersonalIdentityKey()),
             updatedAt: Date.now()
         };
         revealedByMode[key].clear();
         try {
             localStorage.setItem(STORAGE_KEY_LAST_DATA, JSON.stringify({
                 personal: cachedByMode.personal,
+                upsolve: cachedByMode.upsolve,
                 team: cachedByMode.team
             }));
         } catch (_) {}
@@ -2102,12 +2311,19 @@
         return s;
     }
 
-    function fetchClientProfileSummary(handle) {
+    function getActivePersonalHandle() {
+        const loggedIn = getLoggedInUsername();
+        if (loggedIn) return loggedIn;
+        const parsed = parseGuestTarget(state.guestTarget);
+        return parsed.username || '';
+    }
+
+    function fetchClientProfileSummary(handle, forceRefresh = false) {
         const clean = String(handle || '').trim();
         if (!clean) return Promise.resolve(null);
         const key = clean.toLowerCase();
         const cached = clientProfileCache.get(key);
-        if (cached && Date.now() - cached.ts < CLIENT_PROFILE_TTL_MS) {
+        if (!forceRefresh && cached && Date.now() - cached.ts < CLIENT_PROFILE_TTL_MS) {
             return Promise.resolve(cached.profile);
         }
         return new Promise((resolve) => {
@@ -2133,6 +2349,8 @@
                         };
 
                         const solvedIds = new Set();
+                        const attemptedIds = new Set();
+                        const participatedContests = new Set();
                         const solvedExactTitles = new Set();
                         const solvedBaseMax = {};
                         const recentSolvedIds = [];
@@ -2154,6 +2372,12 @@
                             const weight = calcWeight(ctime);
                             const isRecent = ctime > 0 && (nowSec - ctime) <= recentWindowSec;
 
+                            const ptype = sub.author && sub.author.participantType;
+                            if (ptype === 'CONTESTANT' || ptype === 'VIRTUAL' || ptype === 'OUT_OF_COMPETITION') {
+                                participatedContests.add(Number(prob.contestId));
+                            }
+
+                            attemptedIds.add(pid);
                             if (!attemptedMap.has(pid)) {
                                 attemptedMap.set(pid, { rating, weight, tags });
                             }
@@ -2204,6 +2428,8 @@
                         const profile = {
                             handle: clean,
                             solved_ids: Array.from(solvedIds),
+                            attempted_ids: Array.from(attemptedIds),
+                            participated_contests: Array.from(participatedContests),
                             solved_exact_titles: Array.from(solvedExactTitles),
                             solved_base_title_max_rating: solvedBaseMax,
                             recent_solved_ids: recentSolvedIds,
@@ -2215,6 +2441,14 @@
                             tag_failed_obs: tagFailedObs
                         };
                         clientProfileCache.set(key, { ts: Date.now(), profile });
+
+                        // 若是当前个人账号，同步更新本地 AC / 尝试状态集合
+                        const activeHandle = getActivePersonalHandle();
+                        if (activeHandle && activeHandle.toLowerCase() === key) {
+                            state.userSolvedSet = solvedIds;
+                            state.userAttemptedSet = attemptedIds;
+                            state.lastStatusSyncTs = Date.now();
+                        }
                         resolve(profile);
                     } catch (_) {
                         resolve(null);
@@ -2224,6 +2458,24 @@
                 ontimeout: function () { resolve(null); }
             });
         });
+    }
+
+    async function syncUserSubmissionStatus(force = false, silent = true) {
+        const handle = getActivePersonalHandle();
+        if (!handle) return;
+        if (!force && Date.now() - state.lastStatusSyncTs < 30 * 1000) return;
+        const prof = await fetchClientProfileSummary(handle, force);
+        if (prof) {
+            state.userSolvedSet = new Set(prof.solved_ids || []);
+            state.userAttemptedSet = new Set(prof.attempted_ids || []);
+            state.lastStatusSyncTs = Date.now();
+            renderSidebar();
+            renderWorkspaceList();
+            renderSimilarSidebar();
+            if (!silent) {
+                showToast(`已同步 ${handle} 最新做题状态（累计 AC ${state.userSolvedSet.size} 题）`, 'success');
+            }
+        }
     }
 
     // ==================== 推荐请求 ====================
@@ -2291,7 +2543,9 @@
             if (pid) excludeSet.add(pid);
         }
 
-        const endpoint = reqMode === 'team' ? '/HttpService/TeamFeed' : '/HttpService/Echo';
+        const endpoint = reqMode === 'team'
+            ? '/HttpService/TeamFeed'
+            : (reqMode === 'upsolve' ? '/HttpService/Upsolve' : '/HttpService/Echo');
         const payload = {
             username: effectiveUsername,
             rating,
@@ -2368,7 +2622,7 @@
     }
 
     async function fetchRecommendations(silent = false, targetMode = state.mode) {
-        const reqMode = targetMode === 'team' ? 'team' : 'personal';
+        const reqMode = normalizeMode(targetMode);
         const prefs = getModePrefs(reqMode);
         const currentSeq = ++requestSeqByMode[reqMode];
         state.loadingByMode[reqMode] = true;
@@ -2377,7 +2631,7 @@
         const reqCtx = await buildFeedRequestContext(reqMode, null, [], true);
         if (currentSeq !== requestSeqByMode[reqMode]) return;
 
-        if (reqMode === 'personal') {
+        if (reqMode === 'personal' || reqMode === 'upsolve') {
             state.resolvedRating = reqCtx.rating;
         }
 
@@ -2401,12 +2655,14 @@
 
         state.loadingByMode[reqMode] = false;
         if (res.ok) {
-            const identityKey = reqMode === 'personal' ? getPersonalIdentityKey() : 'team';
+            const identityKey = reqMode === 'team' ? 'team' : getPersonalIdentityKey();
             saveModeCache(reqMode, res.data, reqCtx.rating, identityKey);
             recordRecentShown(reqMode, res.data.feedList || []);
             const who = reqMode === 'team'
                 ? reqCtx.teamStatusSummary
-                : (reqCtx.effectiveUsername ? `${reqCtx.effectiveUsername} (${reqCtx.rating})` : `未登录 · Rating ${reqCtx.rating}`);
+                : (reqMode === 'upsolve'
+                    ? (reqCtx.effectiveUsername ? `${reqCtx.effectiveUsername} 赛后补题` : '赛后补题')
+                    : (reqCtx.effectiveUsername ? `${reqCtx.effectiveUsername} (${reqCtx.rating})` : `未登录 · Rating ${reqCtx.rating}`));
             if (!silent) {
                 showToast(`${who} · 推荐已更新`, 'success');
             }
@@ -2416,10 +2672,112 @@
         renderAll();
     }
 
+    async function replaceSolvedProblemsInCurrentFeed() {
+        const reqMode = normalizeMode(state.mode);
+        const activeCache = getActiveCache(reqMode);
+        const currentList = (activeCache && activeCache.data && Array.isArray(activeCache.data.feedList))
+            ? [...activeCache.data.feedList]
+            : [];
+        const solvedIndices = [];
+        currentList.forEach((p, idx) => {
+            if (state.userSolvedSet.has(String(p.id || ''))) solvedIndices.push(idx);
+        });
+        if (solvedIndices.length === 0) return;
+
+        const currentIds = currentList.map((p) => String(p.id || '')).filter(Boolean);
+        const reqCtx = await buildFeedRequestContext(reqMode, solvedIndices.length, currentIds, true);
+        const res = await postBackendFeed(reqCtx.endpoint, reqCtx.payload);
+        const fresh = (res.ok && res.data && Array.isArray(res.data.feedList)) ? res.data.feedList : [];
+
+        let replacedCnt = 0;
+        for (let k = solvedIndices.length - 1; k >= 0; k--) {
+            const idx = solvedIndices[k];
+            const rep = fresh[k];
+            if (rep) {
+                currentList[idx] = rep;
+                replacedCnt++;
+            } else {
+                currentList.splice(idx, 1);
+            }
+        }
+        if (fresh.length > 0) recordRecentShown(reqMode, fresh);
+        const nextData = { ...(activeCache ? activeCache.data : {}), feedList: currentList };
+        saveModeCache(reqMode, nextData, activeCache ? activeCache.rating : reqCtx.rating, activeCache ? activeCache.identityKey : null);
+        showToast(`已替换 ${solvedIndices.length} 道已 AC 题（补入 ${replacedCnt} 道新题）`, 'success');
+        renderAll();
+    }
+
+    async function fetchProfileDiagnosis(force = false) {
+        const handle = getActivePersonalHandle();
+        if (!handle) {
+            state.profileDiagData = null;
+            renderProfileDrawer();
+            return;
+        }
+        if (!force && state.profileDiagData && state.profileDiagData.username &&
+            state.profileDiagData.username.toLowerCase() === handle.toLowerCase()) {
+            renderProfileDrawer();
+            return;
+        }
+        state.profileDiagLoading = true;
+        renderProfileDrawer();
+
+        const [rating, clientProf] = await Promise.all([
+            fetchSingleUserRating(handle, DEFAULT_GUEST_RATING),
+            fetchClientProfileSummary(handle, force)
+        ]);
+        const payload = { username: handle, rating };
+        if (clientProf) payload.client_profile = clientProf;
+
+        const res = await postBackendFeed('/HttpService/Profile', payload);
+        state.profileDiagLoading = false;
+        if (res.ok && res.data) {
+            state.profileDiagData = res.data;
+        } else {
+            showToast(res.error || '加载能力诊断失败', 'error');
+        }
+        renderProfileDrawer();
+    }
+
+    function detectCurrentProblemId() {
+        const path = window.location.pathname || '';
+        let m = path.match(/^\/problemset\/problem\/(\d+)\/([A-Za-z0-9]+)/i);
+        if (m) return `${m[1]}${m[2].toUpperCase()}`;
+        m = path.match(/^\/contest\/(\d+)\/problem\/([A-Za-z0-9]+)/i);
+        if (m) return `${m[1]}${m[2].toUpperCase()}`;
+        return '';
+    }
+
+    async function fetchSimilarProblemsForCurrentPage(force = false) {
+        const pid = detectCurrentProblemId();
+        state.similarProblemId = pid;
+        if (!pid) return;
+        state.similarLoading = true;
+        renderSimilarSidebar();
+
+        const handle = getActivePersonalHandle();
+        const rating = handle ? await fetchSingleUserRating(handle, DEFAULT_GUEST_RATING) : DEFAULT_GUEST_RATING;
+        const payload = {
+            problem_id: pid,
+            username: handle,
+            rating,
+            count: 5,
+            exclude_ids: state.skippedIds
+        };
+        if (handle) {
+            const cp = await fetchClientProfileSummary(handle, force);
+            if (cp) payload.client_profile = cp;
+        }
+        const res = await postBackendFeed('/HttpService/Similar', payload);
+        state.similarLoading = false;
+        state.similarList = (res.ok && res.data && Array.isArray(res.data.feedList)) ? res.data.feedList : [];
+        renderSimilarSidebar();
+    }
+
     async function skipAndReplaceProblem(pid, btnEl) {
         const cleanPid = String(pid || '').trim();
         if (!cleanPid) return;
-        const reqMode = state.mode === 'team' ? 'team' : 'personal';
+        const reqMode = normalizeMode(state.mode);
 
         if (!state.skippedIds.includes(cleanPid)) {
             state.skippedIds.push(cleanPid);
@@ -2468,13 +2826,14 @@
     }
 
     function switchMode(newMode) {
-        const next = newMode === 'team' ? 'team' : 'personal';
+        const next = normalizeMode(newMode);
         if (state.mode === next) return;
         state.mode = next;
         saveSettings();
         renderAll();
-        if (next === 'personal' && !getActiveCache('personal') && !isModeLoading('personal')) {
-            fetchRecommendations(true, 'personal');
+        if ((next === 'personal' || (next === 'upsolve' && getActivePersonalHandle())) &&
+            !getActiveCache(next) && !isModeLoading(next)) {
+            fetchRecommendations(true, next);
         }
     }
 
@@ -2551,8 +2910,9 @@
                 </div>
             </div>
             <div class="cfrec-sb-tabs" id="cfrecSbTabs">
-                <button type="button" class="cfrec-sb-tab" data-sb-mode="personal">个人题单</button>
-                <button type="button" class="cfrec-sb-tab" data-sb-mode="team">团队题单</button>
+                <button type="button" class="cfrec-sb-tab" data-sb-mode="personal">个人</button>
+                <button type="button" class="cfrec-sb-tab" data-sb-mode="upsolve">补题</button>
+                <button type="button" class="cfrec-sb-tab" data-sb-mode="team">团队</button>
             </div>
             <div id="cfrecSbList" class="cfrec-sb-list"></div>
             <div class="cfrec-sb-footer">
@@ -2607,6 +2967,9 @@
             badgeEl.className = 'cfrec-sb-badge team';
             const rosterCnt = getActiveTeamRoster().length;
             badgeEl.textContent = rosterCnt > 0 ? `${rosterCnt} 人队` : '团队';
+        } else if (state.mode === 'upsolve') {
+            badgeEl.className = 'cfrec-sb-badge';
+            badgeEl.textContent = '赛后补题';
         } else if (loggedIn) {
             badgeEl.className = 'cfrec-sb-badge';
             const r = state.resolvedRating || (activeCache && activeCache.rating);
@@ -2643,18 +3006,111 @@
         const shown = list.slice(0, 5);
         listEl.innerHTML = shown.map((p) => {
             const theme = getRatingTheme(p.rating);
+            const pid = String(p.id || '');
+            const isAc = state.userSolvedSet.has(pid);
+            const isTry = !isAc && state.userAttemptedSet.has(pid);
+            const statusMark = isAc
+                ? '<span style="color:#16a34a;font-weight:700;margin-right:3px;">✓</span>'
+                : (isTry ? '<span style="color:#d97706;font-weight:700;margin-right:3px;">⚡</span>' : '');
             const probText = typeof p.solve_prob === 'number' && p.solve_prob > 0
                 ? `攻克 ${Math.round(p.solve_prob * 100)}%`
                 : '';
             return `
-                <a class="cfrec-sb-item" href="${escapeHtml(p.url)}" target="_blank" rel="noopener" title="${escapeHtml(`${p.id} · ${p.title}`)}">
+                <a class="cfrec-sb-item" href="${escapeHtml(p.url)}" target="_blank" rel="noopener" title="${escapeHtml(`${pid} · ${p.title}`)}">
                     <div class="cfrec-sb-item-main">
                         <div class="cfrec-sb-item-title">
-                            <span class="cfrec-sb-item-id">${escapeHtml(p.id)}</span>${escapeHtml(p.title)}
+                            ${statusMark}<span class="cfrec-sb-item-id">${escapeHtml(pid)}</span>${escapeHtml(p.title)}
                         </div>
                         <div class="cfrec-sb-item-sub">
                             ${probText ? `<span>${probText}</span>` : ''}
                             <span>AC ${escapeHtml(formatSolvedCount(p.solved))}</span>
+                        </div>
+                    </div>
+                    <span class="cfrec-rating-pill compact" style="color:${theme.fg};background:${theme.bg};">
+                        ${escapeHtml(p.rating)}
+                    </span>
+                </a>
+            `;
+        }).join('');
+    }
+
+    // ==================== 渲染：题目页侧边栏“同类相似题”卡片 ====================
+    function buildSimilarSidebarCard() {
+        const pid = detectCurrentProblemId();
+        if (!pid) return;
+        const sidebar = document.getElementById('sidebar');
+        if (!sidebar || document.getElementById('cfrecSimilarCard')) return;
+
+        state.similarProblemId = pid;
+        similarSidebarEl = document.createElement('div');
+        similarSidebarEl.id = 'cfrecSimilarCard';
+        similarSidebarEl.className = 'cfrec-root cfrec-sidebar-card';
+        similarSidebarEl.innerHTML = `
+            <div class="cfrec-sb-header">
+                <div class="cfrec-sb-title-wrap">
+                    <span class="cfrec-sb-icon" style="background:#f5f3ff;color:#6d28d9;">${ICONS.link}</span>
+                    <span class="cfrec-sb-title">同类相似题</span>
+                    <span class="cfrec-sb-badge team">${escapeHtml(pid)}</span>
+                </div>
+                <div class="cfrec-sb-actions">
+                    <button id="cfrecSimRefresh" class="cfrec-icon-btn" title="刷新相似题">${ICONS.refresh}</button>
+                </div>
+            </div>
+            <div id="cfrecSimList" class="cfrec-sb-list"></div>
+        `;
+
+        if (sidebarEl && sidebarEl.parentElement === sidebar) {
+            sidebar.insertBefore(similarSidebarEl, sidebarEl.nextSibling);
+        } else {
+            sidebar.insertBefore(similarSidebarEl, sidebar.firstChild);
+        }
+
+        similarSidebarEl.querySelector('#cfrecSimRefresh').addEventListener('click', (e) => {
+            e.preventDefault();
+            fetchSimilarProblemsForCurrentPage(true);
+        });
+    }
+
+    function renderSimilarSidebar() {
+        if (!similarSidebarEl) return;
+        const listEl = similarSidebarEl.querySelector('#cfrecSimList');
+        const refreshBtn = similarSidebarEl.querySelector('#cfrecSimRefresh');
+        if (refreshBtn) {
+            refreshBtn.classList.toggle('cfrec-spinning', state.similarLoading);
+            refreshBtn.disabled = state.similarLoading;
+        }
+        if (state.similarLoading) {
+            listEl.innerHTML = Array.from({ length: 3 }).map(() => `
+                <div style="padding:8px;display:flex;flex-direction:column;gap:6px;">
+                    <div class="cfrec-skel-line" style="width:84%;"></div>
+                    <div class="cfrec-skel-line" style="width:52%;height:9px;"></div>
+                </div>
+            `).join('');
+            return;
+        }
+        const list = state.similarList || [];
+        if (list.length === 0) {
+            listEl.innerHTML = `<div class="cfrec-sb-empty">暂无 ${escapeHtml(state.similarProblemId)} 的离线相似题记录</div>`;
+            return;
+        }
+        listEl.innerHTML = list.map((p) => {
+            const theme = getRatingTheme(p.rating);
+            const pid = String(p.id || '');
+            const isAc = state.userSolvedSet.has(pid);
+            const simMatch = String(p.reason || '').match(/相似度\s*(\d+%)/);
+            const simText = simMatch ? `相似 ${simMatch[1]}` : '';
+            const probText = typeof p.solve_prob === 'number' && p.solve_prob > 0
+                ? `攻克 ${Math.round(p.solve_prob * 100)}%`
+                : '';
+            return `
+                <a class="cfrec-sb-item" href="${escapeHtml(p.url)}" target="_blank" rel="noopener" title="${escapeHtml(`${pid} · ${p.title}`)}">
+                    <div class="cfrec-sb-item-main">
+                        <div class="cfrec-sb-item-title">
+                            ${isAc ? '<span style="color:#16a34a;font-weight:700;margin-right:3px;">✓</span>' : ''}<span class="cfrec-sb-item-id">${escapeHtml(pid)}</span>${escapeHtml(p.title)}
+                        </div>
+                        <div class="cfrec-sb-item-sub">
+                            ${simText ? `<span style="color:#6d28d9;font-weight:600;">${simText}</span>` : ''}
+                            ${probText ? `<span>${probText}</span>` : ''}
                         </div>
                     </div>
                     <span class="cfrec-rating-pill compact" style="color:${theme.fg};background:${theme.bg};">
@@ -2685,9 +3141,17 @@
                     </div>
                 </div>
                 <div class="cfrec-hero-right">
+                    <button id="cfrecSyncStatusBtn" class="cfrec-ghost-btn" title="同步最新 CF 提交记录，刷新已 AC 状态">
+                        ${ICONS.check}
+                        <span>同步 AC</span>
+                    </button>
+                    <button id="cfrecProfileDiagBtn" class="cfrec-ghost-btn" title="查看分 Tag MAP-IRT 能力雷达与弱项诊断">
+                        ${ICONS.radar}
+                        <span>能力诊断</span>
+                    </button>
                     <button id="cfrecSettingsBtn" class="cfrec-ghost-btn" title="后端服务配置">
                         ${ICONS.settings}
-                        <span>服务设置</span>
+                        <span>设置</span>
                     </button>
                     <button id="cfrecCloseWorkspaceBtn" class="cfrec-ghost-btn" title="返回原页面 (Esc)">
                         ${ICONS.back}
@@ -2695,6 +3159,8 @@
                     </button>
                 </div>
             </div>
+
+            <div id="cfrecProfileDrawer" class="cfrec-profile-drawer"></div>
 
             <div id="cfrecSettingsDrawer" class="cfrec-settings-drawer">
                 <span><strong>后端接口地址</strong>（默认 http://122.51.68.31）：</span>
@@ -2709,6 +3175,7 @@
                     <div class="cfrec-ctrl-group">
                         <div class="cfrec-segmented" id="cfrecModeSeg">
                             <button type="button" class="cfrec-seg-btn" data-mode="personal">${ICONS.user} 个人推荐</button>
+                            <button type="button" class="cfrec-seg-btn" data-mode="upsolve">${ICONS.upsolve} 赛后补题</button>
                             <button type="button" class="cfrec-seg-btn" data-mode="team">${ICONS.users} 团队训练</button>
                         </div>
                         <div class="cfrec-segmented" id="cfrecDiffSeg">
@@ -2772,6 +3239,11 @@
                 </div>
             </div>
 
+            <div id="cfrecAcBanner" class="cfrec-ac-banner">
+                <span id="cfrecAcBannerText"></span>
+                <button type="button" id="cfrecReplaceAcBtn" class="cfrec-ac-replace-btn">一键把已 AC 题换成新题</button>
+            </div>
+
             <div id="cfrecProblemGrid" class="cfrec-grid"></div>
         `;
 
@@ -2788,6 +3260,25 @@
 
     function bindWorkspaceEvents() {
         workspaceEl.querySelector('#cfrecCloseWorkspaceBtn').addEventListener('click', closeWorkspace);
+
+        workspaceEl.querySelector('#cfrecSyncStatusBtn').addEventListener('click', () => {
+            syncUserSubmissionStatus(true, false);
+        });
+
+        const profileDiagBtn = workspaceEl.querySelector('#cfrecProfileDiagBtn');
+        profileDiagBtn.addEventListener('click', () => {
+            state.profileDrawerOpen = !state.profileDrawerOpen;
+            profileDiagBtn.classList.toggle('active', state.profileDrawerOpen);
+            if (state.profileDrawerOpen) {
+                fetchProfileDiagnosis(false);
+            } else {
+                renderProfileDrawer();
+            }
+        });
+
+        workspaceEl.querySelector('#cfrecReplaceAcBtn').addEventListener('click', () => {
+            replaceSolvedProblemsInCurrentFeed();
+        });
 
         const settingsBtn = workspaceEl.querySelector('#cfrecSettingsBtn');
         const settingsDrawer = workspaceEl.querySelector('#cfrecSettingsDrawer');
@@ -2977,7 +3468,7 @@
             btn.classList.toggle('active', Number(btn.getAttribute('data-count')) === prefs.count);
         });
 
-        workspaceEl.querySelector('#cfrecGuestRow').classList.toggle('visible', !loggedIn && state.mode === 'personal');
+        workspaceEl.querySelector('#cfrecGuestRow').classList.toggle('visible', !loggedIn && state.mode !== 'team');
         workspaceEl.querySelector('#cfrecTeamRow').classList.toggle('visible', state.mode === 'team');
 
         const guestInput = workspaceEl.querySelector('#cfrecGuestInput');
@@ -3140,6 +3631,142 @@
         }
     }
 
+    function buildRadarSvg(tagsList, baseRating) {
+        const coreAxes = [
+            { key: 'dp', label: 'DP' },
+            { key: 'greedy', label: '贪心' },
+            { key: 'graphs', label: '图论' },
+            { key: 'trees', label: '树' },
+            { key: 'data structures', label: '数据结构' },
+            { key: 'binary search', label: '二分' },
+            { key: 'math', label: '数学' },
+            { key: 'constructive algorithms', label: '构造' }
+        ];
+        const map = new Map((tagsList || []).map((t) => [t.tag, t]));
+        const cx = 115;
+        const cy = 112;
+        const maxR = 72;
+        const minRating = Math.max(800, baseRating - 450);
+        const maxRating = Math.min(3500, baseRating + 450);
+        const norm = (val) => Math.max(0.12, Math.min(1.0, (val - minRating) / Math.max(1, maxRating - minRating)));
+
+        const angleOf = (i) => -Math.PI / 2 + (2 * Math.PI * i) / coreAxes.length;
+        const pt = (r, i) => [cx + r * Math.cos(angleOf(i)), cy + r * Math.sin(angleOf(i))];
+
+        const rings = [0.33, 0.66, 1.0].map((frac) => {
+            const pts = coreAxes.map((_, i) => pt(maxR * frac, i).map((v) => v.toFixed(1)).join(',')).join(' ');
+            return `<polygon points="${pts}" fill="none" stroke="#e2e8f0" stroke-width="1"/>`;
+        }).join('');
+
+        const baseFrac = norm(baseRating);
+        const basePts = coreAxes.map((_, i) => pt(maxR * baseFrac, i).map((v) => v.toFixed(1)).join(',')).join(' ');
+        const spokes = coreAxes.map((_, i) => {
+            const [x, y] = pt(maxR, i);
+            return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`;
+        }).join('');
+
+        const dataPts = coreAxes.map((ax, i) => {
+            const info = map.get(ax.key);
+            const theta = info ? info.theta : Math.max(800, baseRating - 100);
+            return pt(maxR * norm(theta), i).map((v) => v.toFixed(1)).join(',');
+        }).join(' ');
+
+        const labels = coreAxes.map((ax, i) => {
+            const [x, y] = pt(maxR + 18, i);
+            const info = map.get(ax.key);
+            const fill = info && info.struggled ? '#dc2626' : '#475569';
+            return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${fill}">${ax.label}</text>`;
+        }).join('');
+
+        return `
+            <svg viewBox="0 0 230 224" width="224" height="218" style="display:block;">
+                ${rings}
+                ${spokes}
+                <polygon points="${basePts}" fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3,3"/>
+                <polygon points="${dataPts}" fill="rgba(37, 99, 235, 0.2)" stroke="#2563eb" stroke-width="2"/>
+                ${labels}
+            </svg>
+            <div style="font-size:11px;color:#64748b;margin-top:-2px;">虚线 = 当前全局 Rating (${baseRating})</div>
+        `;
+    }
+
+    function renderProfileDrawer() {
+        if (!workspaceEl) return;
+        const drawer = workspaceEl.querySelector('#cfrecProfileDrawer');
+        if (!drawer) return;
+        drawer.classList.toggle('open', state.profileDrawerOpen);
+        if (!state.profileDrawerOpen) return;
+
+        const handle = getActivePersonalHandle();
+        if (!handle) {
+            drawer.innerHTML = `<div style="font-size:12.5px;color:#64748b;text-align:center;padding:12px;">请先登录 Codeforces 账号，或在下方输入指定 Handle 后查看分 Tag MAP-IRT 能力诊断。</div>`;
+            return;
+        }
+        if (state.profileDiagLoading) {
+            drawer.innerHTML = `<div style="font-size:12.5px;color:#64748b;text-align:center;padding:16px;">正在基于时间衰减 MAP-IRT 计算 ${escapeHtml(handle)} 的各算法维度能力...</div>`;
+            return;
+        }
+        const diag = state.profileDiagData;
+        if (!diag || !Array.isArray(diag.tags)) {
+            drawer.innerHTML = `<div style="font-size:12.5px;color:#64748b;text-align:center;padding:12px;">暂无诊断数据，请稍后重试。</div>`;
+            return;
+        }
+
+        const radarSvg = buildRadarSvg(diag.tags, diag.rating || 1100);
+        const barsHtml = diag.tags.slice(0, 14).map((t) => {
+            const pct = Math.max(8, Math.min(100, Math.round(((t.theta - 800) / (3200 - 800)) * 100)));
+            const barColor = t.struggled ? '#dc2626' : (t.delta >= 40 ? '#10b981' : (t.delta <= -80 ? '#f59e0b' : '#2563eb'));
+            const deltaStr = t.delta >= 0 ? `+${t.delta}` : `${t.delta}`;
+            const preHint = t.struggled && Array.isArray(t.prereqs) && t.prereqs.length > 0
+                ? `前置建议: ${t.prereqs.slice(0, 2).join(', ')}`
+                : `已 AC ${t.solved} 题`;
+            return `
+                <div class="cfrec-tag-bar-item ${t.struggled ? 'struggled' : ''}" data-diag-tag="${escapeHtml(t.tag)}" title="点击立即生成 ${escapeHtml(t.tag)} 专项补强题单">
+                    <div class="cfrec-tag-bar-top">
+                        <span class="cfrec-tag-bar-name">${escapeHtml(t.tag)}${t.struggled ? ' <span class="cfrec-struggle-badge">卡壳</span>' : ''}</span>
+                        <span class="cfrec-tag-bar-score" style="color:${barColor};">${t.theta} (${deltaStr})</span>
+                    </div>
+                    <div class="cfrec-tag-bar-track">
+                        <div class="cfrec-tag-bar-fill" style="width:${pct}%;background:${barColor};"></div>
+                    </div>
+                    <div class="cfrec-tag-bar-meta">
+                        <span>${escapeHtml(preHint)}</span>
+                        <span>点此专练 →</span>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        drawer.innerHTML = `
+            <div class="cfrec-prof-header">
+                <div class="cfrec-prof-title">${ICONS.radar}<span>${escapeHtml(diag.username || handle)} · 分 Tag MAP-IRT 能力诊断</span></div>
+                <div class="cfrec-prof-summary">
+                    全局 Rating <strong>${diag.rating}</strong> · 累计 AC <strong>${diag.total_solved}</strong> 题 · 参赛 <strong>${diag.participated_contests}</strong> 场
+                    <button type="button" id="cfrecRefreshDiagBtn" class="cfrec-ghost-btn" style="margin-left:8px;padding:3px 8px;font-size:11px;">重新计算</button>
+                </div>
+            </div>
+            <div class="cfrec-prof-body">
+                <div class="cfrec-radar-wrap">${radarSvg}</div>
+                <div class="cfrec-tag-bars">${barsHtml}</div>
+            </div>
+        `;
+
+        drawer.querySelector('#cfrecRefreshDiagBtn').addEventListener('click', () => {
+            fetchProfileDiagnosis(true);
+        });
+        drawer.querySelectorAll('[data-diag-tag]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const tag = el.getAttribute('data-diag-tag');
+                state.mode = 'personal';
+                state.modePrefs.personal.tags = tag;
+                saveSettings();
+                syncControlsToDOM();
+                fetchRecommendations(false, 'personal');
+                showToast(`已切换至 ${tag} 专项补强训练`, 'info');
+            });
+        });
+    }
+
     function renderWorkspaceHeader() {
         if (!workspaceEl) return;
         const pillEl = workspaceEl.querySelector('#cfrecIdentityPill');
@@ -3151,7 +3778,10 @@
         if (refreshBtn) {
             refreshBtn.disabled = loading;
             refreshBtn.classList.toggle('cfrec-spinning', loading);
-            refreshBtn.querySelector('span').textContent = loading ? '推荐中...' : (state.mode === 'team' ? '生成团队题单' : '换一批');
+            const btnText = state.mode === 'team'
+                ? '生成团队题单'
+                : (state.mode === 'upsolve' ? '换一批补题' : '换一批');
+            refreshBtn.querySelector('span').textContent = loading ? '推荐中...' : btnText;
         }
 
         const loggedIn = getLoggedInUsername();
@@ -3160,7 +3790,7 @@
 
         if (loggedIn) {
             pillEl.className = 'cfrec-identity-pill logged-in';
-            pillEl.innerHTML = `<span class="cfrec-status-dot"></span><span>${escapeHtml(loggedIn)}${r && state.mode === 'personal' ? ` · Rating ${r}` : ''}</span>`;
+            pillEl.innerHTML = `<span class="cfrec-status-dot"></span><span>${escapeHtml(loggedIn)}${r && state.mode !== 'team' ? ` · Rating ${r}` : ''}</span>`;
         } else {
             pillEl.className = 'cfrec-identity-pill guest';
             const parsed = parseGuestTarget(state.guestTarget);
@@ -3174,10 +3804,13 @@
         }
 
         const modeDesc = state.mode === 'team'
-            ? '团队模拟赛组单 · 与个人题单完全隔离，全队已 AC 去重并按队员实力配槽'
-            : '基于 MAP-IRT 分 Tag 能力建模与双路召回，实时匹配目标攻克率';
+            ? '团队模拟赛组单 · 与个人/补题完全隔离，全队已 AC 去重并按队员实力配槽'
+            : (state.mode === 'upsolve'
+                ? '赛后补题模式 · 自动扫描你打过的历史场次，优先挑出赛时差一点就能过的未 AC 题'
+                : '基于时间衰减 MAP-IRT 分 Tag 能力建模与双路召回，实时匹配目标攻克率');
+        const modeLabel = state.mode === 'team' ? '团队题单' : (state.mode === 'upsolve' ? '补题单' : '个人题单');
         const timePart = activeCache && activeCache.updatedAt
-            ? `<span>${state.mode === 'team' ? '团队题单' : '个人题单'}更新于 ${formatTime(activeCache.updatedAt)}</span>`
+            ? `<span>${modeLabel}更新于 ${formatTime(activeCache.updatedAt)}</span>`
             : '';
         const loginLink = !loggedIn
             ? `<a href="/enter" style="color:#2563eb;font-weight:600;">去登录 CF 账号 ↗</a>`
@@ -3188,12 +3821,15 @@
     function renderWorkspaceList() {
         if (!workspaceEl) return;
         const gridEl = workspaceEl.querySelector('#cfrecProblemGrid');
+        const acBanner = workspaceEl.querySelector('#cfrecAcBanner');
+        const acBannerText = workspaceEl.querySelector('#cfrecAcBannerText');
         const loading = isModeLoading(state.mode);
         const prefs = getModePrefs(state.mode);
         const activeCache = getActiveCache(state.mode);
-        const revealedSet = revealedByMode[state.mode === 'team' ? 'team' : 'personal'];
+        const revealedSet = revealedByMode[normalizeMode(state.mode)];
 
         if (loading) {
+            if (acBanner) acBanner.classList.remove('visible');
             gridEl.innerHTML = Array.from({ length: prefs.count }).map(() => `
                 <div class="cfrec-skeleton-card">
                     <div style="display:flex;justify-content:space-between;gap:12px;">
@@ -3213,15 +3849,20 @@
 
         const list = (activeCache && activeCache.data && activeCache.data.feedList) || [];
         if (list.length === 0) {
+            if (acBanner) acBanner.classList.remove('visible');
             const msg = state.mode === 'team'
                 ? '还没有生成团队训练题单：先在上方添加队友（或确认队伍成员），再点击右上角“生成团队题单”。'
-                : '暂无个人推荐题目，可以尝试放宽 Tag 筛选或点击右上角“换一批”。';
+                : (state.mode === 'upsolve'
+                    ? (getActivePersonalHandle()
+                        ? '暂无可补的赛时未 AC 题（或者还未同步提交），点击下方按钮刷新。'
+                        : '赛后补题需要知道你的 CF Handle：请先登录，或在上方输入你的 Handle 后再点补题。')
+                    : '暂无个人推荐题目，可以尝试放宽 Tag 筛选或点击右上角“换一批”。');
             gridEl.innerHTML = `
                 <div class="cfrec-empty-state">
                     <div style="margin-bottom:10px;">${msg}</div>
                     <button type="button" id="cfrecEmptyFetchBtn" class="cfrec-primary-btn" style="margin:0 auto;">
                         ${ICONS.refresh}
-                        <span>${state.mode === 'team' ? '立即生成团队题单' : '获取个人推荐'}</span>
+                        <span>${state.mode === 'team' ? '立即生成团队题单' : (state.mode === 'upsolve' ? '扫描可补题目' : '获取个人推荐')}</span>
                     </button>
                 </div>
             `;
@@ -3232,12 +3873,26 @@
             return;
         }
 
+        const acCount = list.filter((p) => state.userSolvedSet.has(String(p.id || ''))).length;
+        if (acBanner && acBannerText) {
+            acBanner.classList.toggle('visible', acCount > 0);
+            if (acCount > 0) {
+                acBannerText.textContent = `🎉 当前题单你已 AC 了 ${acCount} / ${list.length} 题！`;
+            }
+        }
+
         const globalShowTags = state.showSpoilers;
 
         gridEl.innerHTML = list.map((problem) => {
             const pid = String(problem.id || '');
             const showTags = globalShowTags || revealedSet.has(pid);
             const theme = getRatingTheme(problem.rating);
+            const isAc = state.userSolvedSet.has(pid);
+            const isTry = !isAc && state.userAttemptedSet.has(pid);
+            const cardCls = isAc ? 'cfrec-card is-solved' : (isTry ? 'cfrec-card is-attempted' : 'cfrec-card');
+            const verdictHtml = isAc
+                ? `<span class="cfrec-verdict-pill ac">${ICONS.check} 已 AC</span>`
+                : (isTry ? `<span class="cfrec-verdict-pill try">⚡ 尝试中</span>` : '');
 
             const hasProb = typeof problem.solve_prob === 'number' && problem.solve_prob > 0;
             const probPct = hasProb ? Math.min(100, Math.max(1, Math.round(problem.solve_prob * 100))) : 0;
@@ -3289,10 +3944,10 @@
             }
 
             return `
-                <div class="cfrec-card">
+                <div class="${cardCls}">
                     <div class="cfrec-card-top">
                         <div class="cfrec-card-title-wrap">
-                            <span class="cfrec-pid-badge">${escapeHtml(pid)}</span>
+                            ${verdictHtml}<span class="cfrec-pid-badge">${escapeHtml(pid)}</span>
                             <a class="cfrec-card-title" href="${escapeHtml(problem.url)}" target="_blank" rel="noopener">${escapeHtml(problem.title)}</a>
                         </div>
                         <span class="cfrec-rating-pill" style="color:${theme.fg};background:${theme.bg};" title="${theme.label}">
@@ -3390,12 +4045,24 @@
 
         mountNavEntry();
         buildSidebarCard();
+        buildSimilarSidebarCard();
         buildWorkspace();
         renderAll();
 
-        // 后台拉取当前登录账号名片 & 兼容迁移旧版队友 handles
+        // 后台拉取当前登录账号名片、做题 AC 状态、相似题 & 兼容迁移旧版队友 handles
         ensureSelfProfile();
         hydrateLegacyTeamMembers();
+        syncUserSubmissionStatus(false, true);
+        if (detectCurrentProblemId()) {
+            fetchSimilarProblemsForCurrentPage(false);
+        }
+
+        // 切回 CF 标签页时若距离上次同步超过 30 秒，静默同步一次最新 AC 状态
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                syncUserSubmissionStatus(false, true);
+            }
+        });
 
         // 快捷键：Alt+R 切换工作台，Esc 返回原页面
         document.addEventListener('keydown', (e) => {
