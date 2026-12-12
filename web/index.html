@@ -8,12 +8,12 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090a0e'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23f59e0b'/%3E%3Crect x='13.5' y='8' width='5' height='18' rx='1.5' fill='%2360a5fa'/%3E%3Crect x='21' y='12' width='5' height='14' rx='1.5' fill='%23f87171'/%3E%3C/svg%3E">
     <script>
         (function(){
-            var t = localStorage.getItem('cfrec_web_theme_v5') || 'dark';
+            var t = localStorage.getItem('cfrec_web_theme_v6') || 'dark';
             document.documentElement.setAttribute('data-theme', t);
-            document.documentElement.style.backgroundColor = t === 'light' ? '#f5f6f9' : '#08090d';
+            document.documentElement.style.backgroundColor = t === 'light' ? '#f5f6fb' : '#10131d';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=5.1">
+    <link rel="stylesheet" href="/styles.css?v=6.1">
 </head>
 <body>
     <div class="app-shell">
@@ -112,8 +112,12 @@
 
         <!-- 右侧动态光晕舞台 -->
         <div class="main-stage" id="mainStage">
-            <!-- 顶部动态段位光幕（仅 260px 高度，零性能负担） -->
-            <div class="studio-crown" aria-hidden="true"></div>
+            <!-- 动态柔光极光气团（纯 GPU transform 漂浮） -->
+            <div class="aurora-backdrop" aria-hidden="true">
+                <span class="orb orb-1"></span>
+                <span class="orb orb-2"></span>
+                <span class="orb orb-3"></span>
+            </div>
 
             <header class="topbar">
                 <div class="topbar-left">
@@ -440,6 +444,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=5.0" defer></script>
+    <script src="/app.js?v=6.0" defer></script>
 </body>
 </html>

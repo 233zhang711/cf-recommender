@@ -9,7 +9,7 @@
         SKIPS: 'cfrec_web_skips_v1',
         ACTIVE_ROOM: 'cfrec_web_active_room_v1',
         HIDE_TAGS: 'cfrec_web_hide_tags_v1',
-        THEME: 'cfrec_web_theme_v5',
+        THEME: 'cfrec_web_theme_v6',
     };
 
     const ICONS = {
@@ -124,27 +124,53 @@
         }, 3000);
     }
 
+    // 柔和低刺眼度但严格忠实于 Codeforces 段位谱系的配色
     function getCfRatingColor(rating) {
         const r = Number(rating) || 0;
         const dark = state.theme === 'dark';
-        if (r <= 0) return dark ? '#8a94a8' : '#64748b';
-        if (r < 1200) return dark ? '#a1a8b8' : '#64748b';
-        if (r < 1400) return dark ? '#4ade80' : '#16a34a';
-        if (r < 1600) return dark ? '#22d3ee' : '#0891b2';
-        if (r < 1900) return dark ? '#60a5fa' : '#2563eb';
-        if (r < 2100) return dark ? '#c084fc' : '#9333ea';
-        if (r < 2300) return dark ? '#fbbf24' : '#d97706';
-        if (r < 2400) return dark ? '#fb923c' : '#ea580c';
-        if (r < 3000) return dark ? '#f87171' : '#dc2626';
-        return dark ? '#ff4242' : '#dc2626';
+        if (r <= 0) return dark ? '#9aa3ba' : '#6b7280';
+        if (r < 1200) return dark ? '#a8b1c6' : '#6b7280';
+        if (r < 1400) return dark ? '#6ee7b7' : '#10b981';
+        if (r < 1600) return dark ? '#5eead4' : '#0d9488';
+        if (r < 1900) return dark ? '#7cb3ff' : '#3b82f6';
+        if (r < 2100) return dark ? '#c4a1ff' : '#8b5cf6';
+        if (r < 2300) return dark ? '#fcd37b' : '#d97706';
+        if (r < 2400) return dark ? '#fba774' : '#ea580c';
+        if (r < 3000) return dark ? '#fca5a5' : '#e11d48';
+        return dark ? '#fb7185' : '#e11d48';
     }
 
     function setStageAura(rating) {
         state.auraRating = Number(rating) || 0;
-        const col = state.auraRating > 0
-            ? getCfRatingColor(state.auraRating)
-            : (state.theme === 'dark' ? '#4f8cff' : '#2563eb');
-        document.documentElement.style.setProperty('--aura', col);
+        const dark = state.theme === 'dark';
+        let c1 = dark ? '#8aa8ff' : '#6382f6';
+        let c2 = dark ? '#c49bff' : '#a580f6';
+        let c3 = dark ? '#f597c6' : '#f28db8';
+        const r = state.auraRating;
+        if (r >= 2400) {
+            c1 = dark ? '#fb7185' : '#e14b6a';
+            c2 = dark ? '#f4a28c' : '#f08a6c';
+            c3 = dark ? '#c49bff' : '#b78ef6';
+        } else if (r >= 2100) {
+            c1 = dark ? '#fcd37b' : '#e09128';
+            c2 = dark ? '#fb9a7e' : '#ea7457';
+            c3 = dark ? '#c49bff' : '#a78bfa';
+        } else if (r >= 1900) {
+            c1 = dark ? '#c4a1ff' : '#8b5cf6';
+            c2 = dark ? '#f49ac2' : '#ec6ca8';
+            c3 = dark ? '#8aa8ff' : '#6382f6';
+        } else if (r >= 1600) {
+            c1 = dark ? '#7cb3ff' : '#3b82f6';
+            c2 = dark ? '#81e6d9' : '#14b8a6';
+            c3 = dark ? '#c4a1ff' : '#8b5cf6';
+        } else if (r >= 1200) {
+            c1 = dark ? '#6ee7b7' : '#10b981';
+            c2 = dark ? '#7dd3fc' : '#0ea5e9';
+            c3 = dark ? '#a5b4fc' : '#6366f1';
+        }
+        document.documentElement.style.setProperty('--aura', c1);
+        document.documentElement.style.setProperty('--aura-2', c2);
+        document.documentElement.style.setProperty('--aura-3', c3);
     }
 
     function formatCfHandleHtml(handle, rating) {
@@ -157,19 +183,20 @@
         return `<span style="color:${col}">${escapeHtml(clean)}</span>`;
     }
 
-    function animateCount(el, target, duration = 420) {
+    function animateCount(el, target, duration = 560, formatLocale = false) {
         if (!el) return;
         const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (reduced || !Number.isFinite(target)) {
-            el.textContent = String(target);
+            el.textContent = formatLocale ? Number(target).toLocaleString() : String(target);
             return;
         }
-        const start = Math.max(0, Math.round(target * 0.72));
+        const start = Math.max(0, Math.round(target * 0.58));
         const t0 = performance.now();
         const step = (now) => {
             const p = Math.min(1, (now - t0) / duration);
             const eased = 1 - Math.pow(1 - p, 3);
-            el.textContent = String(Math.round(start + (target - start) * eased));
+            const cur = Math.round(start + (target - start) * eased);
+            el.textContent = formatLocale ? cur.toLocaleString() : String(cur);
             if (p < 1) requestAnimationFrame(step);
         };
         requestAnimationFrame(step);
@@ -184,7 +211,7 @@
         return `
             <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                 <circle cx="9" cy="9" r="${r}" fill="none" stroke="var(--line-strong)" stroke-width="2"/>
-                <circle cx="9" cy="9" r="${r}" fill="none" stroke="${stroke}" stroke-width="2"
+                <circle class="prob-ring-arc" cx="9" cy="9" r="${r}" fill="none" stroke="${stroke}" stroke-width="2"
                     stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
                     stroke-linecap="round" transform="rotate(-90 9 9)"/>
             </svg>
@@ -236,27 +263,73 @@
         `).join('')}</div>`;
     }
 
-    // ==================== 主题与光标追光 ====================
+    // ==================== 主题、3D 悬浮倾斜与光标追光 ====================
     function applyTheme(theme) {
         state.theme = theme === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', state.theme);
-        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f5f6f9' : '#08090d';
+        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f5f6fb' : '#10131d';
         localStorage.setItem(STORAGE.THEME, state.theme);
         setStageAura(state.auraRating);
         $('themeIconWrap').innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
-        $('themeLabel').textContent = state.theme === 'dark' ? '瓷白浅色' : '钛黑深色';
+        $('themeLabel').textContent = state.theme === 'dark' ? '柔光浅色' : '丝绒深色';
         rerenderActiveList();
         if (state.profileData && state.tab === 'profile') renderProfileData(state.profileData, false);
+        refreshAllSegSliders();
+    }
+
+    function syncSegSlider(track) {
+        if (!track) return;
+        let slider = track.querySelector('.seg-slider');
+        if (!slider) {
+            slider = document.createElement('span');
+            slider.className = 'seg-slider';
+            track.insertBefore(slider, track.firstChild);
+        }
+        const active = track.querySelector('.seg-opt.active');
+        if (!active || active.offsetWidth === 0) {
+            slider.style.opacity = '0';
+            return;
+        }
+        slider.style.opacity = '1';
+        slider.style.width = `${active.offsetWidth}px`;
+        slider.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+    }
+
+    function refreshAllSegSliders() {
+        requestAnimationFrame(() => {
+            document.querySelectorAll('.seg-track').forEach(syncSegSlider);
+        });
     }
 
     function initSheenTracking() {
+        const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let lastTiltCard = null;
         document.addEventListener('pointermove', (e) => {
             const card = e.target && e.target.closest ? e.target.closest('.sheen-card') : null;
+            if (lastTiltCard && lastTiltCard !== card) {
+                lastTiltCard.style.transform = '';
+                lastTiltCard = null;
+            }
             if (!card) return;
             const rect = card.getBoundingClientRect();
-            card.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(0)}px`);
-            card.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(0)}px`);
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            card.style.setProperty('--mx', `${x.toFixed(0)}px`);
+            card.style.setProperty('--my', `${y.toFixed(0)}px`);
+            if (!reduced && card.classList.contains('tilt-card')) {
+                const rx = ((y / Math.max(1, rect.height)) - 0.5) * -7.5;
+                const ry = ((x / Math.max(1, rect.width)) - 0.5) * 7.5;
+                card.style.transform = `perspective(950px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(-4px)`;
+                lastTiltCard = card;
+            }
         }, { passive: true });
+        document.addEventListener('pointerout', (e) => {
+            if (lastTiltCard && (!e.relatedTarget || !lastTiltCard.contains(e.relatedTarget))) {
+                lastTiltCard.style.transform = '';
+                lastTiltCard = null;
+            }
+        });
+        window.addEventListener('resize', refreshAllSegSliders, { passive: true });
     }
 
     // ==================== Codeforces 公共 API ====================
@@ -529,6 +602,14 @@
         $('similarSection').hidden = tabName !== 'similar';
         $('profileSection').hidden = tabName !== 'profile';
         $('bookmarksSection').hidden = tabName !== 'bookmarks';
+
+        const activeSec = showPersonal ? $('personalSection') : $(`${tabName}Section`);
+        if (activeSec) {
+            activeSec.classList.remove('view-enter');
+            void activeSec.offsetWidth;
+            activeSec.classList.add('view-enter');
+        }
+        refreshAllSegSliders();
 
         if (showPersonal) {
             $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题推荐' : '个人智能推题';
@@ -834,35 +915,35 @@
 
             listEl.innerHTML = `
                 <div class="bento-launchpad">
-                    <div class="bento-card bento-featured sheen-card">
+                    <div class="bento-card bento-featured sheen-card tilt-card" style="--bi:0">
                         <div>
                             <div class="bento-eyebrow">QUICK LAUNCH · ONE-CLICK PRESETS</div>
                             <h2 class="bento-title">按段位秒级生成今日冲分题单</h2>
                             <p class="bento-desc">无需登录即可试跑 MAP-IRT 推荐引擎；输入你的 CF Handle 后将自动拉取做题历史、避开已 AC 与 Easy/Hard 同源题。</p>
                         </div>
                         <div class="tier-grid">
-                            <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:#4ade80" type="button">
+                            <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:#6ee7b7" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">Pupil 夯实</span><span class="tier-sub">基础思维与实现</span></span>
                                 </span>
                                 <span class="tier-num">1200</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:#60a5fa" type="button">
+                            <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:#7cb3ff" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">Expert 冲刺</span><span class="tier-sub">Div.2 C/D 进阶</span></span>
                                 </span>
                                 <span class="tier-num">1600</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:#c084fc" type="button">
+                            <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:#c4a1ff" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">CM 紫名突破</span><span class="tier-sub">高频 DP / 图论</span></span>
                                 </span>
                                 <span class="tier-num">2000</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:#ff4242" type="button">
+                            <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:#fb7185" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">LGM 视角</span><span class="tier-sub">试看 jiangly</span></span>
@@ -872,7 +953,7 @@
                         </div>
                     </div>
 
-                    <div class="bento-card clickable sheen-card" id="bentoGotoProfile">
+                    <div class="bento-card clickable sheen-card tilt-card" style="--bi:1" id="bentoGotoProfile">
                         <div>
                             <div class="bento-eyebrow">8-AXIS RADAR · DIVERGING DELTA</div>
                             <h3 class="bento-title">MAP-IRT 能力诊断</h3>
@@ -880,11 +961,11 @@
                         </div>
                         <div class="bento-preview-bar">
                             <span>查看 jiangly 实时能力档案</span>
-                            <span style="color:var(--aura)">${ICONS.arrow}</span>
+                            <span class="go-ico" style="color:var(--aura)">${ICONS.arrow}</span>
                         </div>
                     </div>
 
-                    <div class="bento-card clickable sheen-card" id="bentoGotoTeam">
+                    <div class="bento-card clickable sheen-card tilt-card" style="--bi:2" id="bentoGotoTeam">
                         <div>
                             <div class="bento-eyebrow">REDIS 24H · FIRST BLOOD</div>
                             <h3 class="bento-title">6 位短码团队模拟赛</h3>
@@ -892,7 +973,7 @@
                         </div>
                         <div class="bento-preview-bar">
                             <span class="bento-mini-code">ROOM · 2H</span>
-                            <span style="color:var(--aura)">${ICONS.arrow}</span>
+                            <span class="go-ico" style="color:var(--aura)">${ICONS.arrow}</span>
                         </div>
                     </div>
                 </div>
@@ -1342,8 +1423,8 @@
                 ${rings}
                 ${spokes}
                 <polygon points="${basePts}" fill="none" stroke="${baseStroke}" stroke-dasharray="3 3" stroke-width="1.15"/>
-                <polygon points="${dataPts}" fill="url(#radarFillGrad)" stroke="${tierCol}" stroke-width="1.9"/>
-                ${dots}
+                <polygon class="radar-poly-anim" points="${dataPts}" fill="url(#radarFillGrad)" stroke="${tierCol}" stroke-width="2"/>
+                <g class="radar-dot-anim">${dots}</g>
             </svg>
         `;
     }
@@ -1369,9 +1450,10 @@
             const delta = Number(t.delta) || 0;
             const deltaText = delta >= 0 ? `+${delta}` : `${delta}`;
             const magPct = Math.min(48, Math.max(2.5, (Math.abs(delta) / maxAbsDelta) * 48));
+            const barClass = delta >= 0 ? 'dv-fill pos' : 'dv-fill neg';
             const barStyle = delta >= 0
-                ? `left:50%;width:${magPct.toFixed(1)}%;background:var(--ok)`
-                : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%;background:${tierCol}`;
+                ? `left:50%;width:${magPct.toFixed(1)}%;background:linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 75%, white))`
+                : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%;background:linear-gradient(270deg, ${tierCol}, color-mix(in srgb, ${tierCol} 72%, var(--aura-2)))`;
             const deltaCol = delta > 20 ? 'var(--ok)' : delta < -120 ? tierCol : 'var(--ink-3)';
 
             return `
@@ -1384,7 +1466,7 @@
                     <div class="dv-axis">
                         <div class="dv-track">
                             <span class="dv-zero" title="全局 Rating 基线 ${rating}"></span>
-                            <span class="dv-fill" style="${barStyle}"></span>
+                            <span class="${barClass}" style="${barStyle}"></span>
                         </div>
                         <span class="dv-delta" style="color:${deltaCol}">${deltaText}</span>
                     </div>
@@ -1396,7 +1478,7 @@
 
         container.innerHTML = `
             <div class="diag-layout">
-                <aside class="dossier-card sheen-card" style="--tier-col:${tierCol}">
+                <aside class="dossier-card sheen-card tilt-card" style="--tier-col:${tierCol}">
                     <div class="dossier-top">
                         <img class="dossier-avatar" src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="">
                         <div class="dossier-meta">
@@ -1412,11 +1494,11 @@
                         </div>
                         <div>
                             <div class="dkpi-label">累计 AC</div>
-                            <div class="dkpi-val">${Number(data.total_solved || 0).toLocaleString()}</div>
+                            <div class="dkpi-val" id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</div>
                         </div>
                         <div>
                             <div class="dkpi-label">参赛场次</div>
-                            <div class="dkpi-val">${data.participated_contests || 0}</div>
+                            <div class="dkpi-val" id="kpiContestNum">${data.participated_contests || 0}</div>
                         </div>
                     </div>
 
@@ -1447,7 +1529,12 @@
             </div>
         `;
 
-        if (animate) animateCount($('kpiRatingNum'), rating, 420);
+        if (animate) {
+            animateCount($('kpiRatingNum'), rating, 560, false);
+            animateCount($('kpiSolvedNum'), Number(data.total_solved || 0), 620, true);
+            animateCount($('kpiContestNum'), Number(data.participated_contests || 0), 520, false);
+        }
+        syncSegSlider($('diagFilterSeg'));
 
         container.querySelectorAll('#diagFilterSeg .seg-opt').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -1773,10 +1860,12 @@
     function bindSegmented(containerId, onSelect) {
         const wrap = $(containerId);
         if (!wrap) return;
+        syncSegSlider(wrap);
         wrap.querySelectorAll('.seg-opt').forEach((btn) => {
             btn.addEventListener('click', () => {
                 wrap.querySelectorAll('.seg-opt').forEach((b) => b.classList.remove('active'));
                 btn.classList.add('active');
+                syncSegSlider(wrap);
                 onSelect(btn.dataset.val);
             });
         });
