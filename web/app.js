@@ -233,7 +233,7 @@
     function applyTheme(theme) {
         state.theme = theme === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', state.theme);
-        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f5f5f7' : '#1c1c1e';
+        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f3f2ee' : '#1c1c1e';
         localStorage.setItem(STORAGE.THEME, state.theme);
         $('themeIconWrap').innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
         $('themeLabel').textContent = state.theme === 'dark' ? '浅色模式' : '深色模式';
@@ -288,6 +288,12 @@
     }
 
     function initLayoutListeners() {
+        const syncTopbarScroll = () => {
+            const tb = $('topbar');
+            if (tb) tb.classList.toggle('scrolled', window.scrollY > 10);
+        };
+        window.addEventListener('scroll', syncTopbarScroll, { passive: true });
+        syncTopbarScroll();
         window.addEventListener('resize', () => {
             refreshAllSegSliders();
             syncNavSlider();

@@ -30,9 +30,14 @@
     --warn-soft: rgba(244, 190, 98, 0.13);
     --err: #f07b82;
     --err-soft: rgba(240, 123, 130, 0.13);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
-    --shadow-md: 0 6px 20px -4px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--line);
-    --shadow-lg: 0 20px 48px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--line-strong);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+    --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.34), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --shadow-lg: 0 22px 50px -10px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --wash-warm: rgba(255, 245, 230, 0.075);
+    --wash-cool: rgba(206, 224, 255, 0.05);
+    --wash-edge: rgba(0, 0, 0, 0.22);
+    --grain-opacity: 0.042;
+    --topbar-scrolled: rgba(28, 28, 30, 0.94);
     --skel-a: rgba(255, 255, 255, 0.045);
     --skel-b: rgba(255, 255, 255, 0.095);
     --sidebar-w: 242px;
@@ -45,13 +50,13 @@
 
 [data-theme="light"] {
     color-scheme: light;
-    --bg: #f5f5f7;
-    --bg-side: #ececef;
+    --bg: #f3f2ee;
+    --bg-side: #eae9e4;
     --surface: #ffffff;
-    --surface-2: #f2f2f5;
-    --surface-3: #e5e5ea;
+    --surface-2: #f1f0ec;
+    --surface-3: #e4e3de;
     --surface-hover: rgba(0, 0, 0, 0.032);
-    --field: #f5f5f7;
+    --field: #f4f3ef;
     --ink: #1d1d1f;
     --ink-2: #636366;
     --ink-3: #8e8e93;
@@ -69,9 +74,14 @@
     --warn-soft: rgba(184, 107, 11, 0.1);
     --err: #d13b46;
     --err-soft: rgba(209, 59, 70, 0.1);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-    --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.035), 0 10px 26px -6px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--line);
-    --shadow-lg: 0 18px 46px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--line-strong);
+    --shadow-sm: 0 1px 2px rgba(30, 26, 20, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-md: 0 2px 6px rgba(30, 26, 20, 0.035), 0 12px 28px -8px rgba(30, 26, 20, 0.07), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --shadow-lg: 0 20px 48px -8px rgba(30, 26, 20, 0.14), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --wash-warm: rgba(255, 251, 242, 0.92);
+    --wash-cool: rgba(214, 228, 248, 0.38);
+    --wash-edge: rgba(140, 130, 114, 0.06);
+    --grain-opacity: 0.038;
+    --topbar-scrolled: rgba(243, 242, 238, 0.94);
     --skel-a: rgba(0, 0, 0, 0.045);
     --skel-b: rgba(0, 0, 0, 0.09);
 }
@@ -312,18 +322,52 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .foot-btn.subtle { color: var(--ink-3); }
 .foot-ico { display: inline-flex; align-items: center; justify-content: center; width: 15px; }
 
-/* ==================== 右侧干净画布 ==================== */
+/* ==================== 右侧物理纸感与顶部窗光画布 ==================== */
 .main-stage {
     position: relative;
     flex: 1;
     margin-left: var(--sidebar-w);
     min-width: 0;
+    min-height: 100vh;
     display: flex;
     flex-direction: column;
     background: var(--bg);
+    isolation: isolate;
 }
 
-.main-stage-bg { display: none; }
+/* 顶部自然窗光 / 台灯漫反射（低饱和物理明暗层次，零霓虹） */
+.stage-wash {
+    position: fixed;
+    top: 0;
+    left: var(--sidebar-w);
+    right: 0;
+    bottom: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+        radial-gradient(ellipse 76% 52% at 28% -8%, var(--wash-warm) 0%, transparent 66%),
+        radial-gradient(ellipse 58% 44% at 84% 4%, var(--wash-cool) 0%, transparent 64%),
+        radial-gradient(ellipse 100% 55% at 50% 112%, var(--wash-edge) 0%, transparent 65%);
+    transform-origin: 35% 0%;
+    animation: windowLightBreath 16s ease-in-out infinite alternate;
+}
+
+@keyframes windowLightBreath {
+    0% { opacity: 0.84; transform: scale(1); }
+    100% { opacity: 1; transform: scale(1.04); }
+}
+
+/* 细微胶片磨砂颗粒（GPU 缓存小图平铺，消除纯色数码塑料感） */
+.stage-grain {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    opacity: var(--grain-opacity);
+    background-repeat: repeat;
+    background-size: 180px 180px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23g)'/%3E%3C/svg%3E");
+}
 
 .topbar {
     position: sticky;
@@ -335,8 +379,14 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    background: var(--bg);
-    border-bottom: 1px solid var(--line);
+    background: transparent;
+    border-bottom: 1px solid transparent;
+    transition: background-color 0.22s var(--ease), border-color 0.22s var(--ease);
+}
+
+.topbar.scrolled {
+    background: var(--topbar-scrolled);
+    border-bottom-color: var(--line);
 }
 
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; }
@@ -400,6 +450,8 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 
 /* ==================== 主内容与切页物理转场 ==================== */
 .stage-content {
+    position: relative;
+    z-index: 2;
     width: 100%;
     max-width: 1080px;
     margin: 0 auto;
@@ -1285,6 +1337,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     .sidebar { transform: translateX(-100%); }
     .sidebar.open { transform: translateX(0); }
     .main-stage { margin-left: 0; }
+    .stage-wash { left: 0; }
     .topbar { padding: 0 18px; }
     .stage-content { padding: 24px 18px 56px; }
 }

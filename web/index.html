@@ -10,10 +10,10 @@
         (function(){
             var t = localStorage.getItem('cfrec_web_theme_v7') || 'dark';
             document.documentElement.setAttribute('data-theme', t);
-            document.documentElement.style.backgroundColor = t === 'light' ? '#f5f5f7' : '#1c1c1e';
+            document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=7.0">
+    <link rel="stylesheet" href="/styles.css?v=7.1">
 </head>
 <body>
     <div class="app-shell">
@@ -112,8 +112,10 @@
 
         <!-- 右侧工作台 -->
         <div class="main-stage" id="mainStage">
+            <div class="stage-wash" aria-hidden="true"></div>
+            <div class="stage-grain" aria-hidden="true"></div>
 
-            <header class="topbar">
+            <header class="topbar" id="topbar">
                 <div class="topbar-left">
                     <button class="icon-btn mobile-only" id="btnOpenSidebar" type="button" aria-label="打开菜单">
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg>
@@ -442,6 +444,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=7.0" defer></script>
+    <script src="/app.js?v=7.1" defer></script>
 </body>
 </html>
