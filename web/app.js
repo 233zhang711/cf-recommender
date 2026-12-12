@@ -9,7 +9,7 @@
         SKIPS: 'cfrec_web_skips_v1',
         ACTIVE_ROOM: 'cfrec_web_active_room_v1',
         HIDE_TAGS: 'cfrec_web_hide_tags_v1',
-        THEME: 'cfrec_web_theme_v6',
+        THEME: 'cfrec_web_theme_v7',
     };
 
     const ICONS = {
@@ -52,7 +52,6 @@
     const state = {
         tab: 'personal',
         theme: localStorage.getItem(STORAGE.THEME) || 'dark',
-        auraRating: 0,
         token: localStorage.getItem(STORAGE.TOKEN) || '',
         account: {
             account_id: '',
@@ -140,39 +139,6 @@
         return dark ? '#fb7185' : '#e11d48';
     }
 
-    function setStageAura(rating) {
-        state.auraRating = Number(rating) || 0;
-        const dark = state.theme === 'dark';
-        let c1 = dark ? '#8aa8ff' : '#6382f6';
-        let c2 = dark ? '#c49bff' : '#a580f6';
-        let c3 = dark ? '#f597c6' : '#f28db8';
-        const r = state.auraRating;
-        if (r >= 2400) {
-            c1 = dark ? '#fb7185' : '#e14b6a';
-            c2 = dark ? '#f4a28c' : '#f08a6c';
-            c3 = dark ? '#c49bff' : '#b78ef6';
-        } else if (r >= 2100) {
-            c1 = dark ? '#fcd37b' : '#e09128';
-            c2 = dark ? '#fb9a7e' : '#ea7457';
-            c3 = dark ? '#c49bff' : '#a78bfa';
-        } else if (r >= 1900) {
-            c1 = dark ? '#c4a1ff' : '#8b5cf6';
-            c2 = dark ? '#f49ac2' : '#ec6ca8';
-            c3 = dark ? '#8aa8ff' : '#6382f6';
-        } else if (r >= 1600) {
-            c1 = dark ? '#7cb3ff' : '#3b82f6';
-            c2 = dark ? '#81e6d9' : '#14b8a6';
-            c3 = dark ? '#c4a1ff' : '#8b5cf6';
-        } else if (r >= 1200) {
-            c1 = dark ? '#6ee7b7' : '#10b981';
-            c2 = dark ? '#7dd3fc' : '#0ea5e9';
-            c3 = dark ? '#a5b4fc' : '#6366f1';
-        }
-        document.documentElement.style.setProperty('--aura', c1);
-        document.documentElement.style.setProperty('--aura-2', c2);
-        document.documentElement.style.setProperty('--aura-3', c3);
-    }
-
     function formatCfHandleHtml(handle, rating) {
         const clean = String(handle || '');
         const r = Number(rating) || 0;
@@ -207,7 +173,7 @@
         const r = 7;
         const c = 2 * Math.PI * r;
         const offset = c * (1 - pct);
-        const stroke = pct >= 0.65 ? 'var(--ok)' : pct >= 0.4 ? 'var(--aura)' : 'var(--warn)';
+        const stroke = pct >= 0.65 ? 'var(--ok)' : pct >= 0.4 ? 'var(--accent)' : 'var(--warn)';
         return `
             <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                 <circle cx="9" cy="9" r="${r}" fill="none" stroke="var(--line-strong)" stroke-width="2"/>
@@ -263,18 +229,38 @@
         `).join('')}</div>`;
     }
 
-    // ==================== 主题、3D 悬浮倾斜与光标追光 ====================
+    // ==================== 主题与物理弹簧滑块 ====================
     function applyTheme(theme) {
         state.theme = theme === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', state.theme);
-        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f5f6fb' : '#10131d';
+        document.documentElement.style.backgroundColor = state.theme === 'light' ? '#f5f5f7' : '#1c1c1e';
         localStorage.setItem(STORAGE.THEME, state.theme);
-        setStageAura(state.auraRating);
         $('themeIconWrap').innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
-        $('themeLabel').textContent = state.theme === 'dark' ? '柔光浅色' : '丝绒深色';
+        $('themeLabel').textContent = state.theme === 'dark' ? '浅色模式' : '深色模式';
         rerenderActiveList();
         if (state.profileData && state.tab === 'profile') renderProfileData(state.profileData, false);
         refreshAllSegSliders();
+        syncNavSlider();
+    }
+
+    function syncNavSlider() {
+        const nav = $('mainNav');
+        if (!nav) return;
+        let slider = nav.querySelector('.nav-slider');
+        if (!slider) {
+            slider = document.createElement('span');
+            slider.className = 'nav-slider';
+            nav.insertBefore(slider, nav.firstChild);
+        }
+        const active = nav.querySelector('.nav-item.active');
+        if (!active || active.offsetHeight === 0) {
+            slider.style.opacity = '0';
+            return;
+        }
+        const top = active.getBoundingClientRect().top - nav.getBoundingClientRect().top + nav.scrollTop;
+        slider.style.opacity = '1';
+        slider.style.height = `${active.offsetHeight}px`;
+        slider.style.transform = `translate3d(0, ${top.toFixed(1)}px, 0)`;
     }
 
     function syncSegSlider(track) {
@@ -301,35 +287,11 @@
         });
     }
 
-    function initSheenTracking() {
-        const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        let lastTiltCard = null;
-        document.addEventListener('pointermove', (e) => {
-            const card = e.target && e.target.closest ? e.target.closest('.sheen-card') : null;
-            if (lastTiltCard && lastTiltCard !== card) {
-                lastTiltCard.style.transform = '';
-                lastTiltCard = null;
-            }
-            if (!card) return;
-            const rect = card.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
-            card.style.setProperty('--mx', `${x.toFixed(0)}px`);
-            card.style.setProperty('--my', `${y.toFixed(0)}px`);
-            if (!reduced && card.classList.contains('tilt-card')) {
-                const rx = ((y / Math.max(1, rect.height)) - 0.5) * -7.5;
-                const ry = ((x / Math.max(1, rect.width)) - 0.5) * 7.5;
-                card.style.transform = `perspective(950px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(-4px)`;
-                lastTiltCard = card;
-            }
+    function initLayoutListeners() {
+        window.addEventListener('resize', () => {
+            refreshAllSegSliders();
+            syncNavSlider();
         }, { passive: true });
-        document.addEventListener('pointerout', (e) => {
-            if (lastTiltCard && (!e.relatedTarget || !lastTiltCard.contains(e.relatedTarget))) {
-                lastTiltCard.style.transform = '';
-                lastTiltCard = null;
-            }
-        });
-        window.addEventListener('resize', refreshAllSegSliders, { passive: true });
     }
 
     // ==================== Codeforces 公共 API ====================
@@ -594,6 +556,7 @@
         document.querySelectorAll('#mainNav .nav-item').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.tab === tabName);
         });
+        syncNavSlider();
         $('topViewTitle').textContent = VIEW_TITLES[tabName] || '个人推题';
 
         const showPersonal = tabName === 'personal' || tabName === 'upsolve';
@@ -846,7 +809,6 @@
             ]);
             if (uInfo) {
                 rating = uInfo.rating > 0 ? uInfo.rating : 1100;
-                setStageAura(uInfo.rating);
                 const pill = $('activeUserPill');
                 pill.hidden = false;
                 pill.innerHTML = `<img src="${escapeHtml(uInfo.avatar)}" alt="">${formatCfHandleHtml(uInfo.handle, uInfo.rating)}<span class="num" style="color:var(--ink-3)">${uInfo.rating || '—'}</span>`;
@@ -857,7 +819,6 @@
                 state.attemptedSet = cfProf.attemptedSet;
             }
         } else {
-            setStageAura(rating);
             $('activeUserPill').hidden = true;
             state.solvedSet = new Set();
             state.attemptedSet = new Set();
@@ -905,7 +866,7 @@
             const isUpsolve = state.tab === 'upsolve';
             if (isUpsolve) {
                 listEl.innerHTML = `
-                    <div class="empty-card sheen-card">
+                    <div class="empty-card">
                         <h3>扫描你的近期比赛记录</h3>
                         <p>输入 Codeforces 用户名，自动定位近期 Round 中未 AC 且收益最高的赛后补题。</p>
                     </div>
@@ -913,37 +874,42 @@
                 return;
             }
 
+            const cPupil = getCfRatingColor(1200);
+            const cExpert = getCfRatingColor(1600);
+            const cCm = getCfRatingColor(2000);
+            const cLgm = getCfRatingColor(3600);
+
             listEl.innerHTML = `
                 <div class="bento-launchpad">
-                    <div class="bento-card bento-featured sheen-card tilt-card" style="--bi:0">
+                    <div class="bento-card bento-featured" style="--bi:0">
                         <div>
-                            <div class="bento-eyebrow">QUICK LAUNCH · ONE-CLICK PRESETS</div>
+                            <div class="bento-tag">快速开始</div>
                             <h2 class="bento-title">按段位秒级生成今日冲分题单</h2>
                             <p class="bento-desc">无需登录即可试跑 MAP-IRT 推荐引擎；输入你的 CF Handle 后将自动拉取做题历史、避开已 AC 与 Easy/Hard 同源题。</p>
                         </div>
                         <div class="tier-grid">
-                            <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:#6ee7b7" type="button">
+                            <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:${cPupil}" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">Pupil 夯实</span><span class="tier-sub">基础思维与实现</span></span>
                                 </span>
                                 <span class="tier-num">1200</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:#7cb3ff" type="button">
+                            <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:${cExpert}" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">Expert 冲刺</span><span class="tier-sub">Div.2 C/D 进阶</span></span>
                                 </span>
                                 <span class="tier-num">1600</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:#c4a1ff" type="button">
+                            <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:${cCm}" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">CM 紫名突破</span><span class="tier-sub">高频 DP / 图论</span></span>
                                 </span>
                                 <span class="tier-num">2000</span>
                             </button>
-                            <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:#fb7185" type="button">
+                            <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:${cLgm}" type="button">
                                 <span class="tier-tile-left">
                                     <span class="tier-dot"></span>
                                     <span><span class="tier-name">LGM 视角</span><span class="tier-sub">试看 jiangly</span></span>
@@ -953,27 +919,27 @@
                         </div>
                     </div>
 
-                    <div class="bento-card clickable sheen-card tilt-card" style="--bi:1" id="bentoGotoProfile">
+                    <div class="bento-card clickable" style="--bi:1" id="bentoGotoProfile">
                         <div>
-                            <div class="bento-eyebrow">8-AXIS RADAR · DIVERGING DELTA</div>
+                            <div class="bento-tag">能力诊断</div>
                             <h3 class="bento-title">MAP-IRT 能力诊断</h3>
                             <p class="bento-desc">透视 8 大核心算法维度 θ 与正负能力偏移，一键定位卡壳短板。</p>
                         </div>
                         <div class="bento-preview-bar">
                             <span>查看 jiangly 实时能力档案</span>
-                            <span class="go-ico" style="color:var(--aura)">${ICONS.arrow}</span>
+                            <span class="go-ico">${ICONS.arrow}</span>
                         </div>
                     </div>
 
-                    <div class="bento-card clickable sheen-card tilt-card" style="--bi:2" id="bentoGotoTeam">
+                    <div class="bento-card clickable" style="--bi:2" id="bentoGotoTeam">
                         <div>
-                            <div class="bento-eyebrow">REDIS 24H · FIRST BLOOD</div>
+                            <div class="bento-tag">团队模拟赛</div>
                             <h3 class="bento-title">6 位短码团队模拟赛</h3>
                             <p class="bento-desc">按全队实力分槽配题，分享直链让队友免装插件开打并追踪首杀。</p>
                         </div>
                         <div class="bento-preview-bar">
-                            <span class="bento-mini-code">ROOM · 2H</span>
-                            <span class="go-ico" style="color:var(--aura)">${ICONS.arrow}</span>
+                            <span class="bento-mini-code">2H 模拟赛</span>
+                            <span class="go-ico">${ICONS.arrow}</span>
                         </div>
                     </div>
                 </div>
@@ -1266,7 +1232,7 @@
             ? state.activeRoom.problems
             : state.teamItems;
         if (!items.length) {
-            listEl.innerHTML = `<div class="empty-card sheen-card"><h3>组建你的模拟赛小队</h3><p>添加队友生成分槽专属题单，一键创建 6 位房间码与分享直链。</p></div>`;
+            listEl.innerHTML = `<div class="empty-card"><h3>组建你的模拟赛小队</h3><p>添加队友生成分槽专属题单，一键创建 6 位房间码与分享直链。</p></div>`;
             return;
         }
         renderProblemSheet(listEl, items, { standingsMap: state.roomStandings });
@@ -1275,7 +1241,7 @@
     // ==================== 相似题检索 ====================
     function renderSimilarEmpty() {
         $('similarList').innerHTML = `
-            <div class="empty-card sheen-card">
+            <div class="empty-card">
                 <h3>以题搜题 · ItemCF 相似题矩阵</h3>
                 <p>输入任意 Codeforces 题号或粘贴 URL，快速召回思路与考点最接近的练习题。</p>
                 <div class="preset-strip">
@@ -1342,12 +1308,12 @@
         renderProblemSheet($('similarList'), state.similarItems, { forceShowTags: true });
     }
 
-    // ==================== 旗舰能力诊断（动态段位光晕 + 计数动画 + 正负发散图） ====================
+    // ==================== 能力诊断（8 轴雷达 + 计数动画 + 正负发散图） ====================
     function renderProfileEmpty() {
         $('profileContent').innerHTML = `
-            <div class="empty-card sheen-card">
+            <div class="empty-card">
                 <h3>生成你的 MAP-IRT 算法能力档案</h3>
-                <p>页面顶部与档案卡将随选手真实 CF 段位自适应变换光晕色，右侧呈现中心零轴能力偏移。</p>
+                <p>左侧汇总选手段位与 8 轴算法雷达，右侧以中心零轴展示各专题强弱偏移。</p>
                 <div class="preset-strip">
                     <button class="btn btn-glass btn-sm" id="btnTryDiagDemo" type="button">查看 jiangly 诊断</button>
                     <button class="btn btn-glass btn-sm" id="btnTryDiagTourist" type="button">查看 tourist 诊断</button>
@@ -1414,16 +1380,10 @@
 
         return `
             <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-                <defs>
-                    <radialGradient id="radarFillGrad" cx="50%" cy="50%" r="60%">
-                        <stop offset="0%" stop-color="${tierCol}" stop-opacity="0.28"/>
-                        <stop offset="100%" stop-color="${tierCol}" stop-opacity="0.06"/>
-                    </radialGradient>
-                </defs>
                 ${rings}
                 ${spokes}
                 <polygon points="${basePts}" fill="none" stroke="${baseStroke}" stroke-dasharray="3 3" stroke-width="1.15"/>
-                <polygon class="radar-poly-anim" points="${dataPts}" fill="url(#radarFillGrad)" stroke="${tierCol}" stroke-width="2"/>
+                <polygon class="radar-poly-anim" points="${dataPts}" fill="${tierCol}" fill-opacity="${dark ? '0.18' : '0.14'}" stroke="${tierCol}" stroke-width="2"/>
                 <g class="radar-dot-anim">${dots}</g>
             </svg>
         `;
@@ -1433,7 +1393,6 @@
         const container = $('profileContent');
         const rating = data.rating || 1200;
         const tierCol = getCfRatingColor(rating);
-        setStageAura(rating);
 
         const allTags = data.tags || [];
         const weakTags = allTags.filter((t) => t.struggled || t.delta < -100);
@@ -1452,8 +1411,8 @@
             const magPct = Math.min(48, Math.max(2.5, (Math.abs(delta) / maxAbsDelta) * 48));
             const barClass = delta >= 0 ? 'dv-fill pos' : 'dv-fill neg';
             const barStyle = delta >= 0
-                ? `left:50%;width:${magPct.toFixed(1)}%;background:linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 75%, white))`
-                : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%;background:linear-gradient(270deg, ${tierCol}, color-mix(in srgb, ${tierCol} 72%, var(--aura-2)))`;
+                ? `left:50%;width:${magPct.toFixed(1)}%;background:var(--ok)`
+                : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%;background:${tierCol}`;
             const deltaCol = delta > 20 ? 'var(--ok)' : delta < -120 ? tierCol : 'var(--ink-3)';
 
             return `
@@ -1478,7 +1437,7 @@
 
         container.innerHTML = `
             <div class="diag-layout">
-                <aside class="dossier-card sheen-card tilt-card" style="--tier-col:${tierCol}">
+                <aside class="dossier-card" style="--tier-col:${tierCol}">
                     <div class="dossier-top">
                         <img class="dossier-avatar" src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="">
                         <div class="dossier-meta">
@@ -1550,7 +1509,7 @@
                 state.selectedTags.add(tag);
                 if (!POPULAR_TAGS.includes(tag)) POPULAR_TAGS.push(tag);
                 state.tagsDrawerOpen = true;
-                $('tagsDrawer').hidden = false;
+                $('tagsDrawer').classList.add('open');
                 renderTagChips();
                 $('personalHandleInput').value = data.username || $('profileHandleInput').value;
                 switchTab('personal');
@@ -1705,7 +1664,7 @@
 
         const listEl = $('bookmarksList');
         if (!filtered.length) {
-            listEl.innerHTML = `<div class="empty-card sheen-card"><h3>${state.bookmarks.length ? '无匹配的补题记录' : '云端补题本还是空的'}</h3><p>${state.bookmarks.length ? '请调整筛选条件或清空搜索关键词。' : '在任意推题列表点击收藏图标，即可把好题收入补题本并记录思路笔记。'}</p></div>`;
+            listEl.innerHTML = `<div class="empty-card"><h3>${state.bookmarks.length ? '无匹配的补题记录' : '云端补题本还是空的'}</h3><p>${state.bookmarks.length ? '请调整筛选条件或清空搜索关键词。' : '在任意推题列表点击收藏图标，即可把好题收入补题本并记录思路笔记。'}</p></div>`;
             return;
         }
         renderProblemSheet(listEl, filtered, { editableNote: true, forceShowTags: true, col4Label: '通过数' });
@@ -1908,7 +1867,7 @@
 
         $('btnToggleTagsDrawer').addEventListener('click', () => {
             state.tagsDrawerOpen = !state.tagsDrawerOpen;
-            $('tagsDrawer').hidden = !state.tagsDrawerOpen;
+            $('tagsDrawer').classList.toggle('open', state.tagsDrawerOpen);
             renderTagChips();
         });
         $('btnClearTags').addEventListener('click', () => {
@@ -1962,7 +1921,7 @@
     }
 
     async function init() {
-        initSheenTracking();
+        initLayoutListeners();
         applyTheme(state.theme);
         renderTagChips();
         syncHandleInputs();
@@ -1970,6 +1929,7 @@
         renderBookmarkCounts();
         renderPersonalList();
         bindEvents();
+        requestAnimationFrame(syncNavSlider);
 
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get('room');
