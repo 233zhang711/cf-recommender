@@ -4,6 +4,7 @@
 #include <json2pb/rapidjson.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <unordered_map>
 #include <utility>
@@ -14,27 +15,100 @@
 #include "util/jsonUtils.h"
 
 namespace suggest {
+
+std::string ToLowerAscii(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+std::string NormalizeExactTitle(const std::string& title) {
+    std::string out;
+    out.reserve(title.size());
+    bool prev_space = true;
+    for (unsigned char c : title) {
+        if (std::isspace(c)) {
+            if (!prev_space) {
+                out.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push_back(static_cast<char>(std::tolower(c)));
+            prev_space = false;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string NormalizeBaseTitle(const std::string& title) {
+    std::string s = NormalizeExactTitle(title);
+    if (s.empty()) {
+        return s;
+    }
+
+    // 剥离尾部括号里的版本标识，如 "(easy version)", "(hard version)", "(medium)", "(div. 1)", "(simplified)"
+    if (s.back() == ')') {
+        size_t lparen = s.rfind('(');
+        if (lparen != std::string::npos && lparen > 0) {
+            std::string inside = s.substr(lparen + 1, s.size() - lparen - 2);
+            if (inside.find("version") != std::string::npos || inside == "easy" ||
+                inside == "medium" || inside == "hard" || inside == "extreme" ||
+                inside == "simplified" || inside.find("div.") != std::string::npos ||
+                inside.find("part ") != std::string::npos) {
+                s = s.substr(0, lparen);
+                while (!s.empty() && (s.back() == ' ' || s.back() == '-' || s.back() == ':')) {
+                    s.pop_back();
+                }
+            }
+        }
+    }
+    return s;
+}
+
 namespace irt {
 
-double EstimateTagAbilityMAP(const std::vector<int>& solved_ratings,
-                             const std::vector<int>& failed_ratings,
-                             double global_rating) {
-    if (solved_ratings.empty() && failed_ratings.empty()) {
+double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
+                                     const std::vector<RatedObs>& failed_obs,
+                                     double global_rating) {
+    if (solved_obs.empty() && failed_obs.empty()) {
         // 未练过的 tag 从略低于全局水平起步，避免冷启动劝退
         return std::clamp(global_rating - 100.0, 800.0, 3500.0);
     }
 
-    // 针对 OJ “只交有把握的题”导致的纯正样本漂移，添加软上界伪负观测（p80 + 200）
+    // 针对 OJ “只交有把握的题”导致的纯正样本漂移，按加权 80 分位添加软上界伪负观测
     std::vector<std::pair<double, double>> pseudo_fails;
-    if (!solved_ratings.empty()) {
-        std::vector<int> sorted = solved_ratings;
-        std::sort(sorted.begin(), sorted.end());
-        const size_t p80_idx =
-            static_cast<size_t>(std::floor(0.8 * static_cast<double>(sorted.size() - 1)));
-        const double p80 = static_cast<double>(sorted[p80_idx]);
-        pseudo_fails.emplace_back(p80 + 200.0, 1.0);
-        if (solved_ratings.size() >= 5 && failed_ratings.empty()) {
-            pseudo_fails.emplace_back(p80 + 300.0, 0.5);
+    if (!solved_obs.empty()) {
+        std::vector<RatedObs> sorted;
+        sorted.reserve(solved_obs.size());
+        double total_w = 0.0;
+        for (const auto& obs : solved_obs) {
+            if (obs.rating > 0 && obs.weight > 0.0) {
+                sorted.push_back(obs);
+                total_w += obs.weight;
+            }
+        }
+        if (!sorted.empty() && total_w > 0.0) {
+            std::sort(sorted.begin(), sorted.end(),
+                      [](const RatedObs& a, const RatedObs& b) { return a.rating < b.rating; });
+            double acc = 0.0;
+            double p80 = static_cast<double>(sorted.back().rating);
+            for (const auto& obs : sorted) {
+                acc += obs.weight;
+                if (acc >= 0.8 * total_w) {
+                    p80 = static_cast<double>(obs.rating);
+                    break;
+                }
+            }
+            pseudo_fails.emplace_back(p80 + 200.0, 1.0);
+            if (sorted.size() >= 5 && failed_obs.empty()) {
+                pseudo_fails.emplace_back(p80 + 300.0, 0.5);
+            }
         }
     }
 
@@ -48,17 +122,17 @@ double EstimateTagAbilityMAP(const std::vector<int>& solved_ratings,
         double grad = -(theta - global_rating) * kInvVar;
         double hess = -kInvVar;  // 严格小于 0（严格凹函数）
 
-        for (int b : solved_ratings) {
-            if (b <= 0) continue;
-            const double p = PredictSolveProb(theta, static_cast<double>(b));
-            grad += kCfEloAlpha * (1.0 - p);
-            hess -= kAlpha2 * p * (1.0 - p);
+        for (const auto& obs : solved_obs) {
+            if (obs.rating <= 0 || obs.weight <= 0.0) continue;
+            const double p = PredictSolveProb(theta, static_cast<double>(obs.rating));
+            grad += obs.weight * kCfEloAlpha * (1.0 - p);
+            hess -= obs.weight * kAlpha2 * p * (1.0 - p);
         }
-        for (int b : failed_ratings) {
-            if (b <= 0) continue;
-            const double p = PredictSolveProb(theta, static_cast<double>(b));
-            grad -= kCfEloAlpha * p;
-            hess -= kAlpha2 * p * (1.0 - p);
+        for (const auto& obs : failed_obs) {
+            if (obs.rating <= 0 || obs.weight <= 0.0) continue;
+            const double p = PredictSolveProb(theta, static_cast<double>(obs.rating));
+            grad -= obs.weight * kCfEloAlpha * p;
+            hess -= obs.weight * kAlpha2 * p * (1.0 - p);
         }
         for (const auto& pf : pseudo_fails) {
             const double p = PredictSolveProb(theta, pf.first);
@@ -74,6 +148,22 @@ double EstimateTagAbilityMAP(const std::vector<int>& solved_ratings,
     }
 
     return theta;
+}
+
+double EstimateTagAbilityMAP(const std::vector<int>& solved_ratings,
+                             const std::vector<int>& failed_ratings,
+                             double global_rating) {
+    std::vector<RatedObs> solved_obs;
+    solved_obs.reserve(solved_ratings.size());
+    for (int r : solved_ratings) {
+        if (r > 0) solved_obs.push_back(RatedObs{r, 1.0});
+    }
+    std::vector<RatedObs> failed_obs;
+    failed_obs.reserve(failed_ratings.size());
+    for (int r : failed_ratings) {
+        if (r > 0) failed_obs.push_back(RatedObs{r, 1.0});
+    }
+    return EstimateTagAbilityMAPWeighted(solved_obs, failed_obs, global_rating);
 }
 
 double EstimateTagAbility(const std::vector<int>& solved_ratings,
@@ -126,13 +216,14 @@ std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::s
         return nullptr;
     }
 
+    const std::string cache_key = ToLowerAscii(handle);
     const std::time_t now = std::time(nullptr);
     const int ttl = Config::Instance().user_cache_ttl_sec();
 
     std::shared_ptr<UserProfile> stale_entry;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto it = cache_.find(handle);
+        auto it = cache_.find(cache_key);
         if (it != cache_.end()) {
             if (ttl > 0 && (now - it->second->updated_at) < ttl) {
                 return it->second;
@@ -144,7 +235,7 @@ std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::s
     auto fresh = FetchFromCodeforces(handle);
     if (fresh) {
         std::lock_guard<std::mutex> lock(mutex_);
-        cache_[handle] = fresh;
+        cache_[cache_key] = fresh;
         return fresh;
     }
 
@@ -174,10 +265,20 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
     profile->updated_at = std::time(nullptr);
 
     constexpr std::time_t kRecentWindowSec = 30 * 24 * 3600;
+    constexpr double kHalfLifeDays = 180.0;
+    constexpr double kMinDecayWeight = 0.25;
     constexpr size_t kMaxRecentSeeds = 15;
+
+    auto compute_recency_weight = [&](int64_t creation_time) -> double {
+        if (creation_time <= 0) return 0.7;
+        double age_days =
+            std::max(0.0, static_cast<double>(profile->updated_at - static_cast<std::time_t>(creation_time)) / 86400.0);
+        return std::max(kMinDecayWeight, std::exp(-std::log(2.0) * age_days / kHalfLifeDays));
+    };
 
     struct AttemptedMeta {
         int rating = 0;
+        double latest_weight = 1.0;
         std::vector<std::string> tags;
     };
     std::unordered_map<std::string, AttemptedMeta> attempted_problems;
@@ -197,6 +298,9 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         }
         const std::string problem_id = std::to_string(contest_id) + index;
 
+        std::string prob_name;
+        utils::get_rapidjon_string(prob, "name", prob_name, false);
+
         int prob_rating = 0;
         utils::get_rapidjon_int(prob, "rating", prob_rating, false);
 
@@ -210,19 +314,33 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         const bool is_recent =
             creation_time > 0 &&
             (profile->updated_at - static_cast<std::time_t>(creation_time)) <= kRecentWindowSec;
+        const double obs_weight = compute_recency_weight(creation_time);
 
         std::vector<std::string> tags;
         utils::get_rapidjon_vector_string(prob, "tags", tags);
 
-        for (const auto& tag : tags) {
-            profile->attempted_tag_counts[tag]++;
-        }
+        // submissions 按时间倒序，首次见到该题即为最近一次提交
         if (attempted_problems.find(problem_id) == attempted_problems.end()) {
-            attempted_problems[problem_id] = {prob_rating, tags};
+            attempted_problems[problem_id] = {prob_rating, obs_weight, tags};
         }
 
         if (verdict == "OK") {
             if (profile->solved_ids.insert(problem_id).second) {
+                if (!prob_name.empty()) {
+                    const std::string exact_title = NormalizeExactTitle(prob_name);
+                    if (!exact_title.empty()) {
+                        profile->solved_exact_titles.insert(exact_title);
+                    }
+                    const std::string base_title = NormalizeBaseTitle(prob_name);
+                    if (!base_title.empty()) {
+                        auto it = profile->solved_base_title_max_rating.find(base_title);
+                        if (it == profile->solved_base_title_max_rating.end()) {
+                            profile->solved_base_title_max_rating[base_title] = prob_rating;
+                        } else if (prob_rating > it->second) {
+                            it->second = prob_rating;
+                        }
+                    }
+                }
                 if (profile->recent_solved_ids.size() < kMaxRecentSeeds) {
                     profile->recent_solved_ids.push_back(problem_id);
                 }
@@ -230,6 +348,7 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
                     profile->solved_tag_counts[tag]++;
                     if (prob_rating > 0) {
                         profile->tag_solved_ratings[tag].push_back(prob_rating);
+                        profile->tag_solved_obs[tag].push_back(RatedObs{prob_rating, obs_weight});
                     }
                     if (is_recent) {
                         profile->recent_tag_counts[tag]++;
@@ -239,13 +358,18 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         }
     }
 
-    // 统计尝试过但至今未 AC 的卡壳题目及其真实难度，用于 MAP 负观测建模
+    // 按去重题数统计 attempted_tag_counts 与尝试未 AC 的卡壳题目，避免多次 WA 后 AC 被误判为卡壳
     for (const auto& kv : attempted_problems) {
+        for (const auto& tag : kv.second.tags) {
+            profile->attempted_tag_counts[tag]++;
+        }
         if (profile->solved_ids.count(kv.first) == 0) {
             for (const auto& tag : kv.second.tags) {
                 profile->failed_only_tag_counts[tag]++;
                 if (kv.second.rating > 0) {
                     profile->tag_failed_ratings[tag].push_back(kv.second.rating);
+                    profile->tag_failed_obs[tag].push_back(
+                        RatedObs{kv.second.rating, kv.second.latest_weight});
                 }
             }
         }

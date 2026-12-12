@@ -18,6 +18,13 @@ struct TeamMember {
     int rating = 1100;
 };
 
+struct MemberTagProfile {
+    std::unordered_map<std::string, double> tag_abilities;
+    std::unordered_map<std::string, double> tag_weakness_weights;
+    std::unordered_map<std::string, std::string> prereq_for_tag;
+    std::unordered_set<std::string> struggled_tags;
+};
+
 class Context {
 public:
     Context(const HttpRequest* req, HttpResponse* rep, bool team_mode = false)
@@ -42,6 +49,7 @@ public:
     bool include_analyzed_tags = true;
     bool exclude_special = true;
     bool exclude_interactive = false;
+    int min_contest_id = 0;  // 可选：过滤远古比赛（如 1500 仅看近年题风）
     std::string query;
     std::string username;
     std::vector<std::string> team_handles;
@@ -68,10 +76,13 @@ public:
     std::unordered_map<size_t, double> sim_scores;        // 相似题召回分
     std::unordered_map<size_t, std::string> sim_seed_id;  // 触发该候选的最强种子题 ID
     std::unordered_set<std::string> excluded_problem_ids;
+    std::unordered_set<std::string> excluded_exact_titles;
+    std::unordered_map<std::string, int> solved_base_title_max_rating;
     std::unordered_map<std::string, double> tag_abilities;          // 分 tag IRT 估算能力 theta_{u,t}
     std::unordered_map<std::string, double> tag_weakness_weights;   // 薄弱/卡壳加权
     std::unordered_map<std::string, std::string> prereq_for_tag;    // 前置 tag -> 所针对的卡壳高级 tag
     std::unordered_set<std::string> struggled_tags;                 // 明确卡壳（多次未 AC）的 tag
+    std::unordered_map<std::string, MemberTagProfile> member_tag_profiles;  // 团队分队员独立画像（key 为小写 handle）
 
     // 最终输出态
     std::vector<size_t> selected_indices;

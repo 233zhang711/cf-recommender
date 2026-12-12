@@ -11,16 +11,34 @@
 
 namespace suggest {
 
+struct RatedObs {
+    int rating = 0;
+    double weight = 1.0;
+};
+
+// 将 handle 统一转小写用于缓存与索引键，避免大小写不同穿透缓存
+std::string ToLowerAscii(const std::string& s);
+
+// 规范化题目完整标题（去首尾空白 + 压缩空格 + 转小写），用于识别 Div1/Div2 镜像重复题
+std::string NormalizeExactTitle(const std::string& title);
+
+// 规范化题目基础标题（在完整标题基础上剥离 Easy/Medium/Hard Version 等版本后缀），用于同题多版本去重
+std::string NormalizeBaseTitle(const std::string& title);
+
 struct UserProfile {
     std::string handle;
     std::unordered_set<std::string> solved_ids;
+    std::unordered_set<std::string> solved_exact_titles;  // 已 AC 题目的规范化完整标题（Div1/Div2 去重）
+    std::unordered_map<std::string, int> solved_base_title_max_rating;  // 同源题已 AC 的最高难度（过滤低版本）
     std::vector<std::string> recent_solved_ids;  // 最近 AC 的题目（最多 15 题，用于相似题召回）
     std::unordered_map<std::string, int> solved_tag_counts;
-    std::unordered_map<std::string, int> attempted_tag_counts;
+    std::unordered_map<std::string, int> attempted_tag_counts;    // 按去重尝试题数统计（不再按提交次数误算）
     std::unordered_map<std::string, int> failed_only_tag_counts;  // 尝试过但至今未 AC 的题目数（卡壳信号）
     std::unordered_map<std::string, int> recent_tag_counts;       // 近 30 天内 AC 分布
     std::unordered_map<std::string, std::vector<int>> tag_solved_ratings;  // 各 tag 已 AC 题目的 rating 列表
     std::unordered_map<std::string, std::vector<int>> tag_failed_ratings;  // 各 tag 尝试未 AC 题目的 rating 列表
+    std::unordered_map<std::string, std::vector<RatedObs>> tag_solved_obs; // 带时间衰减权重的正观测
+    std::unordered_map<std::string, std::vector<RatedObs>> tag_failed_obs; // 带时间衰减权重的负观测
     std::time_t updated_at = 0;
 };
 
@@ -39,6 +57,11 @@ inline double PredictSolveProb(double theta, double problem_rating) {
     const double z = std::exp(x);
     return z / (1.0 + z);
 }
+
+// 带时间衰减权重的 MAP 能力估计：近期记录权重大，远古入门题权重衰减（下限 0.25）
+double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
+                                     const std::vector<RatedObs>& failed_obs,
+                                     double global_rating);
 
 // 基于 CF 官方 Rasch/Elo 模型的最大后验概率估计（MAP）：
 // 利用用户在某 tag 下已 AC (y=1) 与尝试未过 (y=0) 的题目难度序列 + 高斯先验 N(global_rating, 280^2)

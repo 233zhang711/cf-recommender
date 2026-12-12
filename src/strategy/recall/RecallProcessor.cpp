@@ -1,3 +1,4 @@
+#include <bthread/bthread.h>
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
 
@@ -29,6 +30,7 @@ base::Status RecallProcessor::Exec(Context* ctx) {
     ctx->include_analyzed_tags = true;
     ctx->exclude_special = true;
     ctx->exclude_interactive = false;
+    ctx->min_contest_id = 0;
 
     bool has_explicit_rating = false;
 
@@ -86,6 +88,20 @@ base::Status RecallProcessor::Exec(Context* ctx) {
             }
             if (query_doc.HasMember("exclude_interactive") && query_doc["exclude_interactive"].IsBool()) {
                 ctx->exclude_interactive = query_doc["exclude_interactive"].GetBool();
+            }
+            if (query_doc.HasMember("min_contest_id") && query_doc["min_contest_id"].IsInt()) {
+                ctx->min_contest_id = std::max(0, query_doc["min_contest_id"].GetInt());
+            }
+            if (query_doc.HasMember("exclude_ids") && query_doc["exclude_ids"].IsArray()) {
+                const auto& ex_arr = query_doc["exclude_ids"];
+                for (butil::rapidjson::SizeType i = 0; i < ex_arr.Size(); ++i) {
+                    if (ex_arr[i].IsString()) {
+                        std::string pid = ex_arr[i].GetString();
+                        if (!pid.empty()) {
+                            ctx->excluded_problem_ids.insert(std::move(pid));
+                        }
+                    }
+                }
             }
 
             // 解析团队成员列表
@@ -242,14 +258,54 @@ base::Status RecallProcessor::Exec(Context* ctx) {
         }
         ctx->excluded_problem_ids.insert(pid);
     }
-    for (const auto& handle : handles_to_fetch) {
-        auto profile = UserProfileCache::Instance().GetUserProfile(handle);
+    // 并发拉取多名队员画像，将团队冷启动的外网 HTTP 延迟从 O(K) 降为 O(1)
+    std::vector<std::shared_ptr<const UserProfile>> fetched_profiles(handles_to_fetch.size());
+    if (handles_to_fetch.size() == 1) {
+        fetched_profiles[0] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[0]);
+    } else if (handles_to_fetch.size() > 1) {
+        struct FetchArg {
+            const std::string* handle;
+            std::shared_ptr<const UserProfile>* out;
+        };
+        auto fetch_fn = [](void* raw) -> void* {
+            auto* arg = static_cast<FetchArg*>(raw);
+            *(arg->out) = UserProfileCache::Instance().GetUserProfile(*(arg->handle));
+            return nullptr;
+        };
+        std::vector<FetchArg> args(handles_to_fetch.size());
+        std::vector<bthread_t> tids(handles_to_fetch.size(), 0);
+        for (size_t i = 0; i < handles_to_fetch.size(); ++i) {
+            args[i] = FetchArg{&handles_to_fetch[i], &fetched_profiles[i]};
+            if (bthread_start_background(&tids[i], nullptr, fetch_fn, &args[i]) != 0) {
+                tids[i] = 0;
+                fetched_profiles[i] = UserProfileCache::Instance().GetUserProfile(handles_to_fetch[i]);
+            }
+        }
+        for (bthread_t tid : tids) {
+            if (tid != 0) {
+                bthread_join(tid, nullptr);
+            }
+        }
+    }
+
+    for (const auto& profile : fetched_profiles) {
         if (!profile) {
             continue;
         }
         ctx->user_profiles.push_back(profile);
         for (const auto& pid : profile->solved_ids) {
             ctx->excluded_problem_ids.insert(pid);
+        }
+        for (const auto& exact_t : profile->solved_exact_titles) {
+            ctx->excluded_exact_titles.insert(exact_t);
+        }
+        for (const auto& kv : profile->solved_base_title_max_rating) {
+            auto it = ctx->solved_base_title_max_rating.find(kv.first);
+            if (it == ctx->solved_base_title_max_rating.end()) {
+                ctx->solved_base_title_max_rating[kv.first] = kv.second;
+            } else if (kv.second > it->second) {
+                it->second = kv.second;
+            }
         }
         for (const auto& pid : profile->recent_solved_ids) {
             if (ctx->recent_solved_seeds.size() < 12 && seed_dedup.insert(pid).second) {
@@ -284,13 +340,13 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                 max_rating = std::max(max_rating, est_r + ctx->max_rating_offset);
             }
             for (const auto& prof : ctx->user_profiles) {
-                auto rit = prof->tag_solved_ratings.find(tag);
-                auto fit = prof->tag_failed_ratings.find(tag);
-                if (rit != prof->tag_solved_ratings.end() || fit != prof->tag_failed_ratings.end()) {
-                    const std::vector<int> empty_vec;
-                    const auto& sv = rit != prof->tag_solved_ratings.end() ? rit->second : empty_vec;
-                    const auto& fv = fit != prof->tag_failed_ratings.end() ? fit->second : empty_vec;
-                    int est_r = static_cast<int>(irt::EstimateTagAbilityMAP(sv, fv, ctx->rating));
+                auto soit = prof->tag_solved_obs.find(tag);
+                auto foit = prof->tag_failed_obs.find(tag);
+                if (soit != prof->tag_solved_obs.end() || foit != prof->tag_failed_obs.end()) {
+                    const std::vector<RatedObs> empty_obs;
+                    const auto& so = soit != prof->tag_solved_obs.end() ? soit->second : empty_obs;
+                    const auto& fo = foit != prof->tag_failed_obs.end() ? foit->second : empty_obs;
+                    int est_r = static_cast<int>(irt::EstimateTagAbilityMAPWeighted(so, fo, ctx->rating));
                     min_rating = std::min(min_rating, std::max(800, est_r + ctx->min_rating_offset));
                     max_rating = std::max(max_rating, est_r + ctx->max_rating_offset);
                 }

@@ -31,23 +31,19 @@ bool HasTag(const Feed& prob, const std::string& target, bool include_analyzed) 
     return false;
 }
 
-}  // namespace
-
-base::Status FilterProcessor::Exec(Context* ctx) {
-    if (ctx == nullptr || !ctx->cf_problems) {
-        return base::EARLY_RETURN;
-    }
-
-    // 1. 聚合用户 / 团队在各 tag 上的 AC 难度、尝试次数与未 AC 卡壳数
+void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& profiles,
+                     double base_rating,
+                     const Context* override_ctx,
+                     MemberTagProfile& out) {
     std::unordered_map<std::string, int> agg_solved_cnt;
     std::unordered_map<std::string, int> agg_attempted_cnt;
     std::unordered_map<std::string, int> agg_failed_only_cnt;
     std::unordered_map<std::string, int> agg_recent_cnt;
-    std::unordered_map<std::string, std::vector<int>> agg_tag_ratings;
-    std::unordered_map<std::string, std::vector<int>> agg_tag_failed_ratings;
+    std::unordered_map<std::string, std::vector<RatedObs>> agg_solved_obs;
+    std::unordered_map<std::string, std::vector<RatedObs>> agg_failed_obs;
     std::unordered_set<std::string> all_seen_tags;
 
-    for (const auto& profile : ctx->user_profiles) {
+    for (const auto& profile : profiles) {
         if (!profile) {
             continue;
         }
@@ -66,55 +62,77 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         for (const auto& kv : profile->recent_tag_counts) {
             agg_recent_cnt[kv.first] += kv.second;
         }
-        for (const auto& kv : profile->tag_solved_ratings) {
-            auto& vec = agg_tag_ratings[kv.first];
+        for (const auto& kv : profile->tag_solved_obs) {
+            auto& vec = agg_solved_obs[kv.first];
             vec.insert(vec.end(), kv.second.begin(), kv.second.end());
             all_seen_tags.insert(kv.first);
         }
-        for (const auto& kv : profile->tag_failed_ratings) {
-            auto& vec = agg_tag_failed_ratings[kv.first];
+        for (const auto& kv : profile->tag_failed_obs) {
+            auto& vec = agg_failed_obs[kv.first];
             vec.insert(vec.end(), kv.second.begin(), kv.second.end());
             all_seen_tags.insert(kv.first);
         }
     }
 
-    // 合并外部显式覆盖信号（tag_ratings / failed_tags / tag_solved_ratings / tag_failed_ratings）
-    for (const auto& kv : ctx->override_failed_tags) {
-        agg_failed_only_cnt[kv.first] += kv.second;
-        all_seen_tags.insert(kv.first);
-    }
-    for (const auto& kv : ctx->override_tag_solved_ratings) {
-        auto& vec = agg_tag_ratings[kv.first];
-        vec.insert(vec.end(), kv.second.begin(), kv.second.end());
-        agg_solved_cnt[kv.first] += static_cast<int>(kv.second.size());
-        all_seen_tags.insert(kv.first);
-    }
-    for (const auto& kv : ctx->override_tag_failed_ratings) {
-        auto& vec = agg_tag_failed_ratings[kv.first];
-        vec.insert(vec.end(), kv.second.begin(), kv.second.end());
-        agg_failed_only_cnt[kv.first] += static_cast<int>(kv.second.size());
-        all_seen_tags.insert(kv.first);
-    }
-    for (const auto& kv : ctx->override_tag_abilities) {
-        all_seen_tags.insert(kv.first);
+    if (override_ctx != nullptr) {
+        for (const auto& kv : override_ctx->override_failed_tags) {
+            agg_failed_only_cnt[kv.first] += kv.second;
+            all_seen_tags.insert(kv.first);
+        }
+        for (const auto& kv : override_ctx->override_tag_solved_ratings) {
+            auto& vec = agg_solved_obs[kv.first];
+            for (int r : kv.second) {
+                if (r > 0) vec.push_back(RatedObs{r, 1.0});
+            }
+            agg_solved_cnt[kv.first] += static_cast<int>(kv.second.size());
+            all_seen_tags.insert(kv.first);
+        }
+        for (const auto& kv : override_ctx->override_tag_failed_ratings) {
+            auto& vec = agg_failed_obs[kv.first];
+            for (int r : kv.second) {
+                if (r > 0) vec.push_back(RatedObs{r, 1.0});
+            }
+            agg_failed_only_cnt[kv.first] += static_cast<int>(kv.second.size());
+            all_seen_tags.insert(kv.first);
+        }
+        for (const auto& kv : override_ctx->override_tag_abilities) {
+            all_seen_tags.insert(kv.first);
+        }
     }
 
-    // 2. 使用 CF 官方 Rasch/Elo MAP 估计分 Tag 能力值 theta_{u,t} + 薄弱/卡壳权重 + 前置知识回退
+    // 使用带时间衰减的 CF 官方 Rasch/Elo MAP 估计分 Tag 能力值 theta_{u,t} + 薄弱/卡壳权重 + 前置知识回退
     for (const auto& tag : all_seen_tags) {
         const int solved_cnt = agg_solved_cnt[tag];
         const int attempted_cnt = agg_attempted_cnt[tag];
         const int failed_only_cnt = agg_failed_only_cnt[tag];
         const int recent_cnt = agg_recent_cnt[tag];
 
-        auto ov_it = ctx->override_tag_abilities.find(tag);
-        if (ov_it != ctx->override_tag_abilities.end()) {
-            ctx->tag_abilities[tag] = std::clamp(ov_it->second, 800.0, 3500.0);
-        } else if (!agg_tag_failed_ratings[tag].empty()) {
-            ctx->tag_abilities[tag] = irt::EstimateTagAbilityMAP(
-                agg_tag_ratings[tag], agg_tag_failed_ratings[tag], ctx->rating);
-        } else {
-            ctx->tag_abilities[tag] =
-                irt::EstimateTagAbility(agg_tag_ratings[tag], failed_only_cnt, ctx->rating);
+        bool applied_override = false;
+        if (override_ctx != nullptr) {
+            auto ov_it = override_ctx->override_tag_abilities.find(tag);
+            if (ov_it != override_ctx->override_tag_abilities.end()) {
+                out.tag_abilities[tag] = std::clamp(ov_it->second, 800.0, 3500.0);
+                applied_override = true;
+            }
+        }
+        if (!applied_override) {
+            auto& solved_obs = agg_solved_obs[tag];
+            auto& failed_obs = agg_failed_obs[tag];
+            if (!failed_obs.empty() || failed_only_cnt == 0) {
+                out.tag_abilities[tag] =
+                    irt::EstimateTagAbilityMAPWeighted(solved_obs, failed_obs, base_rating);
+            } else {
+                // 仅传入 failed_tags 计数覆盖而无具体难度时，构造等价负观测
+                std::vector<RatedObs> synthetic_fails;
+                int fail_level = static_cast<int>(std::clamp(base_rating, 800.0, 3500.0));
+                for (const auto& obs : solved_obs) {
+                    fail_level = std::min(fail_level, obs.rating + 150);
+                }
+                synthetic_fails.assign(static_cast<size_t>(std::min(failed_only_cnt, 10)),
+                                       RatedObs{fail_level, 1.0});
+                out.tag_abilities[tag] =
+                    irt::EstimateTagAbilityMAPWeighted(solved_obs, synthetic_fails, base_rating);
+            }
         }
 
         // 基础薄弱分：做得越少权重越高
@@ -125,34 +143,73 @@ base::Status FilterProcessor::Exec(Context* ctx) {
             weight *= 0.85;
         }
 
-        // 卡壳信号（Struggle Signal）：尝试多次但未 AC 或通过率低，显著加权
+        // 卡壳信号（Struggle Signal）：按去重尝试题数计算通过率，避免“多发 WA 后 AC”误报卡壳
         const double pass_rate =
             attempted_cnt > 0 ? static_cast<double>(solved_cnt) / static_cast<double>(attempted_cnt)
                               : 1.0;
-        if (failed_only_cnt >= 2 || (attempted_cnt >= 5 && pass_rate < 0.35)) {
-            ctx->struggled_tags.insert(tag);
+        if (failed_only_cnt >= 2 || (attempted_cnt >= 5 && failed_only_cnt >= 1 && pass_rate < 0.45)) {
+            out.struggled_tags.insert(tag);
             weight += std::min(0.65, 0.25 + 0.10 * static_cast<double>(failed_only_cnt));
 
             // 前置知识图谱回退：卡壳高级 tag 时，给它的前置基础 tag 加分巩固基础
             for (const auto& prereq : irt::GetPrerequisiteTags(tag)) {
-                ctx->prereq_for_tag[prereq] = tag;
+                out.prereq_for_tag[prereq] = tag;
             }
         }
 
-        ctx->tag_weakness_weights[tag] = weight;
+        out.tag_weakness_weights[tag] = weight;
     }
 
     // 给前置基础 tag 注入温和加成
-    for (const auto& kv : ctx->prereq_for_tag) {
+    for (const auto& kv : out.prereq_for_tag) {
         const std::string& prereq_tag = kv.first;
-        double& w = ctx->tag_weakness_weights[prereq_tag];
+        double& w = out.tag_weakness_weights[prereq_tag];
         if (w <= 0.0) {
             w = 1.0;
         }
         w += 0.30;
     }
+}
 
-    // 3. 过滤已 AC 题、无评分题、*special、interactive，并尊重用户显式 tags 约束
+}  // namespace
+
+base::Status FilterProcessor::Exec(Context* ctx) {
+    if (ctx == nullptr || !ctx->cf_problems) {
+        return base::EARLY_RETURN;
+    }
+
+    // 1. 构建全局（个人或统一团队）分 Tag MAP-IRT 能力与薄弱/卡壳画像
+    MemberTagProfile global_profile;
+    BuildTagProfile(ctx->user_profiles, static_cast<double>(ctx->rating), ctx, global_profile);
+    ctx->tag_abilities = std::move(global_profile.tag_abilities);
+    ctx->tag_weakness_weights = std::move(global_profile.tag_weakness_weights);
+    ctx->prereq_for_tag = std::move(global_profile.prereq_for_tag);
+    ctx->struggled_tags = std::move(global_profile.struggled_tags);
+
+    // 2. 团队分队员配槽模式：为每位队员独立构建薄弱/卡壳画像，防止分差大时互相污染
+    if (ctx->is_team_mode && !ctx->team_members.empty()) {
+        std::unordered_map<std::string, int> member_rating_map;
+        for (const auto& m : ctx->team_members) {
+            if (!m.handle.empty()) {
+                member_rating_map[ToLowerAscii(m.handle)] = m.rating;
+            }
+        }
+        for (const auto& prof : ctx->user_profiles) {
+            if (!prof || prof->handle.empty()) {
+                continue;
+            }
+            const std::string low_h = ToLowerAscii(prof->handle);
+            auto rit = member_rating_map.find(low_h);
+            double base_r = (rit != member_rating_map.end())
+                                ? static_cast<double>(rit->second)
+                                : static_cast<double>(ctx->rating);
+            MemberTagProfile mp;
+            BuildTagProfile({prof}, base_r, nullptr, mp);
+            ctx->member_tag_profiles[low_h] = std::move(mp);
+        }
+    }
+
+    // 3. 过滤已 AC 题、同题镜像/低版本、远古题、无评分题、*special、interactive，并尊重用户显式 tags 约束
     const auto& problems = ctx->cf_problems->GetProblems();
     std::vector<size_t> filtered;
     filtered.reserve(ctx->candidate_indices.size());
@@ -166,6 +223,10 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         if (prob.rating() <= 0) {
             continue;
         }
+        if (ctx->min_contest_id > 0 && prob.contest_id() > 0 &&
+            prob.contest_id() < ctx->min_contest_id) {
+            continue;
+        }
         // 过滤低分段异常标错难度/极冷门脏题（如 1662J 标 800 分但仅 292 AC 的网络流题），高分段 ICPC 区域赛不受影响
         if ((prob.rating() <= 1000 && prob.solved() < 1500) ||
             (prob.rating() <= 1300 && prob.solved() < 800) ||
@@ -174,6 +235,21 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         }
         if (ctx->excluded_problem_ids.count(prob.id()) > 0) {
             continue;
+        }
+        // 同题 Div1/Div2 镜像去重 & Easy/Hard 版本去重（已过更难/同难度版本时不再推简单版，但允许过 Easy 后补 Hard）
+        if (!ctx->excluded_exact_titles.empty() || !ctx->solved_base_title_max_rating.empty()) {
+            const std::string exact_t = NormalizeExactTitle(prob.title());
+            if (!exact_t.empty() && ctx->excluded_exact_titles.count(exact_t) > 0) {
+                continue;
+            }
+            const std::string base_t = NormalizeBaseTitle(prob.title());
+            if (!base_t.empty()) {
+                auto bit = ctx->solved_base_title_max_rating.find(base_t);
+                if (bit != ctx->solved_base_title_max_rating.end() &&
+                    (bit->second == 0 || bit->second >= prob.rating())) {
+                    continue;
+                }
+            }
         }
         if (ctx->exclude_special && HasTag(prob, "*special", false)) {
             continue;

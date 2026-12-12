@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      3.2
-// @description  原生融入 Codeforces 导航栏与侧边栏的现代简洁智能推题工作台（个人/团队数据完全隔离、头像名片、分队员配槽、防剧透）
+// @version      3.3
+// @description  原生融入 Codeforces 导航栏与侧边栏的现代简洁智能推题工作台（防重复换批、单题跳过补换、近年新题/禁交互、团队头像名片与分队员配槽）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
 // @grant        GM_xmlhttpRequest
@@ -21,6 +21,10 @@
     const STORAGE_KEY_LAST_DATA = 'cf_like_last_recommendations_v3';
     const STORAGE_KEY_SETTINGS = 'cf_like_panel_settings_v2';
     const STORAGE_KEY_TEAM_PROFILES = 'cf_like_team_profiles_v1';
+    const STORAGE_KEY_SKIPPED_IDS = 'cf_like_skipped_ids_v1';
+    const STORAGE_KEY_RECENT_SHOWN = 'cf_like_recent_shown_v1';
+    const RECENT_CONTEST_ID_THRESHOLD = 1500;
+    const MAX_RECENT_SHOWN_PER_MODE = 18;
 
     const HOT_TAGS = [
         'dp',
@@ -51,7 +55,8 @@
         user: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
         plus: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
         trash: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
-        building: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>'
+        building: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>',
+        skip: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
     };
 
     GM_addStyle(`
@@ -1356,14 +1361,74 @@
             border-color: #fecaca;
             color: #dc2626;
         }
+        .cfrec-filter-switches {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .cfrec-filter-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 9px;
+            border-radius: 999px;
+            border: 1px solid var(--cfrec-border);
+            background: #ffffff;
+            color: var(--cfrec-text-sub);
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            user-select: none;
+            transition: all 0.14s;
+        }
+        .cfrec-filter-pill:hover {
+            border-color: #93c5fd;
+            color: var(--cfrec-primary);
+        }
+        .cfrec-filter-pill.active {
+            background: #eff6ff;
+            border-color: #93c5fd;
+            color: #1d4ed8;
+        }
+        .cfrec-card-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+        .cfrec-skip-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 6px 8px;
+            border-radius: 8px;
+            border: 1px solid var(--cfrec-border);
+            background: #ffffff;
+            color: #64748b;
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.14s;
+        }
+        .cfrec-skip-btn:hover {
+            border-color: #fecaca;
+            background: #fef2f2;
+            color: #dc2626;
+        }
+        .cfrec-skip-btn:disabled {
+            opacity: 0.55;
+            cursor: wait;
+        }
     `);
 
     // ==================== 状态管理 ====================
     const state = {
         mode: 'personal',           // 'personal' | 'team'
         modePrefs: {
-            personal: { difficultyMode: 'moderate', count: 4, tags: '' },
-            team: { difficultyMode: 'moderate', count: 6, tags: '' }
+            personal: { difficultyMode: 'moderate', count: 4, tags: '', excludeInteractive: false, recentOnly: false },
+            team: { difficultyMode: 'moderate', count: 6, tags: '', excludeInteractive: false, recentOnly: false }
         },
         handles: '',                // 兼容保留，自动由 teamMembers 同步
         teamMembers: [],            // 已验证队员完整名片列表
@@ -1375,6 +1440,8 @@
         guestTarget: '',
         showSpoilers: false,
         resolvedRating: null,
+        skippedIds: [],             // 用户主动跳过/不想做的题目 ID（持久忽略）
+        recentShownByMode: { personal: [], team: [] },  // 最近已展示题号队列，防换批重复
         loadingByMode: { personal: false, team: false },
         isWorkspaceOpen: false,
         settingsOpen: false
@@ -1423,6 +1490,8 @@
                 if (['easy', 'moderate', 'hard'].includes(src.difficultyMode)) dst.difficultyMode = src.difficultyMode;
                 if ([4, 6, 8].includes(Number(src.count))) dst.count = Number(src.count);
                 if (typeof src.tags === 'string') dst.tags = src.tags;
+                if (typeof src.excludeInteractive === 'boolean') dst.excludeInteractive = src.excludeInteractive;
+                if (typeof src.recentOnly === 'boolean') dst.recentOnly = src.recentOnly;
             };
 
             if (parsed.modePrefs) {
@@ -1448,6 +1517,50 @@
                     state.teamMembers = list.filter((m) => m && m.handle);
                 }
             }
+        } catch (_) {}
+
+        try {
+            const rawSkipped = localStorage.getItem(STORAGE_KEY_SKIPPED_IDS);
+            if (rawSkipped) {
+                const list = JSON.parse(rawSkipped);
+                if (Array.isArray(list)) {
+                    state.skippedIds = list.map((x) => String(x || '').trim()).filter(Boolean);
+                }
+            }
+        } catch (_) {}
+
+        try {
+            const rawRecent = localStorage.getItem(STORAGE_KEY_RECENT_SHOWN);
+            if (rawRecent) {
+                const parsed = JSON.parse(rawRecent);
+                if (parsed && typeof parsed === 'object') {
+                    if (Array.isArray(parsed.personal)) state.recentShownByMode.personal = parsed.personal;
+                    if (Array.isArray(parsed.team)) state.recentShownByMode.team = parsed.team;
+                }
+            }
+        } catch (_) {}
+    }
+
+    function saveSkippedIds() {
+        try {
+            localStorage.setItem(STORAGE_KEY_SKIPPED_IDS, JSON.stringify(state.skippedIds));
+        } catch (_) {}
+    }
+
+    function recordRecentShown(mode, feedList) {
+        const key = mode === 'team' ? 'team' : 'personal';
+        const cur = state.recentShownByMode[key] || [];
+        const merged = [...cur];
+        for (const p of feedList || []) {
+            const pid = String(p && p.id ? p.id : '').trim();
+            if (!pid) continue;
+            const idx = merged.indexOf(pid);
+            if (idx >= 0) merged.splice(idx, 1);
+            merged.push(pid);
+        }
+        state.recentShownByMode[key] = merged.slice(-MAX_RECENT_SHOWN_PER_MODE);
+        try {
+            localStorage.setItem(STORAGE_KEY_RECENT_SHOWN, JSON.stringify(state.recentShownByMode));
         } catch (_) {}
     }
 
@@ -1967,13 +2080,8 @@
     }
 
     // ==================== 推荐请求 ====================
-    async function fetchRecommendations(silent = false, targetMode = state.mode) {
-        const reqMode = targetMode === 'team' ? 'team' : 'personal';
+    async function buildFeedRequestContext(reqMode, overrideCount = null, extraExcludeIds = [], includeRecentHistory = true) {
         const prefs = getModePrefs(reqMode);
-        const currentSeq = ++requestSeqByMode[reqMode];
-        state.loadingByMode[reqMode] = true;
-        renderLoadingStates();
-
         const loggedInUsername = getLoggedInUsername();
         const tags = getSelectedTagList(reqMode);
         const rawTeamRating = state.teamRating.trim();
@@ -1990,7 +2098,6 @@
             }
             const roster = getActiveTeamRoster();
             teamHandlesPayload = roster.map((m) => m.handle);
-            // 若未包含自己，不传顶层 username，避免后端自动把登录账号加回 team_handles
             if (!state.includeSelfInTeam) {
                 effectiveUsername = '';
             }
@@ -2027,21 +2134,28 @@
             }
         }
 
-        if (currentSeq !== requestSeqByMode[reqMode]) return;
-        if (reqMode === 'personal') {
-            state.resolvedRating = rating;
+        const excludeSet = new Set(state.skippedIds);
+        if (includeRecentHistory) {
+            for (const pid of (state.recentShownByMode[reqMode] || [])) {
+                excludeSet.add(pid);
+            }
+        }
+        for (const pid of extraExcludeIds || []) {
+            if (pid) excludeSet.add(pid);
         }
 
-        const identityKey = reqMode === 'personal' ? getPersonalIdentityKey() : 'team';
         const endpoint = reqMode === 'team' ? '/HttpService/TeamFeed' : '/HttpService/Echo';
         const payload = {
             username: effectiveUsername,
             rating,
-            count: prefs.count,
+            count: overrideCount || prefs.count,
             difficulty_mode: prefs.difficultyMode,
             tags,
             use_analyzed_tags: true,
-            exclude_special: true
+            exclude_special: true,
+            exclude_interactive: Boolean(prefs.excludeInteractive),
+            min_contest_id: prefs.recentOnly ? RECENT_CONTEST_ID_THRESHOLD : 0,
+            exclude_ids: Array.from(excludeSet)
         };
         if (reqMode === 'team') {
             payload.handles = teamHandlesPayload;
@@ -2050,48 +2164,143 @@
             }
         }
 
-        GM_xmlhttpRequest({
-            method: 'POST',
-            url: `${getBackendUrl()}${endpoint}`,
-            headers: { 'Content-Type': 'application/json' },
-            timeout: 15000,
-            data: JSON.stringify(payload),
-            onload: function (response) {
-                if (currentSeq !== requestSeqByMode[reqMode]) return;
-                state.loadingByMode[reqMode] = false;
-                try {
-                    const data = JSON.parse(response.responseText);
-                    if (response.status === 200) {
-                        saveModeCache(reqMode, data, rating, identityKey);
-                        const who = reqMode === 'team'
-                            ? teamStatusSummary
-                            : (effectiveUsername ? `${effectiveUsername} (${rating})` : `未登录 · Rating ${rating}`);
-                        if (!silent) {
-                            showToast(`${who} · 推荐已更新`, 'success');
+        return {
+            endpoint,
+            payload,
+            rating,
+            effectiveUsername,
+            teamStatusSummary
+        };
+    }
+
+    function postBackendFeed(endpoint, payload) {
+        return new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url: `${getBackendUrl()}${endpoint}`,
+                headers: { 'Content-Type': 'application/json' },
+                timeout: 15000,
+                data: JSON.stringify(payload),
+                onload: function (response) {
+                    try {
+                        const data = JSON.parse(response.responseText);
+                        if (response.status === 200) {
+                            resolve({ ok: true, data });
+                        } else {
+                            resolve({ ok: false, error: `服务错误: HTTP ${response.status}` });
                         }
-                        renderAll();
-                    } else {
-                        if (!silent) showToast(`服务错误: HTTP ${response.status}`, 'error');
-                        renderAll();
+                    } catch (_) {
+                        resolve({ ok: false, error: '响应数据解析失败' });
                     }
-                } catch (_) {
-                    if (!silent) showToast('响应数据解析失败', 'error');
-                    renderAll();
+                },
+                onerror: function () {
+                    resolve({ ok: false, error: '连接后端失败，请检查服务是否启动' });
+                },
+                ontimeout: function () {
+                    resolve({ ok: false, error: '请求超时，请检查后端服务状态' });
                 }
-            },
-            onerror: function () {
-                if (currentSeq !== requestSeqByMode[reqMode]) return;
-                state.loadingByMode[reqMode] = false;
-                if (!silent) showToast('连接后端失败，请检查服务是否启动', 'error');
-                renderAll();
-            },
-            ontimeout: function () {
-                if (currentSeq !== requestSeqByMode[reqMode]) return;
-                state.loadingByMode[reqMode] = false;
-                if (!silent) showToast('请求超时，请检查后端服务状态', 'error');
-                renderAll();
-            }
+            });
         });
+    }
+
+    async function fetchRecommendations(silent = false, targetMode = state.mode) {
+        const reqMode = targetMode === 'team' ? 'team' : 'personal';
+        const prefs = getModePrefs(reqMode);
+        const currentSeq = ++requestSeqByMode[reqMode];
+        state.loadingByMode[reqMode] = true;
+        renderLoadingStates();
+
+        const reqCtx = await buildFeedRequestContext(reqMode, null, [], true);
+        if (currentSeq !== requestSeqByMode[reqMode]) return;
+
+        if (reqMode === 'personal') {
+            state.resolvedRating = reqCtx.rating;
+        }
+
+        let res = await postBackendFeed(reqCtx.endpoint, reqCtx.payload);
+        if (currentSeq !== requestSeqByMode[reqMode]) return;
+
+        // 若因近期防重历史把窄筛选池耗尽导致返回不足，自动清空本模式近期历史并重试一次（仍保留永久跳过列表）
+        const hadRecent = (state.recentShownByMode[reqMode] || []).length > 0;
+        if (res.ok && hadRecent && ((res.data.feedList || []).length < prefs.count)) {
+            state.recentShownByMode[reqMode] = [];
+            try {
+                localStorage.setItem(STORAGE_KEY_RECENT_SHOWN, JSON.stringify(state.recentShownByMode));
+            } catch (_) {}
+            const retryPayload = { ...reqCtx.payload, exclude_ids: [...state.skippedIds] };
+            const retryRes = await postBackendFeed(reqCtx.endpoint, retryPayload);
+            if (currentSeq !== requestSeqByMode[reqMode]) return;
+            if (retryRes.ok && (retryRes.data.feedList || []).length > (res.data.feedList || []).length) {
+                res = retryRes;
+            }
+        }
+
+        state.loadingByMode[reqMode] = false;
+        if (res.ok) {
+            const identityKey = reqMode === 'personal' ? getPersonalIdentityKey() : 'team';
+            saveModeCache(reqMode, res.data, reqCtx.rating, identityKey);
+            recordRecentShown(reqMode, res.data.feedList || []);
+            const who = reqMode === 'team'
+                ? reqCtx.teamStatusSummary
+                : (reqCtx.effectiveUsername ? `${reqCtx.effectiveUsername} (${reqCtx.rating})` : `未登录 · Rating ${reqCtx.rating}`);
+            if (!silent) {
+                showToast(`${who} · 推荐已更新`, 'success');
+            }
+        } else if (!silent) {
+            showToast(res.error || '请求失败', 'error');
+        }
+        renderAll();
+    }
+
+    async function skipAndReplaceProblem(pid, btnEl) {
+        const cleanPid = String(pid || '').trim();
+        if (!cleanPid) return;
+        const reqMode = state.mode === 'team' ? 'team' : 'personal';
+
+        if (!state.skippedIds.includes(cleanPid)) {
+            state.skippedIds.push(cleanPid);
+            saveSkippedIds();
+        }
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = '补题中...';
+        }
+
+        const activeCache = getActiveCache(reqMode);
+        const currentList = (activeCache && activeCache.data && Array.isArray(activeCache.data.feedList))
+            ? [...activeCache.data.feedList]
+            : [];
+        const currentIds = currentList.map((p) => String(p.id || '')).filter(Boolean);
+
+        // 向后端申请 1 道不与当前列表/近期历史/跳过列表重复的新题原地补位
+        const reqCtx = await buildFeedRequestContext(reqMode, 1, currentIds, true);
+        let res = await postBackendFeed(reqCtx.endpoint, reqCtx.payload);
+        if (res.ok && (!res.data.feedList || res.data.feedList.length === 0)) {
+            const retryPayload = {
+                ...reqCtx.payload,
+                exclude_ids: Array.from(new Set([...currentIds, ...state.skippedIds]))
+            };
+            res = await postBackendFeed(reqCtx.endpoint, retryPayload);
+        }
+
+        const idx = currentList.findIndex((p) => String(p.id || '') === cleanPid);
+        const replacement = res.ok && res.data && Array.isArray(res.data.feedList) && res.data.feedList[0]
+            ? res.data.feedList[0]
+            : null;
+
+        if (idx >= 0) {
+            if (replacement) {
+                currentList[idx] = replacement;
+                recordRecentShown(reqMode, [replacement]);
+                showToast(`已跳过 ${cleanPid}，补换 ${replacement.id} · ${replacement.title}`, 'info');
+            } else {
+                currentList.splice(idx, 1);
+                showToast(`已跳过 ${cleanPid}（当前条件下暂无更多备选）`, 'info');
+            }
+            const nextData = { ...(activeCache ? activeCache.data : {}), feedList: currentList };
+            saveModeCache(reqMode, nextData, activeCache ? activeCache.rating : reqCtx.rating, activeCache ? activeCache.identityKey : null);
+        }
+        renderAll();
     }
 
     function switchMode(newMode) {
@@ -2327,6 +2536,8 @@
                 <span><strong>后端接口地址</strong>（默认 http://127.0.0.1:8010）：</span>
                 <input id="cfrecBackendInput" type="text" value="${escapeHtml(getBackendUrl())}" placeholder="http://127.0.0.1:8010" />
                 <button id="cfrecSaveBackendBtn" class="cfrec-ghost-btn">保存地址</button>
+                <span id="cfrecSkippedMeta" style="margin-left:auto;color:#64748b;"></span>
+                <button id="cfrecClearSkippedBtn" class="cfrec-ghost-btn">清空跳过列表</button>
             </div>
 
             <div class="cfrec-controls-card">
@@ -2385,11 +2596,15 @@
                             ${HOT_TAGS.map((t) => `<button type="button" class="cfrec-tag-chip" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')}
                         </div>
                     </div>
-                    <label class="cfrec-switch-wrap" title="开启后隐藏算法标签与剧透提示，模拟真实比赛读题">
-                        <input id="cfrecSpoilerFreeToggle" type="checkbox" />
-                        <span class="cfrec-switch"></span>
-                        <span>防剧透模式</span>
-                    </label>
+                    <div class="cfrec-filter-switches">
+                        <button type="button" id="cfrecRecentOnlyBtn" class="cfrec-filter-pill" title="仅推荐 Contest ID ≥ 1500 的近年新题，避开远古画风老题">仅看近年新题</button>
+                        <button type="button" id="cfrecNoInteractiveBtn" class="cfrec-filter-pill" title="过滤掉交互题 (interactive)">排除交互题</button>
+                        <label class="cfrec-switch-wrap" title="开启后隐藏算法标签与剧透提示，模拟真实比赛读题">
+                            <input id="cfrecSpoilerFreeToggle" type="checkbox" />
+                            <span class="cfrec-switch"></span>
+                            <span>防剧透</span>
+                        </label>
+                    </div>
                 </div>
             </div>
 
@@ -2424,6 +2639,27 @@
                 localStorage.setItem(STORAGE_KEY_BACKEND, val);
                 showToast('已保存后端服务地址', 'success');
             }
+        });
+
+        workspaceEl.querySelector('#cfrecClearSkippedBtn').addEventListener('click', () => {
+            state.skippedIds = [];
+            saveSkippedIds();
+            syncControlsToDOM();
+            showToast('已清空永久跳过列表', 'success');
+        });
+
+        workspaceEl.querySelector('#cfrecRecentOnlyBtn').addEventListener('click', () => {
+            const prefs = getModePrefs();
+            prefs.recentOnly = !prefs.recentOnly;
+            saveSettings();
+            syncControlsToDOM();
+        });
+
+        workspaceEl.querySelector('#cfrecNoInteractiveBtn').addEventListener('click', () => {
+            const prefs = getModePrefs();
+            prefs.excludeInteractive = !prefs.excludeInteractive;
+            saveSettings();
+            syncControlsToDOM();
         });
 
         // Mode 切换（个人与团队数据完全隔离）
@@ -2588,6 +2824,14 @@
         if (tagsInput.value !== prefs.tags) tagsInput.value = prefs.tags;
 
         workspaceEl.querySelector('#cfrecSpoilerFreeToggle').checked = !state.showSpoilers;
+        const recentOnlyBtn = workspaceEl.querySelector('#cfrecRecentOnlyBtn');
+        if (recentOnlyBtn) recentOnlyBtn.classList.toggle('active', Boolean(prefs.recentOnly));
+        const noInteractiveBtn = workspaceEl.querySelector('#cfrecNoInteractiveBtn');
+        if (noInteractiveBtn) noInteractiveBtn.classList.toggle('active', Boolean(prefs.excludeInteractive));
+        const skippedMeta = workspaceEl.querySelector('#cfrecSkippedMeta');
+        if (skippedMeta) {
+            skippedMeta.textContent = `已跳过 ${state.skippedIds.length} 题`;
+        }
         syncGuestPresetChips();
         syncHotTagChips();
         renderTeamRoster();
@@ -2895,9 +3139,14 @@
                     ${reasonHtml}
                     <div class="cfrec-card-bottom">
                         <div class="cfrec-card-tags">${tagsHtml}</div>
-                        <a class="cfrec-solve-btn" href="${escapeHtml(problem.url)}" target="_blank" rel="noopener">
-                            <span>去做题</span>${ICONS.external}
-                        </a>
+                        <div class="cfrec-card-actions">
+                            <button type="button" class="cfrec-skip-btn" data-skip-pid="${escapeHtml(pid)}" title="跳过此题并补换一道新题（后续不再推荐）">
+                                ${ICONS.skip}<span>跳过</span>
+                            </button>
+                            <a class="cfrec-solve-btn" href="${escapeHtml(problem.url)}" target="_blank" rel="noopener">
+                                <span>去做题</span>${ICONS.external}
+                            </a>
+                        </div>
                     </div>
                 </div>
             `;
@@ -2914,6 +3163,14 @@
                     revealedSet.add(pid);
                 }
                 renderWorkspaceList();
+            });
+        });
+
+        gridEl.querySelectorAll('.cfrec-skip-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const pid = btn.getAttribute('data-skip-pid');
+                skipAndReplaceProblem(pid, btn);
             });
         });
     }

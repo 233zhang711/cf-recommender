@@ -31,16 +31,20 @@ struct ProblemEval {
     bool hit_struggle = false;
 };
 
-// 估算用户对该题的有效能力 theta（按题目所含 tag 的分 tag 能力取平均）
-double ComputeEffectiveTheta(const Feed& prob, const Context& ctx, std::string& primary_tag) {
+// 估算用户对该题的有效能力 theta（支持传入分队员独立画像，避免团队薄弱/能力信号串扰）
+double ComputeEffectiveTheta(const Feed& prob,
+                             const Context& ctx,
+                             double fallback_rating,
+                             const std::unordered_map<std::string, double>& tag_abilities,
+                             std::string& primary_tag) {
     double sum = 0.0;
     int matched = 0;
     double lowest_theta = 1e9;
 
     // 若用户显式筛选了特定 tag，优先使用该 tag 的能力值
     for (const auto& ptag : ctx.preferred_tags) {
-        auto it = ctx.tag_abilities.find(ptag);
-        if (it != ctx.tag_abilities.end()) {
+        auto it = tag_abilities.find(ptag);
+        if (it != tag_abilities.end()) {
             sum += it->second;
             ++matched;
             if (it->second < lowest_theta) {
@@ -53,8 +57,8 @@ double ComputeEffectiveTheta(const Feed& prob, const Context& ctx, std::string& 
     if (matched == 0) {
         for (int i = 0; i < prob.tag_size(); ++i) {
             const std::string& tag = prob.tag(i);
-            auto it = ctx.tag_abilities.find(tag);
-            if (it != ctx.tag_abilities.end()) {
+            auto it = tag_abilities.find(tag);
+            if (it != tag_abilities.end()) {
                 sum += it->second;
                 ++matched;
                 if (it->second < lowest_theta) {
@@ -70,17 +74,20 @@ double ComputeEffectiveTheta(const Feed& prob, const Context& ctx, std::string& 
     if (matched > 0) {
         return sum / static_cast<double>(matched);
     }
-    return static_cast<double>(ctx.rating);
+    return fallback_rating;
 }
 
 double ComputeTagWeaknessScore(const Feed& prob,
-                               const Context& ctx,
+                               bool include_analyzed_tags,
+                               const std::unordered_map<std::string, double>& tag_weakness_weights,
+                               const std::unordered_set<std::string>& struggled_tags,
+                               const std::unordered_map<std::string, std::string>& prereq_for_tag,
                                bool& hit_struggle,
                                std::string& prereq_target) {
     hit_struggle = false;
     prereq_target.clear();
 
-    if (ctx.tag_weakness_weights.empty()) {
+    if (tag_weakness_weights.empty()) {
         return 0.6;
     }
 
@@ -90,27 +97,27 @@ double ComputeTagWeaknessScore(const Feed& prob,
 
     for (int i = 0; i < prob.tag_size(); ++i) {
         const std::string& tag = prob.tag(i);
-        if (ctx.struggled_tags.count(tag) > 0) {
+        if (struggled_tags.count(tag) > 0) {
             hit_struggle = true;
         }
-        auto pit = ctx.prereq_for_tag.find(tag);
-        if (pit != ctx.prereq_for_tag.end() && prereq_target.empty()) {
+        auto pit = prereq_for_tag.find(tag);
+        if (pit != prereq_for_tag.end() && prereq_target.empty()) {
             prereq_target = pit->second;
         }
-        auto it = ctx.tag_weakness_weights.find(tag);
-        double w = (it != ctx.tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
+        auto it = tag_weakness_weights.find(tag);
+        double w = (it != tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
         weighted_sum += w;
         total_weight += 1.0;
     }
 
-    if (ctx.include_analyzed_tags) {
+    if (include_analyzed_tags) {
         for (int i = 0; i < prob.analyzed_tag_size(); ++i) {
             const std::string& tag = prob.analyzed_tag(i);
-            if (ctx.struggled_tags.count(tag) > 0) {
+            if (struggled_tags.count(tag) > 0) {
                 hit_struggle = true;
             }
-            auto it = ctx.tag_weakness_weights.find(tag);
-            double w = (it != ctx.tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
+            auto it = tag_weakness_weights.find(tag);
+            double w = (it != tag_weakness_weights.end()) ? it->second : kUnseenTagWeight;
             weighted_sum += 0.6 * w;
             total_weight += 0.6;
         }
@@ -194,10 +201,15 @@ bool IsUntagged(const Feed& prob, bool include_analyzed) {
 bool HasConflict(const Feed& prob,
                  const std::unordered_set<std::string>& used_tags,
                  const std::unordered_set<int>& used_contests,
+                 const std::unordered_set<std::string>& used_base_titles,
                  int untagged_picked,
                  bool include_analyzed,
                  bool strict_tag_disjoint) {
     if (prob.contest_id() > 0 && used_contests.count(prob.contest_id()) > 0) {
+        return true;
+    }
+    const std::string base_t = NormalizeBaseTitle(prob.title());
+    if (!base_t.empty() && used_base_titles.count(base_t) > 0) {
         return true;
     }
     if (!strict_tag_disjoint) {
@@ -225,10 +237,15 @@ bool HasConflict(const Feed& prob,
 void MarkUsed(const Feed& prob,
               std::unordered_set<std::string>& used_tags,
               std::unordered_set<int>& used_contests,
+              std::unordered_set<std::string>& used_base_titles,
               int& untagged_picked,
               bool include_analyzed) {
     if (prob.contest_id() > 0) {
         used_contests.insert(prob.contest_id());
+    }
+    const std::string base_t = NormalizeBaseTitle(prob.title());
+    if (!base_t.empty()) {
+        used_base_titles.insert(base_t);
     }
     if (IsUntagged(prob, include_analyzed)) {
         ++untagged_picked;
@@ -261,30 +278,52 @@ base::Status SortProcessor::Exec(Context* ctx) {
 
     const auto& problems = ctx->cf_problems->GetProblems();
     thread_local std::mt19937 rng{std::random_device{}()};
-    std::uniform_real_distribution<double> jitter_dist(0.0, 0.16);
+    std::uniform_real_distribution<double> jitter_dist(0.0, 0.20);
 
     std::unordered_set<size_t> selected_set;
     std::unordered_set<std::string> used_tags;
     std::unordered_set<int> used_contests;
+    std::unordered_set<std::string> used_base_titles;
     int untagged_picked = 0;
+
+    static const MemberTagProfile kEmptyMemberProfile;
 
     auto evaluate_problem = [&](size_t idx,
                                 double target_prob,
                                 double override_target_rating,
-                                double override_theta = 0.0) -> ProblemEval {
+                                double override_base_rating = 0.0,
+                                const MemberTagProfile* member_profile = nullptr,
+                                bool use_member_isolation = false) -> ProblemEval {
         const auto& prob = *problems[idx];
         ProblemEval eval;
 
-        if (override_theta > 0.0) {
-            eval.effective_theta = override_theta;
-        } else {
-            eval.effective_theta = ComputeEffectiveTheta(prob, *ctx, eval.primary_tag);
-        }
-        eval.solve_prob = irt::PredictSolveProb(eval.effective_theta, static_cast<double>(prob.rating()));
+        const double fallback_r =
+            override_base_rating > 0.0 ? override_base_rating : static_cast<double>(ctx->rating);
+        const auto& abilities = use_member_isolation
+                                    ? (member_profile ? member_profile->tag_abilities
+                                                      : kEmptyMemberProfile.tag_abilities)
+                                    : ctx->tag_abilities;
+        const auto& weakness = use_member_isolation
+                                   ? (member_profile ? member_profile->tag_weakness_weights
+                                                     : kEmptyMemberProfile.tag_weakness_weights)
+                                   : ctx->tag_weakness_weights;
+        const auto& struggled = use_member_isolation
+                                    ? (member_profile ? member_profile->struggled_tags
+                                                      : kEmptyMemberProfile.struggled_tags)
+                                    : ctx->struggled_tags;
+        const auto& prereq = use_member_isolation
+                                 ? (member_profile ? member_profile->prereq_for_tag
+                                                   : kEmptyMemberProfile.prereq_for_tag)
+                                 : ctx->prereq_for_tag;
+
+        eval.effective_theta =
+            ComputeEffectiveTheta(prob, *ctx, fallback_r, abilities, eval.primary_tag);
+        eval.solve_prob =
+            irt::PredictSolveProb(eval.effective_theta, static_cast<double>(prob.rating()));
 
         if (override_target_rating > 0.0) {
             // 团队模式各槽位按目标难度梯度贴合度打分（分队员配槽时收紧方差，避免飘到其他分段）
-            const double sigma = (override_theta > 0.0) ? 220.0 : 350.0;
+            const double sigma = use_member_isolation ? 220.0 : 350.0;
             double diff = std::abs(static_cast<double>(prob.rating()) - override_target_rating) / sigma;
             eval.irt_fit = std::exp(-0.5 * diff * diff);
         } else {
@@ -293,8 +332,9 @@ base::Status SortProcessor::Exec(Context* ctx) {
             eval.irt_fit = std::exp(-0.5 * dp * dp);
         }
 
-        eval.tag_score =
-            ComputeTagWeaknessScore(prob, *ctx, eval.hit_struggle, eval.prereq_target);
+        eval.tag_score = ComputeTagWeaknessScore(prob, ctx->include_analyzed_tags, weakness,
+                                                 struggled, prereq, eval.hit_struggle,
+                                                 eval.prereq_target);
 
         auto sit = ctx->sim_scores.find(idx);
         eval.sim_score = (sit != ctx->sim_scores.end()) ? std::min(1.0, sit->second) : 0.0;
@@ -383,6 +423,14 @@ base::Status SortProcessor::Exec(Context* ctx) {
             }
 
             for (const auto& spec : slot_specs) {
+                const MemberTagProfile* member_prof = nullptr;
+                if (!spec.member->handle.empty()) {
+                    auto mpit = ctx->member_tag_profiles.find(ToLowerAscii(spec.member->handle));
+                    if (mpit != ctx->member_tag_profiles.end()) {
+                        member_prof = &mpit->second;
+                    }
+                }
+
                 size_t best_idx = problems.size();
                 ProblemEval best_eval;
                 best_eval.total_score = -1e9;
@@ -404,13 +452,13 @@ base::Status SortProcessor::Exec(Context* ctx) {
                             (prob.rating() < spec.band_low || prob.rating() > spec.band_high)) {
                             continue;
                         }
-                        if (HasConflict(prob, used_tags, used_contests, untagged_picked,
-                                        ctx->include_analyzed_tags, strict_tag)) {
+                        if (HasConflict(prob, used_tags, used_contests, used_base_titles,
+                                        untagged_picked, ctx->include_analyzed_tags, strict_tag)) {
                             continue;
                         }
                         ProblemEval ev = evaluate_problem(
                             idx, ctx->target_solve_prob, spec.target_rating,
-                            static_cast<double>(spec.member->rating));
+                            static_cast<double>(spec.member->rating), member_prof, true);
                         if (ev.total_score > best_eval.total_score) {
                             best_eval = std::move(ev);
                             best_idx = idx;
@@ -427,8 +475,8 @@ base::Status SortProcessor::Exec(Context* ctx) {
                     ctx->selected_solve_probs[best_idx] = best_eval.solve_prob;
                     ctx->selected_reasons[best_idx] = BuildReasonText(
                         best_idx, *problems[best_idx], best_eval, *ctx, spec.member);
-                    MarkUsed(*problems[best_idx], used_tags, used_contests, untagged_picked,
-                             ctx->include_analyzed_tags);
+                    MarkUsed(*problems[best_idx], used_tags, used_contests, used_base_titles,
+                             untagged_picked, ctx->include_analyzed_tags);
                 }
             }
 
@@ -457,8 +505,8 @@ base::Status SortProcessor::Exec(Context* ctx) {
                         continue;
                     }
                     const auto& prob = *problems[idx];
-                    if (HasConflict(prob, used_tags, used_contests, untagged_picked,
-                                    ctx->include_analyzed_tags, strict)) {
+                    if (HasConflict(prob, used_tags, used_contests, used_base_titles,
+                                    untagged_picked, ctx->include_analyzed_tags, strict)) {
                         continue;
                     }
                     ProblemEval ev = evaluate_problem(idx, ctx->target_solve_prob, slot_target_rating);
@@ -478,8 +526,8 @@ base::Status SortProcessor::Exec(Context* ctx) {
                 ctx->selected_solve_probs[best_idx] = best_eval.solve_prob;
                 ctx->selected_reasons[best_idx] =
                     BuildReasonText(best_idx, *problems[best_idx], best_eval, *ctx);
-                MarkUsed(*problems[best_idx], used_tags, used_contests, untagged_picked,
-                         ctx->include_analyzed_tags);
+                MarkUsed(*problems[best_idx], used_tags, used_contests, used_base_titles,
+                         untagged_picked, ctx->include_analyzed_tags);
             }
         }
 
@@ -513,7 +561,7 @@ base::Status SortProcessor::Exec(Context* ctx) {
         const auto& ev = eval_map[idx];
         ctx->selected_solve_probs[idx] = ev.solve_prob;
         ctx->selected_reasons[idx] = BuildReasonText(idx, *problems[idx], ev, *ctx);
-        MarkUsed(*problems[idx], used_tags, used_contests, untagged_picked,
+        MarkUsed(*problems[idx], used_tags, used_contests, used_base_titles, untagged_picked,
                  ctx->include_analyzed_tags);
     };
 
@@ -533,8 +581,8 @@ base::Status SortProcessor::Exec(Context* ctx) {
             if (selected_set.count(idx) > 0) {
                 continue;
             }
-            if (!HasConflict(*problems[idx], used_tags, used_contests, untagged_picked,
-                             ctx->include_analyzed_tags, true)) {
+            if (!HasConflict(*problems[idx], used_tags, used_contests, used_base_titles,
+                             untagged_picked, ctx->include_analyzed_tags, true)) {
                 select_idx(idx);
                 ++picked;
             }
@@ -569,9 +617,15 @@ base::Status SortProcessor::Exec(Context* ctx) {
                 if (selected_set.count(idx) > 0) {
                     continue;
                 }
-                if (avoid_same_contest && problems[idx]->contest_id() > 0 &&
-                    used_contests.count(problems[idx]->contest_id()) > 0) {
-                    continue;
+                if (avoid_same_contest) {
+                    if (problems[idx]->contest_id() > 0 &&
+                        used_contests.count(problems[idx]->contest_id()) > 0) {
+                        continue;
+                    }
+                    const std::string base_t = NormalizeBaseTitle(problems[idx]->title());
+                    if (!base_t.empty() && used_base_titles.count(base_t) > 0) {
+                        continue;
+                    }
                 }
                 select_idx(idx);
             }
