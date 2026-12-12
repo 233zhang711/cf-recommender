@@ -3,36 +3,36 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CF-Recommender · 算法训练工作室</title>
-    <meta name="description" content="Codeforces 个性化智能推题、赛后补题、MAP-IRT 能力诊断、相似题搜索、云端补题本与团队 6 位房间模拟赛平台">
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23141312'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23d97757'/%3E%3Crect x='13.5' y='8' width='5' height='18' rx='1.5' fill='%23f5f2eb'/%3E%3Crect x='21' y='12' width='5' height='14' rx='1.5' fill='%239c968c'/%3E%3C/svg%3E">
+    <title>CF-Recommender · Codeforces 智能刷题工作室</title>
+    <meta name="description" content="Codeforces 个性化智能推题、赛后补题、MAP-IRT 能力诊断、相似题检索、云端补题本与团队 6 位房间模拟赛平台">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090a0e'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23f59e0b'/%3E%3Crect x='13.5' y='8' width='5' height='18' rx='1.5' fill='%2360a5fa'/%3E%3Crect x='21' y='12' width='5' height='14' rx='1.5' fill='%23f87171'/%3E%3C/svg%3E">
     <script>
         (function(){
-            var t = localStorage.getItem('cfrec_web_theme_v4') || 'dark';
+            var t = localStorage.getItem('cfrec_web_theme_v5') || 'dark';
             document.documentElement.setAttribute('data-theme', t);
-            document.documentElement.style.backgroundColor = t === 'light' ? '#f7f5f0' : '#121210';
+            document.documentElement.style.backgroundColor = t === 'light' ? '#f5f6f9' : '#08090d';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=4.1">
+    <link rel="stylesheet" href="/styles.css?v=5.1">
 </head>
 <body>
     <div class="app-shell">
         <div class="sidebar-overlay" id="sidebarOverlay" hidden></div>
 
-        <!-- 左侧导览栏（Editorial Obsidian / Warm Paper） -->
+        <!-- 左侧精密导航栏 -->
         <aside class="sidebar" id="sidebar">
-            <div class="sidebar-brand-row">
+            <div class="sidebar-head">
                 <a href="/" class="brand">
-                    <span class="brand-glyph" aria-hidden="true">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                            <rect x="3" y="12" width="4.5" height="9" rx="1.4" fill="var(--accent)"/>
-                            <rect x="9.75" y="4" width="4.5" height="17" rx="1.4" fill="var(--ink)"/>
-                            <rect x="16.5" y="8.5" width="4.5" height="12.5" rx="1.4" fill="var(--ink-3)"/>
+                    <span class="brand-badge" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                            <rect x="3" y="12.5" width="4.4" height="8.5" rx="1.4" fill="#fbbf24"/>
+                            <rect x="9.8" y="4" width="4.4" height="17" rx="1.4" fill="#60a5fa"/>
+                            <rect x="16.6" y="8.5" width="4.4" height="12.5" rx="1.4" fill="#f87171"/>
                         </svg>
                     </span>
-                    <span class="brand-copy">
-                        <span class="brand-title">CF-Recommender</span>
-                        <span class="brand-edition">Algorithm Studio</span>
+                    <span class="brand-text">
+                        <span class="brand-name">CF-Recommender</span>
+                        <span class="brand-sub">Rating Intelligence</span>
                     </span>
                 </a>
                 <button class="icon-btn mobile-only" id="btnCloseSidebar" type="button" aria-label="关闭菜单">
@@ -41,149 +41,155 @@
             </div>
 
             <!-- 侧栏身份卡 -->
-            <button class="account-pill" id="authSidebarBtn" type="button">
-                <span class="account-avatar" id="sideAvatarWrap">CF</span>
-                <span class="account-text">
-                    <span class="account-name" id="sideAccountName">未认证 CF 账号</span>
-                    <span class="account-sub" id="sideAccountSub">交一发 CE 无密码绑定</span>
+            <button class="side-id-card sheen-card" id="authSidebarBtn" type="button">
+                <span class="side-avatar" id="sideAvatarWrap">CF</span>
+                <span class="side-id-copy">
+                    <span class="side-id-name" id="sideAccountName">未绑定 CF 账号</span>
+                    <span class="side-id-sub" id="sideAccountSub">交一发 CE 无密码登录</span>
                 </span>
-                <span class="account-indicator" id="sideStatusDot"></span>
+                <span class="status-led" id="sideStatusDot"></span>
             </button>
 
-            <nav class="side-nav" id="mainNav" aria-label="工作台导航">
-                <div class="nav-group">
-                    <div class="nav-heading">训练台</div>
+            <nav class="side-nav" id="mainNav" aria-label="主导航">
+                <div class="nav-section">
+                    <div class="nav-sec-label">训练</div>
                     <button class="nav-item active" data-tab="personal" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l1.8 5.6L19.5 10.5l-4.9 3.6 1.8 5.9L12 16.5 7.6 20l1.8-5.9-4.9-3.6 5.7-1.9L12 3z"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l1.8 5.6L19.5 10.5l-4.9 3.6 1.8 5.9L12 16.5 7.6 20l1.8-5.9-4.9-3.6 5.7-1.9L12 3z"/></svg>
                         <span>个人推题</span>
                     </button>
                     <button class="nav-item" data-tab="upsolve" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/></svg>
                         <span>赛后补题</span>
                     </button>
                     <button class="nav-item" data-tab="team" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/></svg>
                         <span>团队模拟赛</span>
-                        <span class="nav-live-dot" id="navRoomDot" hidden></span>
+                        <span class="nav-live-led" id="navRoomDot" hidden></span>
                     </button>
                 </div>
 
-                <div class="nav-group">
-                    <div class="nav-heading">洞察与检索</div>
+                <div class="nav-section">
+                    <div class="nav-sec-label">分析</div>
                     <button class="nav-item" data-tab="profile" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="4" y1="7.2" x2="20" y2="16.8"/><line x1="20" y1="7.2" x2="4" y2="16.8"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="4" y1="7.2" x2="20" y2="16.8"/><line x1="20" y1="7.2" x2="4" y2="16.8"/></svg>
                         <span>能力诊断</span>
                     </button>
                     <button class="nav-item" data-tab="similar" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
                         <span>相似题检索</span>
                     </button>
                 </div>
 
-                <div class="nav-group">
-                    <div class="nav-heading">个人沉淀</div>
+                <div class="nav-section">
+                    <div class="nav-sec-label">沉淀</div>
                     <button class="nav-item" data-tab="bookmarks" type="button">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M19 21l-7-4.8L5 21V5.2A2.2 2.2 0 0 1 7.2 3h9.6A2.2 2.2 0 0 1 19 5.2V21z"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M19 21l-7-4.8L5 21V5.2A2.2 2.2 0 0 1 7.2 3h9.6A2.2 2.2 0 0 1 19 5.2V21z"/></svg>
                         <span>云端补题本</span>
-                        <span class="nav-count num" id="navBmCount">0</span>
+                        <span class="nav-badge num" id="navBmCount">0</span>
                     </button>
                 </div>
             </nav>
 
             <div class="sidebar-foot">
-                <button class="foot-action" id="btnToggleTheme" type="button">
-                    <span class="foot-icon" id="themeIconWrap"></span>
-                    <span id="themeLabel">暖纸浅色</span>
+                <button class="foot-btn" id="btnToggleTheme" type="button">
+                    <span class="foot-ico" id="themeIconWrap"></span>
+                    <span id="themeLabel">瓷白浅色</span>
                 </button>
-                <a class="foot-action" href="/codeforces.user.js" target="_blank">
-                    <span class="foot-icon">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <a class="foot-btn highlight" href="/codeforces.user.js" target="_blank">
+                    <span class="foot-ico">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </span>
-                    <span>油猴插件 v5.1</span>
+                    <span>安装油猴插件 v5.1</span>
                 </a>
-                <a class="foot-action muted" href="https://github.com/233zhang711/cf-recommender" target="_blank" rel="noopener">
-                    <span class="foot-icon">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 19c-4.5 1.4-4.5-2.3-6.5-2.8m13 5.5v-3.5a3 3 0 0 0-.85-2.35c2.8-.31 5.75-1.38 5.75-6.25a4.9 4.9 0 0 0-1.3-3.4 4.5 4.5 0 0 0-.12-3.35s-1.06-.34-3.48 1.3a12 12 0 0 0-6.34 0C6.74 2.46 5.68 2.8 5.68 2.8a4.5 4.5 0 0 0-.12 3.35 4.9 4.9 0 0 0-1.3 3.4c0 4.86 2.94 5.94 5.74 6.26a3 3 0 0 0-.85 2.34v3.5"/></svg>
+                <a class="foot-btn subtle" href="https://github.com/233zhang711/cf-recommender" target="_blank" rel="noopener">
+                    <span class="foot-ico">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 19c-4.5 1.4-4.5-2.3-6.5-2.8m13 5.5v-3.5a3 3 0 0 0-.85-2.35c2.8-.31 5.75-1.38 5.75-6.25a4.9 4.9 0 0 0-1.3-3.4 4.5 4.5 0 0 0-.12-3.35s-1.06-.34-3.48 1.3a12 12 0 0 0-6.34 0C6.74 2.46 5.68 2.8 5.68 2.8a4.5 4.5 0 0 0-.12 3.35 4.9 4.9 0 0 0-1.3 3.4c0 4.86 2.94 5.94 5.74 6.26a3 3 0 0 0-.85 2.34v3.5"/></svg>
                     </span>
-                    <span>开源仓库</span>
+                    <span>GitHub 开源</span>
                 </a>
             </div>
         </aside>
 
-        <!-- 右侧沉浸工作区 -->
-        <div class="main-stage">
-            <header class="top-strip">
-                <div class="top-strip-left">
+        <!-- 右侧动态光晕舞台 -->
+        <div class="main-stage" id="mainStage">
+            <!-- 顶部动态段位光幕（仅 260px 高度，零性能负担） -->
+            <div class="studio-crown" aria-hidden="true"></div>
+
+            <header class="topbar">
+                <div class="topbar-left">
                     <button class="icon-btn mobile-only" id="btnOpenSidebar" type="button" aria-label="打开菜单">
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg>
                     </button>
-                    <span class="strip-crumb" id="topViewTitle">个人推题</span>
+                    <span class="topbar-crumb" id="topViewTitle">个人推题</span>
                 </div>
 
-                <div class="top-strip-right">
-                    <button class="live-room-chip" id="topActiveRoomPill" type="button" hidden>
-                        <span class="pulse-dot"></span>
+                <div class="topbar-right">
+                    <button class="live-room-pill" id="topActiveRoomPill" type="button" hidden>
+                        <span class="live-led"></span>
                         <span class="num" id="topRoomCode">------</span>
-                        <span class="divider"></span>
+                        <span class="v-sep"></span>
                         <span class="num" id="topRoomTimer">02:00:00</span>
                     </button>
 
-                    <div class="active-cf-chip" id="activeUserPill" hidden></div>
+                    <div class="active-user-pill" id="activeUserPill" hidden></div>
 
-                    <button class="auth-chip-btn" id="authHeaderBtn" type="button">
-                        <span class="auth-dot"></span>
+                    <button class="auth-top-btn" id="authHeaderBtn" type="button">
+                        <span class="led"></span>
                         <span id="authHeaderText">CF 认证登录</span>
                     </button>
                 </div>
             </header>
 
-            <main class="stage-inner">
+            <main class="stage-content">
                 <!-- ==================== 1 & 2. 个人推题 / 赛后补题 ==================== -->
                 <section class="view" id="personalSection">
-                    <header class="editorial-head">
-                        <div class="editorial-head-text">
-                            <div class="kicker" id="personalKicker">PERSONAL TRAINING</div>
-                            <h1 class="display-title" id="personalHeading">个人智能推题</h1>
-                            <p class="lead-copy" id="personalSub">结合时间衰减 MAP-IRT 分标签建模，为你筛选攻克率恰到好处的训练题单。</p>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title" id="personalHeading">个人智能推题</h1>
+                            <p class="hero-sub" id="personalSub">基于分标签 MAP-IRT 能力模型与遗忘曲线，精准匹配最适合你的冲分题单。</p>
                         </div>
-                        <div class="head-utility">
-                            <button class="btn btn-quiet btn-sm" id="btnSyncAc" type="button">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                                <span>同步最新 AC</span>
+                        <div class="hero-tools">
+                            <button class="btn btn-glass btn-sm" id="btnSyncAc" type="button">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                                <span>同步 AC</span>
                             </button>
-                            <button class="btn btn-quiet btn-sm" id="btnClearSkips" type="button">
+                            <button class="btn btn-glass btn-sm" id="btnClearSkips" type="button">
                                 <span>已跳过</span>
                                 <span class="num" id="skipCountBadge">0</span>
                             </button>
                         </div>
                     </header>
 
-                    <!-- 雕塑感单行指令台 -->
-                    <div class="command-surface">
-                        <div class="command-search-row">
-                            <div class="command-input-wrap">
-                                <svg class="command-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
-                                <input id="personalHandleInput" type="text" placeholder="输入 Codeforces Handle（如 jiangly）或目标 Rating（如 1500），回车生成" autocomplete="off">
+                    <!-- 精密同心圆角指令坞（Concentric Command Dock） -->
+                    <div class="command-dock sheen-card">
+                        <div class="dock-input-bar">
+                            <div class="dock-field">
+                                <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
+                                <input id="personalHandleInput" type="text" placeholder="输入 Codeforces Handle（如 jiangly）或目标 Rating（如 1500），回车即出题" autocomplete="off">
+                                <kbd class="kbd-hint">↵</kbd>
                             </div>
-                            <button class="btn btn-ink" id="btnFetchPersonal" type="button">生成题单</button>
+                            <button class="btn btn-primary" id="btnFetchPersonal" type="button">
+                                <span>生成题单</span>
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>
+                            </button>
                         </div>
 
-                        <div class="command-options-row">
-                            <div class="seg-control" id="diffModeSeg">
-                                <button class="seg-btn" data-val="easy" type="button">舒适巩固</button>
-                                <button class="seg-btn active" data-val="moderate" type="button">标准冲分</button>
-                                <button class="seg-btn" data-val="hard" type="button">极限突破</button>
+                        <div class="dock-controls">
+                            <div class="seg-track" id="diffModeSeg">
+                                <button class="seg-opt" data-val="easy" type="button">热身巩固</button>
+                                <button class="seg-opt active" data-val="moderate" type="button">标准冲分</button>
+                                <button class="seg-opt" data-val="hard" type="button">极限突破</button>
                             </div>
 
-                            <div class="seg-control" id="countSeg">
-                                <button class="seg-btn" data-val="4" type="button">4 题</button>
-                                <button class="seg-btn active" data-val="6" type="button">6 题</button>
-                                <button class="seg-btn" data-val="8" type="button">8 题</button>
-                                <button class="seg-btn" data-val="10" type="button">10 题</button>
+                            <div class="seg-track" id="countSeg">
+                                <button class="seg-opt" data-val="4" type="button">4</button>
+                                <button class="seg-opt active" data-val="6" type="button">6</button>
+                                <button class="seg-opt" data-val="8" type="button">8</button>
+                                <button class="seg-opt" data-val="10" type="button">10</button>
                             </div>
 
                             <div id="eraFieldWrap">
-                                <select id="minContestSelect" class="inline-select" title="题目年代筛选">
+                                <select id="minContestSelect" class="sleek-select" title="题目年代筛选">
                                     <option value="0">不限年代</option>
                                     <option value="1200">Round #1200+</option>
                                     <option value="1600">近两年 #1600+</option>
@@ -191,25 +197,25 @@
                                 </select>
                             </div>
 
-                            <div class="option-chips">
-                                <button class="opt-chip" id="btnToggleInteractive" type="button">排除交互题</button>
-                                <button class="opt-chip" id="btnToggleHideTags" type="button">防剧透</button>
-                                <button class="opt-chip" id="btnToggleTagsDrawer" type="button">
+                            <div class="dock-chips">
+                                <button class="pill-toggle" id="btnToggleInteractive" type="button">排除交互题</button>
+                                <button class="pill-toggle" id="btnToggleHideTags" type="button">防剧透</button>
+                                <button class="pill-toggle" id="btnToggleTagsDrawer" type="button">
                                     <span>指定专题</span>
-                                    <span class="num chip-num" id="selectedTagsCount" hidden>0</span>
+                                    <span class="num pill-cnt" id="selectedTagsCount" hidden>0</span>
                                 </button>
                             </div>
                         </div>
 
                         <div class="tags-tray" id="tagsDrawer" hidden>
-                            <div class="tag-pill-list" id="personalTagChips"></div>
-                            <button class="text-action" id="btnClearTags" type="button">清空专题</button>
+                            <div class="tag-cloud" id="personalTagChips"></div>
+                            <button class="link-quiet" id="btnClearTags" type="button">重置</button>
                         </div>
                     </div>
 
-                    <div class="status-strip ok" id="personalAcBanner" hidden>
+                    <div class="banner-strip ok" id="personalAcBanner" hidden>
                         <span id="personalAcBannerText"></span>
-                        <button class="btn btn-ink btn-xs" id="btnReplaceAc" type="button">一键换新题</button>
+                        <button class="btn btn-primary btn-xs" id="btnReplaceAc" type="button">一键换新题</button>
                     </div>
 
                     <div id="personalList"></div>
@@ -217,63 +223,59 @@
 
                 <!-- ==================== 3. 团队模拟赛 ==================== -->
                 <section class="view" id="teamSection" hidden>
-                    <header class="editorial-head">
-                        <div class="editorial-head-text">
-                            <div class="kicker">TEAM CONTEST ROOM</div>
-                            <h1 class="display-title">团队训练与模拟赛</h1>
-                            <p class="lead-copy">按每位队员实力分槽配题，生成 6 位房间码与分享直链，队友无需插件打开浏览器直接开打。</p>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">团队模拟赛</h1>
+                            <p class="hero-sub">按队员真实实力分槽配题，生成 6 位房间码与分享直链，队友无需装插件点开即战。</p>
                         </div>
-                        <div class="join-box">
-                            <input id="joinRoomInput" type="text" maxlength="10" placeholder="6 位房间码" class="inline-input room-code-input">
-                            <button class="btn btn-quiet btn-sm" id="btnJoinRoom" type="button">加入房间</button>
+                        <div class="join-inline">
+                            <input id="joinRoomInput" type="text" maxlength="10" placeholder="6 位房间码" class="sleek-input room-code-in">
+                            <button class="btn btn-glass btn-sm" id="btnJoinRoom" type="button">加入房间</button>
                         </div>
                     </header>
 
-                    <!-- 模拟赛直播计分板横幅 -->
-                    <div class="scoreboard-banner" id="activeRoomBanner" hidden>
-                        <div class="scoreboard-top">
-                            <div class="scoreboard-left">
-                                <div class="scoreboard-tag">LIVE ROOM</div>
-                                <div class="scoreboard-code num" id="roomCodeText">------</div>
-                                <div class="scoreboard-clock num" id="roomTimerText">未开始计时</div>
+                    <!-- 模拟赛直播计分台 -->
+                    <div class="contest-stage sheen-card" id="activeRoomBanner" hidden>
+                        <div class="contest-top">
+                            <div class="contest-id-group">
+                                <span class="contest-code num" id="roomCodeText">------</span>
+                                <span class="contest-clock num" id="roomTimerText">未开始计时</span>
+                                <span class="contest-meta num" id="roomMetaText"></span>
                             </div>
-                            <div class="scoreboard-actions">
-                                <button class="btn btn-ink btn-xs" id="btnStartRoomTimer" type="button">开始 2h 计时</button>
-                                <button class="btn btn-quiet btn-xs" id="btnRefreshStandings" type="button">刷新战况</button>
-                                <button class="btn btn-quiet btn-xs" id="btnCopyRoomLink" type="button">复制分享直链</button>
+                            <div class="contest-actions">
+                                <button class="btn btn-primary btn-xs" id="btnStartRoomTimer" type="button">开始 2h 计时</button>
+                                <button class="btn btn-glass btn-xs" id="btnRefreshStandings" type="button">刷新战况</button>
+                                <button class="btn btn-glass btn-xs" id="btnCopyRoomLink" type="button">复制分享直链</button>
                                 <button class="btn btn-danger btn-xs" id="btnLeaveRoom" type="button">退出</button>
                             </div>
                         </div>
-                        <div class="scoreboard-foot">
-                            <span class="num" id="roomMetaText"></span>
-                            <div class="scoreboard-bar"><span id="roomProgressFill" style="width:0%"></span></div>
-                        </div>
+                        <div class="contest-bar"><span id="roomProgressFill" style="width:0%"></span></div>
                     </div>
 
-                    <div class="command-surface">
-                        <div class="command-search-row">
-                            <div class="command-input-wrap">
-                                <svg class="command-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="3.5"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
-                                <input id="teamMemberInput" type="text" placeholder="输入队友 CF Handle（支持逗号或空格批量输入，回车添加）" autocomplete="off">
+                    <div class="command-dock sheen-card">
+                        <div class="dock-input-bar">
+                            <div class="dock-field">
+                                <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="3.5"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+                                <input id="teamMemberInput" type="text" placeholder="添加队友 CF Handle（逗号或空格分隔，回车添加）" autocomplete="off">
                             </div>
-                            <button class="btn btn-quiet" id="btnAddMember" type="button">添加队员</button>
+                            <button class="btn btn-glass" id="btnAddMember" type="button">添加队员</button>
                         </div>
 
-                        <div class="roster-row" id="teamRosterList"></div>
+                        <div class="roster-bar" id="teamRosterList"></div>
 
-                        <div class="command-options-row team-opt-split">
-                            <div class="team-opt-left">
-                                <input id="teamRatingOverride" type="number" min="800" max="4000" step="100" placeholder="统一目标难度（留空按队员分层）" class="inline-input team-num-input">
-                                <div class="seg-control" id="teamCountSeg">
-                                    <button class="seg-btn" data-val="4" type="button">4 题</button>
-                                    <button class="seg-btn active" data-val="6" type="button">6 题</button>
-                                    <button class="seg-btn" data-val="8" type="button">8 题</button>
-                                    <button class="seg-btn" data-val="10" type="button">10 题</button>
+                        <div class="dock-controls team-dock-foot">
+                            <div class="team-dock-left">
+                                <input id="teamRatingOverride" type="number" min="800" max="4000" step="100" placeholder="统一难度（留空按队员分层）" class="sleek-input team-num-in">
+                                <div class="seg-track" id="teamCountSeg">
+                                    <button class="seg-opt" data-val="4" type="button">4</button>
+                                    <button class="seg-opt active" data-val="6" type="button">6</button>
+                                    <button class="seg-opt" data-val="8" type="button">8</button>
+                                    <button class="seg-opt" data-val="10" type="button">10</button>
                                 </div>
                             </div>
-                            <div class="team-opt-right">
-                                <button class="btn btn-quiet btn-sm" id="btnFetchTeam" type="button">生成团队题单</button>
-                                <button class="btn btn-accent btn-sm" id="btnCreateRoom" type="button">创建模拟赛房间</button>
+                            <div class="team-dock-right">
+                                <button class="btn btn-glass btn-sm" id="btnFetchTeam" type="button">生成团队题单</button>
+                                <button class="btn btn-primary btn-sm" id="btnCreateRoom" type="button">创建模拟赛房间</button>
                             </div>
                         </div>
                     </div>
@@ -283,21 +285,21 @@
 
                 <!-- ==================== 4. 能力诊断 ==================== -->
                 <section class="view" id="profileSection" hidden>
-                    <header class="editorial-head">
-                        <div class="editorial-head-text">
-                            <div class="kicker">MAP-IRT DIAGNOSTICS</div>
-                            <h1 class="display-title">算法能力诊断报告</h1>
-                            <p class="lead-copy">以全局 Rating 为零轴，直观呈现你在各专题上的正负能力偏移；点击任意专题即刻定向补强。</p>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">MAP-IRT 能力诊断</h1>
+                            <p class="hero-sub">动态段位光影档案与中心零轴偏移分析，精准定位短板并一键生成补强题单。</p>
                         </div>
                     </header>
 
-                    <div class="command-surface compact">
-                        <div class="command-search-row">
-                            <div class="command-input-wrap">
-                                <svg class="command-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
+                    <div class="command-dock compact sheen-card">
+                        <div class="dock-input-bar">
+                            <div class="dock-field">
+                                <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
                                 <input id="profileHandleInput" type="text" placeholder="输入 Codeforces 用户名（如 jiangly、tourist）" autocomplete="off">
+                                <kbd class="kbd-hint">↵</kbd>
                             </div>
-                            <button class="btn btn-ink" id="btnFetchProfile" type="button">生成报告</button>
+                            <button class="btn btn-primary" id="btnFetchProfile" type="button">生成诊断报告</button>
                         </div>
                     </div>
 
@@ -306,27 +308,26 @@
 
                 <!-- ==================== 5. 相似题检索 ==================== -->
                 <section class="view" id="similarSection" hidden>
-                    <header class="editorial-head">
-                        <div class="editorial-head-text">
-                            <div class="kicker">ITEM-CF SIMILARITY</div>
-                            <h1 class="display-title">同类相似题检索</h1>
-                            <p class="lead-copy">输入任意 Codeforces 题号或粘贴题目链接，按选手共现与题解特征召回最接近的延伸好题。</p>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">相似题检索</h1>
+                            <p class="hero-sub">输入任意 Codeforces 题号或粘贴题目链接，通过 ItemCF 矩阵召回同构与进阶好题。</p>
                         </div>
                     </header>
 
-                    <div class="command-surface compact">
-                        <div class="command-search-row">
-                            <div class="command-input-wrap">
-                                <svg class="command-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
+                    <div class="command-dock compact sheen-card">
+                        <div class="dock-input-bar">
+                            <div class="dock-field">
+                                <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
                                 <input id="similarPidInput" type="text" placeholder="输入种子题号（如 1994C）或粘贴 CF 题目链接" autocomplete="off">
                             </div>
-                            <input id="similarHandleInput" type="text" class="inline-input sim-handle-in" placeholder="过滤已 AC（可选）" autocomplete="off">
-                            <select id="similarCountSelect" class="inline-select">
+                            <input id="similarHandleInput" type="text" class="sleek-input sim-handle-in" placeholder="过滤已 AC（可选）" autocomplete="off">
+                            <select id="similarCountSelect" class="sleek-select">
                                 <option value="5">5 题</option>
                                 <option value="8" selected>8 题</option>
                                 <option value="12">12 题</option>
                             </select>
-                            <button class="btn btn-ink" id="btnFetchSimilar" type="button">检索相似题</button>
+                            <button class="btn btn-primary" id="btnFetchSimilar" type="button">检索相似题</button>
                         </div>
                     </div>
 
@@ -335,29 +336,28 @@
 
                 <!-- ==================== 6. 云端补题本 ==================== -->
                 <section class="view" id="bookmarksSection" hidden>
-                    <header class="editorial-head">
-                        <div class="editorial-head-text">
-                            <div class="kicker">CLOUD NOTEBOOK</div>
-                            <h1 class="display-title">云端补题本</h1>
-                            <p class="lead-copy">PostgreSQL 实时存储你收藏的待补好题与思路笔记，完成 CF 认证后与油猴插件全端同步。</p>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">云端补题本</h1>
+                            <p class="hero-sub">PostgreSQL 云端持久化收藏与题解笔记，完成 CF 认证后网页与油猴插件全端同步。</p>
                         </div>
-                        <div class="head-utility">
-                            <button class="btn btn-quiet btn-sm" id="btnRefreshBookmarks" type="button">刷新云端</button>
-                            <button class="btn btn-accent btn-sm" id="btnBindFromBm" type="button">CF 认证绑定</button>
+                        <div class="hero-tools">
+                            <button class="btn btn-glass btn-sm" id="btnRefreshBookmarks" type="button">刷新云端</button>
+                            <button class="btn btn-primary btn-sm" id="btnBindFromBm" type="button">CF 认证绑定</button>
                         </div>
                     </header>
 
-                    <div class="status-strip" id="bmAuthBanner"></div>
+                    <div class="banner-strip" id="bmAuthBanner"></div>
 
-                    <div class="bm-controls">
-                        <div class="seg-control" id="bmFilterSeg">
-                            <button class="seg-btn active" data-val="all" type="button">全部</button>
-                            <button class="seg-btn" data-val="todo" type="button">待补题</button>
-                            <button class="seg-btn" data-val="ac" type="button">已 AC</button>
+                    <div class="bm-bar">
+                        <div class="seg-track" id="bmFilterSeg">
+                            <button class="seg-opt active" data-val="all" type="button">全部</button>
+                            <button class="seg-opt" data-val="todo" type="button">待补题</button>
+                            <button class="seg-opt" data-val="ac" type="button">已 AC</button>
                         </div>
-                        <div class="command-input-wrap bm-search-wrap">
-                            <svg class="command-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
-                            <input id="bmSearchInput" type="text" placeholder="搜索题号、标题或笔记关键词..." autocomplete="off">
+                        <div class="dock-field bm-search-box">
+                            <svg class="dock-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
+                            <input id="bmSearchInput" type="text" placeholder="过滤题号、标题或笔记..." autocomplete="off">
                         </div>
                     </div>
 
@@ -367,13 +367,13 @@
         </div>
     </div>
 
-    <!-- CF CE 无密码归属认证弹窗（Editorial Register） -->
+    <!-- CF CE 无密码认证弹窗 -->
     <div class="modal-backdrop" id="authModal" hidden>
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
             <div class="modal-head">
                 <div>
-                    <div class="kicker">PASSWORDLESS VERIFICATION</div>
                     <h2 id="authModalTitle">Codeforces 账号归属认证</h2>
+                    <p class="modal-sub">无需密码，提交一发 CE 即永久绑定全端补题本。</p>
                 </div>
                 <button class="modal-close" id="btnCloseAuthModal" type="button" aria-label="关闭">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -382,23 +382,23 @@
 
             <div class="modal-body">
                 <div id="authVerifiedBox" hidden>
-                    <div class="verified-summary">
-                        <div class="verified-eyebrow">已通过 Codeforces 实名归属验证</div>
+                    <div class="verified-card">
+                        <div class="verified-eyebrow">✓ 已通过 Codeforces 实名归属验证</div>
                         <div class="verified-name" id="verifiedHandleDisplay"></div>
                         <div class="verified-sub num" id="verifiedMetaDisplay"></div>
                     </div>
-                    <p class="modal-copy">你的云端补题本、思路笔记与跳过记录已强绑定至该账号。换设备或在油猴插件里重新认证，数据自动汇合。</p>
-                    <div class="modal-btn-pair">
-                        <button class="btn btn-quiet btn-sm" id="btnReverifyOther" type="button">切换其他 CF 账号</button>
+                    <p class="modal-copy">你的云端补题本、思路笔记与跳过记录已强绑定至该账号。换设备或在油猴插件中再次认证即可自动找回。</p>
+                    <div class="modal-actions">
+                        <button class="btn btn-glass btn-sm" id="btnReverifyOther" type="button">切换账号</button>
                         <button class="btn btn-danger btn-sm" id="btnLogoutDevice" type="button">退出当前设备</button>
                     </div>
                 </div>
 
                 <div id="authStep1">
-                    <p class="modal-copy">无需注册账号密码。系统会优先挑选一道你<strong>已经 AC 过的题目</strong>，提交一发 Compilation Error 零罚时、不污染做题记录。</p>
+                    <p class="modal-copy">系统优先挑选一道你<strong>已经 AC 过的题目</strong>，提交无法编译的代码零罚时、不污染未做题目的状态。</p>
                     <div class="modal-input-row">
-                        <input id="ceHandleInput" type="text" class="inline-input" placeholder="输入 Codeforces 用户名" autocomplete="off">
-                        <button class="btn btn-ink" id="btnStartChallenge" type="button">获取验证题</button>
+                        <input id="ceHandleInput" type="text" class="sleek-input" placeholder="输入 Codeforces 用户名" autocomplete="off">
+                        <button class="btn btn-primary" id="btnStartChallenge" type="button">获取验证题</button>
                     </div>
                     <div class="modal-err" id="authErr1" hidden></div>
                 </div>
@@ -410,28 +410,28 @@
                         <div class="kv-line"><span>有效倒计时</span><strong id="chTimer" class="num">05:00</strong></div>
                     </div>
 
-                    <div class="ce-code-block">
+                    <div class="ce-code-box">
                         <div class="ce-code-head">
                             <span>必定触发 Compilation Error 的验证代码</span>
-                            <button class="text-action" id="btnCopyCeSnippet" type="button">复制代码</button>
+                            <button class="link-quiet" id="btnCopyCeSnippet" type="button">复制代码</button>
                         </div>
                         <pre id="chSnippet"></pre>
                     </div>
 
                     <div class="modal-grid-2">
-                        <a class="btn btn-quiet" id="chSubmitBtn" href="#" target="_blank" rel="noopener">打开 CF 提交页</a>
-                        <button class="btn btn-ink" id="btnVerifyChallenge" type="button">我已提交，立即核验</button>
+                        <a class="btn btn-glass" id="chSubmitBtn" href="#" target="_blank" rel="noopener">打开 CF 提交页</a>
+                        <button class="btn btn-primary" id="btnVerifyChallenge" type="button">我已提交，立即核验</button>
                     </div>
                     <div class="modal-err" id="authErr2" hidden></div>
-                    <button class="text-action" id="btnBackStep1" type="button">返回更换用户名</button>
+                    <button class="link-quiet" id="btnBackStep1" type="button">← 更换用户名</button>
                 </div>
 
                 <details class="adv-sync">
                     <summary>高级：手动查看或导入 Sync Key</summary>
                     <div class="adv-sync-row">
-                        <input id="syncKeyInput" type="text" class="inline-input" placeholder="当前密钥或粘贴目标 Sync Key">
-                        <button class="btn btn-quiet btn-xs" id="btnCopySyncKey" type="button">复制</button>
-                        <button class="btn btn-quiet btn-xs" id="btnImportSyncKey" type="button">导入</button>
+                        <input id="syncKeyInput" type="text" class="sleek-input" placeholder="当前密钥或粘贴目标 Sync Key">
+                        <button class="btn btn-glass btn-xs" id="btnCopySyncKey" type="button">复制</button>
+                        <button class="btn btn-glass btn-xs" id="btnImportSyncKey" type="button">导入</button>
                     </div>
                 </details>
             </div>
@@ -440,6 +440,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=4.2" defer></script>
+    <script src="/app.js?v=5.0" defer></script>
 </body>
 </html>
