@@ -164,7 +164,7 @@ public:
                 username = req_doc["username"].GetString();
             }
             if (req_doc.HasMember("rating") && req_doc["rating"].IsInt() && req_doc["rating"].GetInt() > 0) {
-                rating = std::clamp(req_doc["rating"].GetInt(), 800, 3500);
+                rating = std::clamp(req_doc["rating"].GetInt(), 800, 4000);
             }
             user_prof = ResolveUserProfile(req_doc, username);
         }
@@ -226,7 +226,8 @@ public:
             double pass_rate =
                 d.attempted > 0 ? static_cast<double>(d.solved) / static_cast<double>(d.attempted) : 1.0;
             d.struggled =
-                (d.failed_only >= 2) || (d.attempted >= 5 && d.failed_only >= 1 && pass_rate < 0.45);
+                (d.failed_only >= 2 && pass_rate < 0.72) ||
+                (d.attempted >= 5 && d.failed_only >= 1 && pass_rate < 0.45);
             d.prereqs = irt::GetPrerequisiteTags(tag);
             diags.push_back(std::move(d));
         }

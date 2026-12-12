@@ -29,13 +29,13 @@
         { tag: 'constructive algorithms', label: '构造' },
     ];
 
-    const VIEW_META = {
-        personal: { title: '个人智能推题', badge: 'MAP-IRT' },
-        upsolve: { title: '赛后补题推荐', badge: 'UPSOLVE' },
-        team: { title: '团队模拟赛', badge: 'REDIS ROOM' },
-        profile: { title: '分标签能力诊断', badge: '8-AXIS RADAR' },
-        similar: { title: '相似题搜索', badge: 'ITEM-CF' },
-        bookmarks: { title: '云端补题本', badge: 'POSTGRESQL' },
+    const VIEW_TITLES = {
+        personal: '个人推题',
+        upsolve: '赛后补题',
+        team: '团队模拟赛',
+        profile: '能力诊断',
+        similar: '相似题检索',
+        bookmarks: '云端补题本',
     };
 
     const state = {
@@ -59,6 +59,7 @@
         tagsDrawerOpen: false,
         selectedTags: new Set(),
         revealedIds: new Set(),
+        diagFilter: 'core', // core | all | weak
         bmFilter: 'all',
         bmQuery: '',
         bookmarks: loadJson(STORAGE.BOOKMARKS, []),
@@ -93,9 +94,7 @@
     }
 
     function saveJson(key, val) {
-        try {
-            localStorage.setItem(key, JSON.stringify(val));
-        } catch (_) {}
+        try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
     }
 
     function escapeHtml(str) {
@@ -117,58 +116,33 @@
             el.style.opacity = '0';
             el.style.transition = 'opacity 0.2s';
             setTimeout(() => el.remove(), 220);
-        }, 3200);
+        }, 3000);
     }
 
-    // 深色与浅色模式各自调优的 Codeforces 官方段位色
-    function getRatingStyle(rating) {
+    // 严格对齐 Codeforces 官方段位色（含 3000+ Legendary Grandmaster 绯红）
+    function getCfRatingColor(rating) {
         const r = Number(rating) || 0;
         const dark = state.theme === 'dark';
-        if (r <= 0) {
-            return dark
-                ? { color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.22)' }
-                : { color: '#64748b', bg: '#f1f5f9', border: '#e2e8f0' };
-        }
-        if (r < 1200) {
-            return dark
-                ? { color: '#cbd5e1', bg: 'rgba(148,163,184,0.14)', border: 'rgba(148,163,184,0.26)' }
-                : { color: '#6b7280', bg: '#f3f4f6', border: '#d1d5db' };
-        }
-        if (r < 1400) {
-            return dark
-                ? { color: '#4ade80', bg: 'rgba(34,197,94,0.14)', border: 'rgba(74,222,128,0.28)' }
-                : { color: '#15803d', bg: '#dcfce7', border: '#86efac' };
-        }
-        if (r < 1600) {
-            return dark
-                ? { color: '#22d3ee', bg: 'rgba(6,182,212,0.14)', border: 'rgba(34,211,238,0.28)' }
-                : { color: '#0369a1', bg: '#e0f2fe', border: '#7dd3fc' };
-        }
-        if (r < 1900) {
-            return dark
-                ? { color: '#60a5fa', bg: 'rgba(59,130,246,0.16)', border: 'rgba(96,165,250,0.32)' }
-                : { color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' };
-        }
-        if (r < 2100) {
-            return dark
-                ? { color: '#c084fc', bg: 'rgba(168,85,247,0.16)', border: 'rgba(192,132,252,0.32)' }
-                : { color: '#7e22ce', bg: '#f3e8ff', border: '#d8b4fe' };
-        }
-        if (r < 2400) {
-            return dark
-                ? { color: '#fb923c', bg: 'rgba(249,115,22,0.16)', border: 'rgba(251,146,60,0.34)' }
-                : { color: '#c2410c', bg: '#ffedd5', border: '#fdba74' };
-        }
-        return dark
-            ? { color: '#f87171', bg: 'rgba(239,68,68,0.16)', border: 'rgba(248,113,113,0.34)' }
-            : { color: '#b91c1c', bg: '#fee2e2', border: '#fca5a5' };
+        if (r <= 0) return dark ? '#71717a' : '#71717a';
+        if (r < 1200) return dark ? '#a1a1aa' : '#6b7280';      // Newbie
+        if (r < 1400) return dark ? '#4ade80' : '#16a34a';      // Pupil
+        if (r < 1600) return dark ? '#22d3ee' : '#0891b2';      // Specialist
+        if (r < 1900) return dark ? '#60a5fa' : '#2563eb';      // Expert
+        if (r < 2100) return dark ? '#c084fc' : '#9333ea';      // Candidate Master
+        if (r < 2300) return dark ? '#fbbf24' : '#d97706';      // Master
+        if (r < 2400) return dark ? '#fb923c' : '#ea580c';      // International Master
+        if (r < 3000) return dark ? '#f87171' : '#dc2626';      // Grandmaster / IGM
+        return dark ? '#ff3b3b' : '#dc2626';                    // Legendary Grandmaster (3000+)
     }
 
-    function getProbColor(prob) {
-        if (prob >= 0.65) return '#10b981';
-        if (prob >= 0.42) return '#3b82f6';
-        if (prob >= 0.25) return '#f59e0b';
-        return '#f87171';
+    function formatCfHandleHtml(handle, rating) {
+        const clean = String(handle || '');
+        const r = Number(rating) || 0;
+        const col = getCfRatingColor(r);
+        if (r >= 3000 && clean.length >= 2) {
+            return `<span style="color:var(--text)">${escapeHtml(clean[0])}</span><span style="color:${col}">${escapeHtml(clean.slice(1))}</span>`;
+        }
+        return `<span style="color:${col}">${escapeHtml(clean)}</span>`;
     }
 
     function normalizeAvatar(url) {
@@ -181,7 +155,7 @@
         const val = String(raw || '').trim();
         if (!val) return { username: '', manualRating: 1100 };
         if (/^\d{3,4}$/.test(val)) {
-            return { username: '', manualRating: Math.min(3500, Math.max(800, Number(val))) };
+            return { username: '', manualRating: Math.min(4000, Math.max(800, Number(val))) };
         }
         return { username: val, manualRating: null };
     }
@@ -209,15 +183,13 @@
         return s;
     }
 
-    function renderSkeletonCards(container, count = 4) {
-        container.innerHTML = Array.from({ length: count }).map(() => `
-            <div class="skel-card">
-                <div class="skel-line" style="width:68%;height:16px"></div>
-                <div class="skel-line" style="width:94%;height:11px"></div>
-                <div class="skel-line" style="width:48%;height:11px"></div>
-                <div class="skel-line" style="width:100%;height:26px;margin-top:4px"></div>
+    function renderSkeletonRows(container, count = 5) {
+        container.innerHTML = `<div class="list-frame">${Array.from({ length: count }).map(() => `
+            <div class="skel-row">
+                <div class="skel-bar" style="width:42%"></div>
+                <div class="skel-bar" style="width:74%;height:9px"></div>
             </div>
-        `).join('');
+        `).join('')}</div>`;
     }
 
     // ==================== 主题切换 ====================
@@ -226,12 +198,12 @@
         document.documentElement.setAttribute('data-theme', state.theme);
         localStorage.setItem(STORAGE.THEME, state.theme);
         $('themeIcon').textContent = state.theme === 'dark' ? '☀' : '☾';
-        $('themeLabel').textContent = state.theme === 'dark' ? '切换浅色模式' : '切换深色极客风';
+        $('themeLabel').textContent = state.theme === 'dark' ? '浅色模式' : '深色模式';
         rerenderActiveList();
         if (state.profileData && state.tab === 'profile') renderProfileData(state.profileData);
     }
 
-    // ==================== Codeforces 公共 API（前端卸载 + 容错） ====================
+    // ==================== Codeforces 公共 API ====================
     async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -480,7 +452,7 @@
         if (state.tab === 'bookmarks') renderBookmarksView();
     }
 
-    // ==================== 导航与身份渲染 ====================
+    // ==================== 导航与身份 ====================
     function closeMobileSidebar() {
         $('sidebar').classList.remove('open');
         $('sidebarOverlay').hidden = true;
@@ -493,10 +465,7 @@
         document.querySelectorAll('#mainNav .nav-item').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.tab === tabName);
         });
-
-        const meta = VIEW_META[tabName] || VIEW_META.personal;
-        $('topViewTitle').textContent = meta.title;
-        $('topViewBadge').textContent = meta.badge;
+        $('topViewTitle').textContent = VIEW_TITLES[tabName] || '个人推题';
 
         const showPersonal = tabName === 'personal' || tabName === 'upsolve';
         $('personalSection').hidden = !showPersonal;
@@ -506,10 +475,10 @@
         $('bookmarksSection').hidden = tabName !== 'bookmarks';
 
         if (showPersonal) {
-            $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题推荐' : '个人智能推题';
+            $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题' : '个人推题';
             $('personalSub').textContent = tabName === 'upsolve'
-                ? '扫描你近期参加过的比赛，智能挑选未 AC 且曾尝试或攻克率最贴合的赛后补题'
-                : '基于分标签 MAP-IRT 能力模型与遗忘曲线，实时匹配最适合你的冲分题单';
+                ? '扫描你近期参加过的 Round，筛选未 AC 且最值得补的赛后题单。'
+                : '基于分标签 MAP-IRT 能力估算与遗忘曲线，为你匹配最合适的训练题单。';
             $('eraFieldWrap').hidden = tabName === 'upsolve';
             renderPersonalList();
         } else if (tabName === 'team') {
@@ -543,7 +512,7 @@
             topBtn.classList.add('verified');
             topTxt.textContent = h;
             sideName.textContent = h;
-            sideSub.textContent = `✓ 已认证 · ${state.account.device_count || 1} 台设备互通`;
+            sideSub.textContent = `已认证 · ${state.account.device_count || 1} 台设备`;
             sideDot.classList.add('verified');
             const info = await fetchCfUserInfo(h);
             if (info) {
@@ -555,7 +524,7 @@
             sideName.textContent = '未绑定 CF 账号';
             sideSub.textContent = '交一发 CE 无密码登录';
             sideDot.classList.remove('verified');
-            avatarWrap.innerHTML = `<span class="side-avatar-fallback">CF</span>`;
+            avatarWrap.textContent = 'CF';
         }
     }
 
@@ -589,121 +558,126 @@
         $('btnToggleTagsDrawer').classList.toggle('active', state.tagsDrawerOpen || cnt > 0);
     }
 
-    // ==================== 高质感题目卡片渲染 ====================
-    function renderProblemCard(prob, opts = {}) {
-        const pid = String(prob.id || '');
-        const url = prob.url || `https://codeforces.com/problemset/problem/${pid.replace(/[A-Za-z].*$/, '')}/${pid.replace(/^\d+/, '')}`;
-        const rStyle = getRatingStyle(prob.rating);
-        const starred = isBookmarked(pid);
-        const isAc = state.solvedSet.has(pid);
-        const isAtt = !isAc && state.attemptedSet.has(pid);
-        const showTags = !state.hideTags || state.revealedIds.has(pid) || opts.forceShowTags;
-        const officialTags = Array.isArray(prob.tag) ? prob.tag : [];
-        const analyzedTags = Array.isArray(prob.analyzed_tag) ? prob.analyzed_tag : [];
-        const solveProb = Number(prob.solve_prob) || 0;
+    // ==================== 极简表格式题目列表渲染 ====================
+    function renderProblemTable(container, items, opts = {}) {
+        const frame = document.createElement('div');
+        frame.className = 'list-frame';
 
-        const card = document.createElement('article');
-        card.className = `prob-card${isAc ? ' is-ac' : isAtt ? ' is-attempted' : ''}`;
-        card.style.setProperty('--tier-color', rStyle.color);
-
-        let fbHtml = '';
-        if (opts.standing && opts.standing.firstBlood) {
-            const fb = opts.standing.firstBlood;
-            const others = opts.standing.solvers.filter((s) => s.handle !== fb.handle);
-            fbHtml = `
-                <div class="fb-ribbon">
-                    <span>🏆 首杀</span>
-                    <img src="${escapeHtml(normalizeAvatar(fb.avatar))}" alt="">
-                    <strong>${escapeHtml(fb.handle)}</strong>
-                    ${others.length ? `<span>· 同过：${others.map((o) => escapeHtml(o.handle)).join(', ')}</span>` : ''}
-                </div>
-            `;
-        }
-
-        let meterHtml = '';
-        if (solveProb > 0) {
-            const pct = Math.min(99, Math.max(5, Math.round(solveProb * 100)));
-            const col = getProbColor(solveProb);
-            meterHtml = `
-                <div class="prob-meter">
-                    <span>预计攻克率 <strong class="mono" style="color:${col}">${pct}%</strong></span>
-                    <div class="prob-meter-track"><span class="prob-meter-fill" style="width:${pct}%;background:${col}"></span></div>
-                </div>
-            `;
-        }
-
-        let tagsHtml = '';
-        if (showTags) {
-            const pills = [
-                ...officialTags.map((t) => `<span class="ptag">${escapeHtml(t)}</span>`),
-                ...analyzedTags.filter((t) => !officialTags.includes(t)).map((t) => `<span class="ptag ai">AI · ${escapeHtml(t)}</span>`),
-            ];
-            tagsHtml = pills.length ? `<div class="prob-tags">${pills.join('')}</div>` : '';
-        } else {
-            tagsHtml = `<div class="prob-tags"><button class="act-btn btn-reveal-tags" type="button">👁 防剧透已开启 · 点击揭晓标签</button></div>`;
-        }
-
-        const noteHtml = opts.editableNote
-            ? `<input class="note-input" type="text" value="${escapeHtml(prob.note || '')}" placeholder="记录题解思路、转移方程或卡点（回车/失焦自动同步云端）">`
-            : '';
-
-        card.innerHTML = `
-            <div class="prob-top">
-                <div class="prob-title-wrap">
-                    <a class="prob-title-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">
-                        <span class="prob-id-tag">${escapeHtml(pid)}</span>${escapeHtml(prob.title || pid)}
-                    </a>
-                </div>
-                <div class="prob-badges">
-                    ${isAc ? '<span class="state-badge ac">✓ AC</span>' : isAtt ? '<span class="state-badge att">Attempted</span>' : ''}
-                    <span class="rating-badge" style="color:${rStyle.color};background:${rStyle.bg};border-color:${rStyle.border};">${prob.rating || '—'}</span>
-                </div>
-            </div>
-            ${fbHtml}
-            ${meterHtml}
-            ${prob.reason ? `<div class="prob-reason">${escapeHtml(prob.reason)}</div>` : ''}
-            ${tagsHtml}
-            ${noteHtml}
-            <div class="prob-foot">
-                <span class="mono">${prob.solved ? `${Number(prob.solved).toLocaleString()} solved` : 'Codeforces'}</span>
-                <div class="prob-actions">
-                    <button class="act-btn btn-find-sim" type="button">相似题</button>
-                    <button class="act-btn btn-star${starred ? ' starred' : ''}" type="button">${starred ? '★ 已藏' : '☆ 收藏'}</button>
-                    ${opts.allowSkip ? '<button class="act-btn btn-skip" type="button">跳过</button>' : ''}
-                    <a class="act-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener">去做题 ↗</a>
-                </div>
-            </div>
+        const head = document.createElement('div');
+        head.className = 'list-head';
+        head.innerHTML = `
+            <span>题号</span>
+            <span>题目</span>
+            <span style="text-align:right">Rating</span>
+            <span style="text-align:right">${opts.col4Label || '攻克率'}</span>
+            <span style="text-align:right">操作</span>
         `;
+        frame.appendChild(head);
 
-        const revealBtn = card.querySelector('.btn-reveal-tags');
-        if (revealBtn) {
-            revealBtn.addEventListener('click', () => {
-                state.revealedIds.add(pid);
-                rerenderActiveList();
+        items.forEach((prob) => {
+            const pid = String(prob.id || '');
+            const url = prob.url || `https://codeforces.com/problemset/problem/${pid.replace(/[A-Za-z].*$/, '')}/${pid.replace(/^\d+/, '')}`;
+            const rColor = getCfRatingColor(prob.rating);
+            const starred = isBookmarked(pid);
+            const isAc = state.solvedSet.has(pid);
+            const isAtt = !isAc && state.attemptedSet.has(pid);
+            const showTags = !state.hideTags || state.revealedIds.has(pid) || opts.forceShowTags;
+            const officialTags = Array.isArray(prob.tag) ? prob.tag : [];
+            const analyzedTags = Array.isArray(prob.analyzed_tag) ? prob.analyzed_tag : [];
+            const solveProb = Number(prob.solve_prob) || 0;
+            const standing = opts.standingsMap ? opts.standingsMap[pid] : null;
+
+            const row = document.createElement('div');
+            row.className = `prob-row${isAc ? ' is-ac' : isAtt ? ' is-attempted' : ''}`;
+
+            let fbHtml = '';
+            if (standing && standing.firstBlood) {
+                const fb = standing.firstBlood;
+                const others = standing.solvers.filter((s) => s.handle !== fb.handle);
+                fbHtml = `
+                    <div class="fb-inline">
+                        <img src="${escapeHtml(normalizeAvatar(fb.avatar))}" alt="">
+                        <span>首杀 ${escapeHtml(fb.handle)}${others.length ? ` · 同过 ${others.map((o) => escapeHtml(o.handle)).join(', ')}` : ''}</span>
+                    </div>
+                `;
+            }
+
+            let tagsHtml = '';
+            if (showTags) {
+                const pills = [
+                    ...officialTags.map((t) => `<span class="ptag">${escapeHtml(t)}</span>`),
+                    ...analyzedTags.filter((t) => !officialTags.includes(t)).map((t) => `<span class="ptag ai">${escapeHtml(t)}</span>`),
+                ];
+                tagsHtml = pills.length ? `<div class="prob-tags-inline">${pills.join('')}</div>` : '';
+            } else {
+                tagsHtml = `<div class="prob-tags-inline"><button class="link-btn btn-reveal-tags" type="button">点击显示标签</button></div>`;
+            }
+
+            const noteHtml = opts.editableNote
+                ? `<input class="note-inline" type="text" value="${escapeHtml(prob.note || '')}" placeholder="添加思路笔记（回车或失焦自动保存到云端）...">`
+                : '';
+
+            const col4Text = solveProb > 0
+                ? `${Math.round(solveProb * 100)}%`
+                : (prob.solved ? `${Number(prob.solved).toLocaleString()}` : '—');
+
+            row.innerHTML = `
+                <div class="col-id">
+                    <span class="state-dot${isAc ? ' ac' : isAtt ? ' att' : ''}" title="${isAc ? '已 AC' : isAtt ? '曾尝试' : '未尝试'}"></span>
+                    <span class="pid-code">${escapeHtml(pid)}</span>
+                </div>
+                <div class="col-main">
+                    <div class="prob-title-line">
+                        <a class="prob-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(prob.title || pid)}</a>
+                        ${prob.solved ? `<span class="mono" style="font-size:11px;color:var(--text-3)">×${Number(prob.solved).toLocaleString()}</span>` : ''}
+                    </div>
+                    ${prob.reason ? `<div class="prob-sub">${escapeHtml(prob.reason)}</div>` : ''}
+                    ${fbHtml}
+                    ${tagsHtml}
+                    ${noteHtml}
+                </div>
+                <div class="col-rating" style="color:${rColor}">${prob.rating || '—'}</div>
+                <div class="col-prob">${col4Text}</div>
+                <div class="col-actions">
+                    <button class="row-act btn-find-sim" type="button">相似</button>
+                    <button class="row-act btn-star${starred ? ' starred' : ''}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? '★' : '☆'}</button>
+                    ${opts.allowSkip ? '<button class="row-act btn-skip" type="button">跳过</button>' : ''}
+                </div>
+            `;
+
+            const revealBtn = row.querySelector('.btn-reveal-tags');
+            if (revealBtn) {
+                revealBtn.addEventListener('click', () => {
+                    state.revealedIds.add(pid);
+                    rerenderActiveList();
+                });
+            }
+
+            row.querySelector('.btn-find-sim').addEventListener('click', () => {
+                $('similarPidInput').value = pid;
+                switchTab('similar');
+                fetchSimilarProblems();
             });
-        }
 
-        card.querySelector('.btn-find-sim').addEventListener('click', () => {
-            $('similarPidInput').value = pid;
-            switchTab('similar');
-            fetchSimilarProblems();
+            row.querySelector('.btn-star').addEventListener('click', () => toggleBookmark(prob));
+
+            const skipBtn = row.querySelector('.btn-skip');
+            if (skipBtn) skipBtn.addEventListener('click', () => skipProblem(pid));
+
+            const noteEl = row.querySelector('.note-inline');
+            if (noteEl) {
+                const commit = () => saveBookmarkNote(pid, noteEl.value);
+                noteEl.addEventListener('blur', commit);
+                noteEl.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); noteEl.blur(); }
+                });
+            }
+
+            frame.appendChild(row);
         });
 
-        card.querySelector('.btn-star').addEventListener('click', () => toggleBookmark(prob));
-
-        const skipBtn = card.querySelector('.btn-skip');
-        if (skipBtn) skipBtn.addEventListener('click', () => skipProblem(pid));
-
-        const noteEl = card.querySelector('.note-input');
-        if (noteEl) {
-            const commit = () => saveBookmarkNote(pid, noteEl.value);
-            noteEl.addEventListener('blur', commit);
-            noteEl.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); noteEl.blur(); }
-            });
-        }
-
-        return card;
+        container.innerHTML = '';
+        container.appendChild(frame);
     }
 
     // ==================== 个人推题 / 赛后补题 ====================
@@ -721,7 +695,7 @@
 
         const btn = $('btnFetchPersonal');
         btn.disabled = true;
-        renderSkeletonCards($('personalList'), Math.min(state.count, 6));
+        renderSkeletonRows($('personalList'), Math.min(state.count, 6));
 
         let rating = manualRating || 1100;
         let clientProfile = null;
@@ -734,9 +708,8 @@
             if (uInfo) {
                 rating = uInfo.rating > 0 ? uInfo.rating : 1100;
                 const pill = $('activeUserPill');
-                const rs = getRatingStyle(uInfo.rating);
                 pill.hidden = false;
-                pill.innerHTML = `<img src="${escapeHtml(uInfo.avatar)}" alt=""><span style="color:${rs.color}">${escapeHtml(uInfo.handle)}</span><span class="mono" style="color:var(--text-2)">${uInfo.rating || 'Unrated'}</span>`;
+                pill.innerHTML = `<img src="${escapeHtml(uInfo.avatar)}" alt="">${formatCfHandleHtml(uInfo.handle, uInfo.rating)}<span class="mono" style="color:var(--text-3)">${uInfo.rating || '—'}</span>`;
             }
             if (cfProf) {
                 clientProfile = cfProf.profile;
@@ -765,7 +738,7 @@
         btn.disabled = false;
 
         if (!res.ok || !res.data || !Array.isArray(res.data.feedList)) {
-            $('personalList').innerHTML = `<div class="empty-hero"><h3>获取题单失败</h3><p>${escapeHtml((res.data && res.data.detail) || '请稍后重试')}</p></div>`;
+            $('personalList').innerHTML = `<div class="empty-box"><h3>获取题单失败</h3><p>${escapeHtml((res.data && res.data.detail) || '请稍后重试')}</p></div>`;
             return;
         }
 
@@ -782,7 +755,7 @@
         const banner = $('personalAcBanner');
         if (acCount > 0) {
             banner.hidden = false;
-            $('personalAcBannerText').textContent = `当前题单中已有 ${acCount} 题被你 AC，点右侧按钮一键换新题`;
+            $('personalAcBannerText').textContent = `当前题单已有 ${acCount} 题 AC，可一键换新题。`;
         } else {
             banner.hidden = true;
         }
@@ -790,15 +763,15 @@
         if (!items.length) {
             const isUpsolve = state.tab === 'upsolve';
             listEl.innerHTML = `
-                <div class="empty-hero">
-                    <h3>${isUpsolve ? '输入你的 CF 用户名，立即扫描近期比赛待补题' : '准备好开始今天的冲分训练了吗？'}</h3>
-                    <p>${isUpsolve ? '系统会自动找出你参加过的 Round 里还没 AC 且最值得补的题目' : '在上方输入你的 Codeforces Handle，或者直接点下方预设段位立即体验'}</p>
+                <div class="empty-box">
+                    <h3>${isUpsolve ? '输入你的 CF 用户名，扫描近期比赛待补题' : '输入 Codeforces Handle 或选择段位开始训练'}</h3>
+                    <p>${isUpsolve ? '自动提取你近期参加过的 Round 中未 AC 且攻克率最贴合的题目。' : '支持按分标签能力、遗忘曲线、专题和年代精准出题。'}</p>
                     ${!isUpsolve ? `
-                    <div class="preset-grid">
-                        <button class="preset-btn" data-preset="1200" type="button">1200 · Pupil 基础夯实</button>
-                        <button class="preset-btn" data-preset="1600" type="button">1600 · Expert 蓝名冲刺</button>
-                        <button class="preset-btn" data-preset="2000" type="button">2000 · CM 紫名突破</button>
-                        <button class="preset-btn" data-preset="tourist" type="button">试看 tourist 视角</button>
+                    <div class="preset-row">
+                        <button class="btn btn-ghost btn-sm preset-btn" data-preset="1200" type="button">1200 · Pupil</button>
+                        <button class="btn btn-ghost btn-sm preset-btn" data-preset="1600" type="button">1600 · Expert</button>
+                        <button class="btn btn-ghost btn-sm preset-btn" data-preset="2000" type="button">2000 · CM</button>
+                        <button class="btn btn-ghost btn-sm preset-btn" data-preset="jiangly" type="button">jiangly</button>
                     </div>` : ''}
                 </div>
             `;
@@ -811,8 +784,7 @@
             return;
         }
 
-        listEl.innerHTML = '';
-        items.forEach((prob) => listEl.appendChild(renderProblemCard(prob, { allowSkip: true })));
+        renderProblemTable(listEl, items, { allowSkip: true });
     }
 
     async function syncLiveAc() {
@@ -821,7 +793,7 @@
             showToast('请先输入 Codeforces 用户名', 'info');
             return;
         }
-        showToast(`正在同步 ${username} 的最新提交...`, 'info');
+        showToast(`正在同步 ${username} 的提交记录...`, 'info');
         const cfProf = await fetchCfClientProfile(username, true);
         if (!cfProf) {
             showToast('同步 CF 提交失败，请稍后重试', 'error');
@@ -831,10 +803,10 @@
         state.attemptedSet = cfProf.attemptedSet;
         renderPersonalList();
         if (state.tab === 'bookmarks') renderBookmarksView();
-        showToast(`同步完成：累计 AC ${state.solvedSet.size} 题`, 'success');
+        showToast(`已同步：累计 AC ${state.solvedSet.size} 题`, 'success');
     }
 
-    // ==================== 团队与 6 位模拟赛房间 ====================
+    // ==================== 团队模拟赛 ====================
     async function addTeamMember() {
         const input = $('teamMemberInput');
         const raw = input.value.trim();
@@ -863,12 +835,12 @@
 
     async function fetchTeamProblems() {
         if (!state.teamMembers.length) {
-            showToast('请先添加至少 1 位队员的 CF Handle', 'error');
+            showToast('请先添加至少 1 位队员', 'error');
             return;
         }
         const btn = $('btnFetchTeam');
         btn.disabled = true;
-        renderSkeletonCards($('teamList'), Math.min(state.teamCount, 6));
+        renderSkeletonRows($('teamList'), Math.min(state.teamCount, 6));
 
         const clientProfiles = [];
         const profResults = await Promise.all(state.teamMembers.slice(0, 6).map((m) => fetchCfClientProfile(m.handle)));
@@ -889,7 +861,7 @@
         btn.disabled = false;
 
         if (!res.ok || !res.data || !Array.isArray(res.data.feedList)) {
-            $('teamList').innerHTML = `<div class="empty-hero"><h3>团队出题失败</h3><p>请稍后重试</p></div>`;
+            $('teamList').innerHTML = `<div class="empty-box"><h3>团队出题失败</h3><p>请稍后重试</p></div>`;
             return;
         }
         state.teamItems = res.data.feedList;
@@ -898,7 +870,7 @@
 
     async function createTeamRoom() {
         if (!state.teamItems.length) {
-            showToast('请先点击「生成团队题单」，再创建模拟赛房间', 'error');
+            showToast('请先生成团队题单，再创建房间', 'error');
             return;
         }
         const res = await apiCloud('POST', '/rooms', {
@@ -919,7 +891,7 @@
         startRoomTimerLoop();
         renderTeamView();
         refreshRoomStandings(true);
-        copyText(`${window.location.origin}/?room=${res.data.code}`, `房间 ${res.data.code} 已创建，分享直链已复制！`);
+        copyText(`${window.location.origin}/?room=${res.data.code}`, `房间 ${res.data.code} 已创建，分享直链已复制`);
     }
 
     async function joinTeamRoom(rawCode) {
@@ -945,7 +917,7 @@
         startRoomTimerLoop();
         renderTeamView();
         refreshRoomStandings(true);
-        showToast(`已加入模拟赛房间 ${res.data.code}（${state.teamItems.length} 题）`, 'success');
+        showToast(`已加入房间 ${res.data.code}`, 'success');
     }
 
     async function startRoomTimer() {
@@ -958,7 +930,7 @@
             saveJson(STORAGE.ACTIVE_ROOM, state.activeRoom);
             startRoomTimerLoop();
             renderTeamView();
-            showToast(`房间 ${res.data.code} 2 小时模拟赛正式开打！`, 'success');
+            showToast(`房间 ${res.data.code} 开始 2h 计时`, 'success');
         }
     }
 
@@ -970,7 +942,7 @@
         if (state.roomTimer) clearInterval(state.roomTimer);
         syncTopRoomPill();
         renderTeamView();
-        showToast('已退出当前模拟赛房间', 'info');
+        showToast('已退出房间', 'info');
     }
 
     function formatRoomCountdown(room) {
@@ -1045,7 +1017,7 @@
         state.roomStandings = standings;
         renderTeamView();
         if (!silent) {
-            showToast(`全队战况已更新：已 AC ${Object.keys(standings).length} / ${state.activeRoom.problems.length} 题`, 'success');
+            showToast(`全队 AC ${Object.keys(standings).length} / ${state.activeRoom.problems.length} 题`, 'success');
         }
     }
 
@@ -1068,7 +1040,7 @@
             const solvedCnt = Object.keys(state.roomStandings).length;
             const totalCnt = (state.activeRoom.problems || []).length;
             const pct = totalCnt > 0 ? Math.round((solvedCnt / totalCnt) * 100) : 0;
-            $('roomMetaText').textContent = `全队 AC 进度 ${solvedCnt} / ${totalCnt} 题 (${pct}%) · 24h 有效`;
+            $('roomMetaText').textContent = `AC ${solvedCnt}/${totalCnt} · 24h 有效`;
             $('roomProgressFill').style.width = `${pct}%`;
             $('btnStartRoomTimer').textContent = state.activeRoom.started_at ? '重新计时' : '开始 2h 计时';
         } else {
@@ -1077,21 +1049,16 @@
 
         const rosterEl = $('teamRosterList');
         if (!state.teamMembers.length) {
-            rosterEl.innerHTML = `<span style="font-size:12.5px;color:var(--text-3)">暂未添加队员，在上方输入 CF Handle 添加（自动获取头像与 Rating）</span>`;
+            rosterEl.innerHTML = `<span style="font-size:12px;color:var(--text-3)">暂未添加队员，在上方输入 CF Handle 添加。</span>`;
         } else {
-            rosterEl.innerHTML = state.teamMembers.map((m, idx) => {
-                const rs = getRatingStyle(m.rating);
-                return `
-                    <div class="member-pill" style="--ring:${rs.color}">
-                        <img src="${escapeHtml(normalizeAvatar(m.avatar))}" alt="">
-                        <div class="member-pill-meta">
-                            <a class="member-pill-name" style="color:${rs.color}" href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${escapeHtml(m.handle)}</a>
-                            <span class="member-pill-rank mono">${m.rating || 'Unrated'}</span>
-                        </div>
-                        <button class="member-x" data-idx="${idx}" type="button" title="移除">&times;</button>
-                    </div>
-                `;
-            }).join('');
+            rosterEl.innerHTML = state.teamMembers.map((m, idx) => `
+                <div class="member-pill">
+                    <img src="${escapeHtml(normalizeAvatar(m.avatar))}" alt="">
+                    <a class="member-pill-name" href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${formatCfHandleHtml(m.handle, m.rating)}</a>
+                    <span class="member-pill-rating mono">${m.rating || '—'}</span>
+                    <button class="member-x" data-idx="${idx}" type="button">&times;</button>
+                </div>
+            `).join('');
             rosterEl.querySelectorAll('.member-x').forEach((btn) => {
                 btn.addEventListener('click', () => {
                     state.teamMembers.splice(Number(btn.dataset.idx), 1);
@@ -1106,25 +1073,22 @@
             ? state.activeRoom.problems
             : state.teamItems;
         if (!items.length) {
-            listEl.innerHTML = `<div class="empty-hero"><h3>组队刷题 &amp; 模拟赛</h3><p>添加 1~6 位队友生成分槽题单并创建 6 位短码房间，或在右上角直接输入房间码加入队友的比赛。</p></div>`;
+            listEl.innerHTML = `<div class="empty-box"><h3>团队训练与 6 位房间模拟赛</h3><p>添加队友后点击「生成团队题单」，或右上角输入 6 位房间码加入。</p></div>`;
             return;
         }
-        listEl.innerHTML = '';
-        items.forEach((prob) => {
-            listEl.appendChild(renderProblemCard(prob, { standing: state.roomStandings[String(prob.id)] || null }));
-        });
+        renderProblemTable(listEl, items, { standingsMap: state.roomStandings });
     }
 
-    // ==================== 相似题搜索 ====================
+    // ==================== 相似题检索 ====================
     function renderSimilarEmpty() {
         $('similarList').innerHTML = `
-            <div class="empty-hero">
-                <h3>以题搜题 · ItemCF 相似度矩阵</h3>
-                <p>输入任意 Codeforces 题号或直接粘贴题目链接，快速找到思路与考点最接近的练习题</p>
-                <div class="preset-grid">
-                    <button class="preset-btn" data-sim="1994C" type="button">试搜 1994C</button>
-                    <button class="preset-btn" data-sim="1551C" type="button">试搜 1551C</button>
-                    <button class="preset-btn" data-sim="1800E2" type="button">试搜 1800E2</button>
+            <div class="empty-box">
+                <h3>输入题号或粘贴 CF 链接检索相似题</h3>
+                <p>基于 ItemCF 选手共现矩阵召回思路与考点最接近的题目。</p>
+                <div class="preset-row">
+                    <button class="btn btn-ghost btn-sm preset-btn" data-sim="1994C" type="button">1994C</button>
+                    <button class="btn btn-ghost btn-sm preset-btn" data-sim="1551C" type="button">1551C</button>
+                    <button class="btn btn-ghost btn-sm preset-btn" data-sim="1800E2" type="button">1800E2</button>
                 </div>
             </div>
         `;
@@ -1148,13 +1112,13 @@
     async function fetchSimilarProblems() {
         const pid = extractProblemId($('similarPidInput').value);
         if (!pid) {
-            showToast('请输入有效题号（例如 1994C）', 'error');
+            showToast('请输入有效题号（如 1994C）', 'error');
             return;
         }
         const handle = ($('similarHandleInput').value || state.handleInput || '').trim();
         const btn = $('btnFetchSimilar');
         btn.disabled = true;
-        renderSkeletonCards($('similarList'), 4);
+        renderSkeletonRows($('similarList'), 5);
 
         let rating = 1400;
         let clientProfile = null;
@@ -1181,48 +1145,50 @@
         btn.disabled = false;
 
         if (!res.ok || !res.data || !Array.isArray(res.data.feedList) || !res.data.feedList.length) {
-            $('similarList').innerHTML = `<div class="empty-hero"><h3>未找到与 ${escapeHtml(pid)} 匹配的相似题</h3><p>请确认题号格式如 1994C，且该题在 Codeforces 题库中带有 Rating。</p></div>`;
+            $('similarList').innerHTML = `<div class="empty-box"><h3>未找到与 ${escapeHtml(pid)} 匹配的相似题</h3><p>请确认题号格式如 1994C，且该题在 CF 题库中带有 Rating。</p></div>`;
             return;
         }
         state.similarItems = res.data.feedList;
-        const listEl = $('similarList');
-        listEl.innerHTML = '';
-        state.similarItems.forEach((prob) => listEl.appendChild(renderProblemCard(prob, { forceShowTags: true })));
+        renderProblemTable($('similarList'), state.similarItems, { forceShowTags: true });
     }
 
-    // ==================== MAP-IRT 能力诊断与 SVG 雷达图 ====================
+    // ==================== 能力诊断（精准 CF 段位色 + 相对比例数据表） ====================
     function renderProfileEmpty() {
         $('profileContent').innerHTML = `
-            <div class="empty-hero">
-                <h3>8 维算法能力雷达 + 薄弱短板透视</h3>
-                <p>输入你的 Codeforces 用户名，系统将基于时间衰减 MAP-IRT 模型估算你在每个专题的真实能力 θ</p>
-                <div class="preset-grid">
-                    <button class="preset-btn" id="btnTryDiagDemo" type="button">试看 tourist 能力诊断</button>
+            <div class="empty-box">
+                <h3>输入 Codeforces 用户名进行能力诊断</h3>
+                <p>自动估算各算法专题的真实能力 θ，并标注相对全局 Rating 的强弱水位。</p>
+                <div class="preset-row">
+                    <button class="btn btn-ghost btn-sm" id="btnTryDiagDemo" type="button">示例：jiangly</button>
+                    <button class="btn btn-ghost btn-sm" id="btnTryDiagTourist" type="button">示例：tourist</button>
                 </div>
             </div>
         `;
-        const demo = $('btnTryDiagDemo');
-        if (demo) {
-            demo.addEventListener('click', () => {
-                $('profileHandleInput').value = 'tourist';
-                fetchProfileDiagnosis();
-            });
-        }
+        const d1 = $('btnTryDiagDemo');
+        if (d1) d1.addEventListener('click', () => { $('profileHandleInput').value = 'jiangly'; fetchProfileDiagnosis(); });
+        const d2 = $('btnTryDiagTourist');
+        if (d2) d2.addEventListener('click', () => { $('profileHandleInput').value = 'tourist'; fetchProfileDiagnosis(); });
     }
 
     function buildRadarSvg(tags, baseRating) {
-        const size = 264;
+        const size = 256;
         const cx = size / 2;
         const cy = size / 2;
-        const radius = 88;
+        const radius = 84;
         const dark = state.theme === 'dark';
-        const gridStroke = dark ? 'rgba(255,255,255,0.1)' : '#e2e8f0';
-        const labelFill = dark ? '#94a3b8' : '#475569';
-        const baseStroke = dark ? 'rgba(148,163,184,0.55)' : '#94a3b8';
+        const gridStroke = dark ? 'rgba(255,255,255,0.08)' : 'rgba(9,9,11,0.09)';
+        const labelFill = dark ? '#a1a1aa' : '#52525b';
+        const baseStroke = dark ? 'rgba(255,255,255,0.28)' : 'rgba(9,9,11,0.32)';
+        const accentColor = getCfRatingColor(baseRating);
 
         const map = new Map(tags.map((t) => [t.tag, t]));
-        const minR = Math.max(800, baseRating - 450);
-        const maxR = Math.min(3500, baseRating + 450);
+        const axisThetas = RADAR_AXES.map((a) => {
+            const d = map.get(a.tag);
+            return d ? d.theta : baseRating - 100;
+        });
+        const minR = Math.max(600, Math.min(baseRating - 350, ...axisThetas) - 100);
+        const maxR = Math.max(baseRating + 250, ...axisThetas) + 80;
+        const span = Math.max(200, maxR - minR);
 
         const pointAt = (i, ratio) => {
             const angle = (Math.PI * 2 * i) / RADAR_AXES.length - Math.PI / 2;
@@ -1234,24 +1200,22 @@
             return `<polygon points="${pts}" fill="none" stroke="${gridStroke}" stroke-width="1"/>`;
         }).join('');
 
-        const baseRatio = Math.max(0.15, Math.min(0.95, (baseRating - minR) / Math.max(1, maxR - minR)));
+        const baseRatio = Math.max(0.18, Math.min(0.92, (baseRating - minR) / span));
         const basePts = RADAR_AXES.map((_, i) => pointAt(i, baseRatio).map((v) => v.toFixed(1)).join(',')).join(' ');
 
-        const dataCoords = RADAR_AXES.map((axis, i) => {
-            const d = map.get(axis.tag);
-            const theta = d ? d.theta : baseRating - 100;
-            const ratio = Math.max(0.15, Math.min(1.0, (theta - minR) / Math.max(1, maxR - minR)));
+        const dataCoords = axisThetas.map((theta, i) => {
+            const ratio = Math.max(0.15, Math.min(0.98, (theta - minR) / span));
             return pointAt(i, ratio);
         });
         const dataPts = dataCoords.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
-        const dots = dataCoords.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="#60a5fa" stroke="#1d4ed8" stroke-width="1.2"/>`).join('');
+        const dots = dataCoords.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${accentColor}"/>`).join('');
 
         const spokes = RADAR_AXES.map((axis, i) => {
             const [x, y] = pointAt(i, 1.0);
             const [lx, ly] = pointAt(i, 1.22);
             return `
                 <line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${gridStroke}" stroke-width="1"/>
-                <text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="${labelFill}">${axis.label}</text>
+                <text x="${lx.toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="500" fill="${labelFill}">${axis.label}</text>
             `;
         }).join('');
 
@@ -1259,8 +1223,8 @@
             <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
                 ${rings}
                 ${spokes}
-                <polygon points="${basePts}" fill="none" stroke="${baseStroke}" stroke-dasharray="4 3" stroke-width="1.2"/>
-                <polygon points="${dataPts}" fill="rgba(59,130,246,0.22)" stroke="#3b82f6" stroke-width="2"/>
+                <polygon points="${basePts}" fill="none" stroke="${baseStroke}" stroke-dasharray="3 3" stroke-width="1.1"/>
+                <polygon points="${dataPts}" fill="${accentColor}" fill-opacity="0.14" stroke="${accentColor}" stroke-width="1.75"/>
                 ${dots}
             </svg>
         `;
@@ -1269,47 +1233,94 @@
     function renderProfileData(data) {
         const container = $('profileContent');
         const rating = data.rating || 1200;
-        const weakCount = (data.tags || []).filter((t) => t.struggled || t.delta < -80).length;
-        const radarSvg = buildRadarSvg(data.tags || [], rating);
+        const allTags = data.tags || [];
+        const weakTags = allTags.filter((t) => t.struggled || t.delta < -100);
 
-        const cardsHtml = (data.tags || []).slice(0, 24).map((t) => {
-            const pct = Math.max(8, Math.min(100, Math.round(((t.theta - 800) / 2200) * 100)));
+        let shown = allTags;
+        if (state.diagFilter === 'core') shown = allTags.filter((t) => t.is_core);
+        else if (state.diagFilter === 'weak') shown = weakTags;
+
+        // 动态相对区间，避免高分段所有进度条全部 100% 满格
+        const thetas = allTags.map((t) => t.theta);
+        const minScale = Math.max(600, Math.min(rating - 250, ...thetas) - 80);
+        const maxScale = Math.max(rating + 150, ...thetas) + 60;
+        const scaleSpan = Math.max(200, maxScale - minScale);
+        const refPct = Math.max(5, Math.min(95, ((rating - minScale) / scaleSpan) * 100));
+
+        const rowsHtml = shown.length ? shown.map((t) => {
+            const tierColor = getCfRatingColor(t.theta);
+            const pct = Math.max(6, Math.min(100, ((t.theta - minScale) / scaleSpan) * 100));
             const deltaText = t.delta >= 0 ? `+${t.delta}` : `${t.delta}`;
-            const barColor = t.struggled ? '#f87171' : t.delta < -80 ? '#f59e0b' : '#3b82f6';
             return `
-                <div class="diag-card${t.struggled ? ' struggled' : ''}" data-diag-tag="${escapeHtml(t.tag)}">
-                    <div class="diag-top">
-                        <strong>${escapeHtml(t.tag)}</strong>
-                        <span class="mono" style="color:${barColor};font-weight:750">θ ${t.theta} (${deltaText})</span>
+                <div class="diag-row" data-diag-tag="${escapeHtml(t.tag)}" title="点击针对 ${escapeHtml(t.tag)} 生成训练题单">
+                    <div class="diag-tag-name">
+                        ${t.struggled ? '<span class="struggle-dot" title="卡壳短板"></span>' : ''}
+                        <span>${escapeHtml(t.tag)}</span>
                     </div>
-                    <div class="diag-bar"><span style="width:${pct}%;background:${barColor}"></span></div>
-                    <div class="diag-meta">
-                        <span class="mono">AC ${t.solved} · 失败 ${t.failed_only}</span>
-                        <span>${t.struggled ? '⚠ 卡壳短板' : '点此练题 →'}</span>
+                    <div class="diag-theta">
+                        <span style="color:${tierColor}">${t.theta}</span>
+                        <span class="diag-delta">${deltaText}</span>
                     </div>
+                    <div class="diag-bar-wrap">
+                        <span class="diag-bar-fill" style="width:${pct.toFixed(1)}%;background:${tierColor}"></span>
+                        <span class="diag-bar-ref" style="left:${refPct.toFixed(1)}%" title="全局 Rating 基线 ${rating}"></span>
+                    </div>
+                    <div class="diag-ac">${t.solved} / ${t.failed_only}</div>
+                    <div class="diag-arrow">→</div>
                 </div>
             `;
-        }).join('');
+        }).join('') : `<div style="padding:28px;text-align:center;color:var(--text-3);font-size:12.5px">当前筛选条件下暂无专题</div>`;
 
         container.innerHTML = `
-            <div class="kpi-grid">
-                <div class="kpi-card"><div class="kpi-label">诊断对象</div><div class="kpi-value" style="font-size:18px">${escapeHtml(data.username || '—')}</div></div>
-                <div class="kpi-card"><div class="kpi-label">当前 Rating</div><div class="kpi-value" style="color:${getRatingStyle(rating).color}">${rating}</div></div>
-                <div class="kpi-card"><div class="kpi-label">累计 AC / 参赛</div><div class="kpi-value">${data.total_solved} <span style="font-size:13px;color:var(--text-3)">/ ${data.participated_contests}场</span></div></div>
-                <div class="kpi-card"><div class="kpi-label">重点薄弱专题</div><div class="kpi-value" style="color:${weakCount > 0 ? '#f59e0b' : '#10b981'}">${weakCount}</div></div>
-            </div>
-            <div class="diag-layout">
-                <div class="radar-panel">
-                    ${radarSvg}
-                    <div class="radar-legend">虚线 = 全局 Rating · 蓝色多边形 = 各专题真实 θ</div>
+            <div class="metric-strip">
+                <div class="metric-cell">
+                    <div class="metric-label">Codeforces 账号</div>
+                    <div class="metric-val" style="font-size:19px">${formatCfHandleHtml(data.username || '—', rating)}</div>
                 </div>
-                <div class="diag-grid">${cardsHtml}</div>
+                <div class="metric-cell">
+                    <div class="metric-label">当前 Rating</div>
+                    <div class="metric-val mono" style="color:${getCfRatingColor(rating)}">${rating}</div>
+                </div>
+                <div class="metric-cell">
+                    <div class="metric-label">累计 AC / 参赛</div>
+                    <div class="metric-val mono">${data.total_solved}<span class="metric-sub">/ ${data.participated_contests} 场</span></div>
+                </div>
+                <div class="metric-cell">
+                    <div class="metric-label">相对薄弱专题</div>
+                    <div class="metric-val mono">${weakTags.length}</div>
+                </div>
+            </div>
+
+            <div class="diag-split">
+                <div class="radar-box">
+                    ${buildRadarSvg(allTags, rating)}
+                    <div class="radar-caption">虚线为全局 Rating (${rating}) · 实线按段位着色</div>
+                </div>
+
+                <div class="diag-table-panel">
+                    <div class="diag-table-toolbar">
+                        <span class="diag-table-title">分专题能力 θ（竖线标记全局基线，点击行直接练题）</span>
+                        <div class="seg" id="diagFilterSeg">
+                            <button class="seg-btn${state.diagFilter === 'core' ? ' active' : ''}" data-df="core" type="button">核心</button>
+                            <button class="seg-btn${state.diagFilter === 'weak' ? ' active' : ''}" data-df="weak" type="button">薄弱 (${weakTags.length})</button>
+                            <button class="seg-btn${state.diagFilter === 'all' ? ' active' : ''}" data-df="all" type="button">全部 (${allTags.length})</button>
+                        </div>
+                    </div>
+                    <div>${rowsHtml}</div>
+                </div>
             </div>
         `;
 
-        container.querySelectorAll('.diag-card').forEach((card) => {
-            card.addEventListener('click', () => {
-                const tag = card.dataset.diagTag;
+        container.querySelectorAll('#diagFilterSeg .seg-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.diagFilter = btn.dataset.df;
+                renderProfileData(data);
+            });
+        });
+
+        container.querySelectorAll('.diag-row').forEach((row) => {
+            row.addEventListener('click', () => {
+                const tag = row.dataset.diagTag;
                 state.selectedTags.clear();
                 state.selectedTags.add(tag);
                 if (!POPULAR_TAGS.includes(tag)) POPULAR_TAGS.push(tag);
@@ -1331,7 +1342,7 @@
         }
         const btn = $('btnFetchProfile');
         btn.disabled = true;
-        $('profileContent').innerHTML = `<div class="problem-grid">${Array.from({ length: 4 }).map(() => `<div class="skel-card"><div class="skel-line" style="width:60%"></div><div class="skel-line" style="width:90%"></div></div>`).join('')}</div>`;
+        renderSkeletonRows($('profileContent'), 5);
 
         const [uInfo, cfProf] = await Promise.all([fetchCfUserInfo(handle), fetchCfClientProfile(handle)]);
         const rating = uInfo && uInfo.rating > 0 ? uInfo.rating : 1200;
@@ -1342,10 +1353,14 @@
         btn.disabled = false;
 
         if (!res.ok || !res.data || !Array.isArray(res.data.tags)) {
-            $('profileContent').innerHTML = `<div class="empty-hero"><h3>诊断失败</h3><p>请检查 Codeforces 用户名是否正确</p></div>`;
+            $('profileContent').innerHTML = `<div class="empty-box"><h3>诊断失败</h3><p>请检查用户名是否正确</p></div>`;
             return;
         }
-        state.profileData = { ...res.data, username: res.data.username || handle, rating: res.data.rating || rating };
+        state.profileData = {
+            ...res.data,
+            username: (uInfo && uInfo.handle) || res.data.username || handle,
+            rating: rating,
+        };
         renderProfileData(state.profileData);
     }
 
@@ -1361,7 +1376,7 @@
             renderBookmarkCounts();
             rerenderActiveList();
             const res = await apiCloud('DELETE', `/bookmarks/${encodeURIComponent(pid)}`);
-            showToast(res.ok ? `已移出云端补题本：${pid}` : `本地已移出：${pid}`, 'info');
+            showToast(res.ok ? `已移出补题本：${pid}` : `本地已移出：${pid}`, 'info');
             return;
         }
 
@@ -1389,7 +1404,7 @@
             tags: entry.tag,
             note: entry.note,
         });
-        showToast(res.ok ? `★ 已云端收藏 ${pid} 到补题本` : `已本地收藏 ${pid}`, 'success');
+        showToast(res.ok ? `已收藏 ${pid} 到云端补题本` : `已本地收藏 ${pid}`, 'success');
     }
 
     async function saveBookmarkNote(pid, text) {
@@ -1410,7 +1425,7 @@
             tags: Array.isArray(target.tag) ? target.tag : [],
             note: clean,
         });
-        if (res.ok) showToast(`已云端保存 ${pid} 笔记`, 'success');
+        if (res.ok) showToast(`已保存 ${pid} 笔记`, 'success');
     }
 
     async function skipProblem(pid) {
@@ -1423,7 +1438,7 @@
         state.upsolveItems = state.upsolveItems.filter((p) => String(p.id) !== pid);
         renderPersonalList();
         if (state.token) apiCloud('POST', '/skips', { problem_ids: [pid] });
-        showToast(`已跳过 ${pid}（后续推荐自动避开）`, 'info');
+        showToast(`已跳过 ${pid}`, 'info');
     }
 
     async function clearAllSkips() {
@@ -1438,12 +1453,12 @@
         const banner = $('bmAuthBanner');
         const bindBtn = $('btnBindFromBm');
         if (state.account && state.account.is_verified && state.account.verified_handle) {
-            banner.className = 'bm-banner verified';
-            banner.textContent = `✓ 已绑定 CF 账号 ${state.account.verified_handle}（已登录 ${state.account.device_count || 1} 台设备），网页版与油猴插件补题本实时互通。`;
+            banner.className = 'notice-bar success';
+            banner.textContent = `已绑定 CF 账号 ${state.account.verified_handle}（${state.account.device_count || 1} 台设备），网页版与油猴插件实时互通。`;
             bindBtn.hidden = true;
         } else {
-            banner.className = 'bm-banner';
-            banner.textContent = '当前为免登录云端模式：建议点右上角「CF 认证防丢失」交一发 CE 绑定你的 CF 账号，换电脑或清缓存永不丢数据。';
+            banner.className = 'notice-bar warn';
+            banner.textContent = '当前为免登录云端模式：建议点击右上角「CF 认证绑定」提交一发 CE 绑定账号，防止换设备丢失。';
             bindBtn.hidden = false;
         }
 
@@ -1461,11 +1476,10 @@
 
         const listEl = $('bookmarksList');
         if (!filtered.length) {
-            listEl.innerHTML = `<div class="empty-hero"><h3>${state.bookmarks.length ? '没有匹配的补题本记录' : '补题本还是空的'}</h3><p>${state.bookmarks.length ? '试试切换筛选条件或清空搜索关键词' : '在任意推题列表点击「☆ 收藏」，即可将题目加入云端补题本并记录思路笔记'}</p></div>`;
+            listEl.innerHTML = `<div class="empty-box"><h3>${state.bookmarks.length ? '无匹配记录' : '补题本暂无题目'}</h3><p>${state.bookmarks.length ? '请调整筛选条件或清空搜索词。' : '在任意题单点击 ☆ 即可收藏题目并记录题解思路。'}</p></div>`;
             return;
         }
-        listEl.innerHTML = '';
-        filtered.forEach((bm) => listEl.appendChild(renderProblemCard(bm, { editableNote: true, forceShowTags: true })));
+        renderProblemTable(listEl, filtered, { editableNote: true, forceShowTags: true, col4Label: 'AC 数' });
     }
 
     function rerenderActiveList() {
@@ -1473,9 +1487,7 @@
         else if (state.tab === 'team') renderTeamView();
         else if (state.tab === 'bookmarks') renderBookmarksView();
         else if (state.tab === 'similar' && state.similarItems.length) {
-            const listEl = $('similarList');
-            listEl.innerHTML = '';
-            state.similarItems.forEach((p) => listEl.appendChild(renderProblemCard(p, { forceShowTags: true })));
+            renderProblemTable($('similarList'), state.similarItems, { forceShowTags: true });
         }
     }
 
@@ -1492,7 +1504,7 @@
             $('authStep1').hidden = true;
             $('authStep2').hidden = true;
             $('verifiedHandleDisplay').textContent = state.account.verified_handle;
-            $('verifiedMetaDisplay').textContent = `账号 ID：${state.account.account_id} · 已认证设备：${state.account.device_count || 1} 台 · 云端收藏：${state.bookmarks.length} 题`;
+            $('verifiedMetaDisplay').textContent = `${state.account.account_id} · ${state.account.device_count || 1} 台设备 · ${state.bookmarks.length} 题`;
         } else {
             $('authVerifiedBox').hidden = true;
             $('authStep1').hidden = false;
@@ -1515,7 +1527,7 @@
         const errEl = $('authErr1');
         errEl.hidden = true;
         if (!handle) {
-            errEl.textContent = '请先输入你的 Codeforces 用户名';
+            errEl.textContent = '请输入 Codeforces 用户名';
             errEl.hidden = false;
             return;
         }
@@ -1528,7 +1540,7 @@
         btn.textContent = '获取验证题';
 
         if (!res.ok || !res.data || !res.data.challenge_id) {
-            errEl.textContent = (res.data && res.data.detail) || '发起认证失败，请检查用户名是否正确';
+            errEl.textContent = (res.data && res.data.detail) || '发起认证失败，请检查用户名';
             errEl.hidden = false;
             return;
         }
@@ -1562,7 +1574,7 @@
         errEl.hidden = true;
         const btn = $('btnVerifyChallenge');
         btn.disabled = true;
-        btn.textContent = '正在核验...';
+        btn.textContent = '核验中...';
 
         const res = await apiCloud('POST', '/auth/cf/verify', {
             challenge_id: state.challenge.challenge_id,
@@ -1570,7 +1582,7 @@
         }, Boolean(state.token));
 
         btn.disabled = false;
-        btn.textContent = '我已提交，立即验证';
+        btn.textContent = '我已提交，验证';
 
         if (!res.ok || !res.data || !res.data.ok) {
             errEl.textContent = (res.data && res.data.detail) || '暂未检测到新的 CE 提交，请稍等 3 秒重试';
@@ -1587,7 +1599,7 @@
         await refreshCloudData();
         closeAuthModal();
         const extra = res.data.merged_from_anon ? '（已自动合并本地临时补题本）' : '';
-        showToast(`✓ 认证成功！已登录 CF 账号 ${res.data.verified_handle}${extra}`, 'success');
+        showToast(`认证成功：${res.data.verified_handle}${extra}`, 'success');
     }
 
     async function logoutCurrentDevice() {
@@ -1600,7 +1612,7 @@
         renderAuthUI();
         renderBookmarkCounts();
         closeAuthModal();
-        showToast('已退出当前设备登录', 'info');
+        showToast('已退出当前设备', 'info');
         if (state.tab === 'bookmarks') renderBookmarksView();
     }
 
@@ -1614,14 +1626,14 @@
         localStorage.setItem(STORAGE.TOKEN, key);
         await refreshCloudData();
         closeAuthModal();
-        showToast('Sync Key 已导入并同步云端数据', 'success');
+        showToast('已导入 Sync Key 并同步云端数据', 'success');
     }
 
     function copyText(text, okMsg) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(() => showToast(okMsg, 'success')).catch(() => showToast('复制失败，请手动复制', 'error'));
         } else {
-            showToast('浏览器不支持自动复制，请手动复制', 'info');
+            showToast('请手动复制', 'info');
         }
     }
 
@@ -1639,7 +1651,6 @@
     }
 
     function bindEvents() {
-        // 侧边栏导航与移动端抽屉
         document.querySelectorAll('#mainNav .nav-item').forEach((btn) => {
             btn.addEventListener('click', () => switchTab(btn.dataset.tab));
         });
@@ -1652,7 +1663,6 @@
         $('btnToggleTheme').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
         $('topActiveRoomPill').addEventListener('click', () => switchTab('team'));
 
-        // 个人 / 补题控件
         $('btnFetchPersonal').addEventListener('click', fetchPersonalOrUpsolve);
         $('personalHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchPersonalOrUpsolve(); });
 
@@ -1689,7 +1699,6 @@
         $('btnReplaceAc').addEventListener('click', fetchPersonalOrUpsolve);
         $('btnClearSkips').addEventListener('click', clearAllSkips);
 
-        // 团队与房间
         $('btnAddMember').addEventListener('click', addTeamMember);
         $('teamMemberInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTeamMember(); });
         $('btnFetchTeam').addEventListener('click', fetchTeamProblems);
@@ -1700,29 +1709,26 @@
         $('btnRefreshStandings').addEventListener('click', () => refreshRoomStandings(false));
         $('btnCopyRoomLink').addEventListener('click', () => {
             if (state.activeRoom && state.activeRoom.code) {
-                copyText(`${window.location.origin}/?room=${state.activeRoom.code}`, '模拟赛直链已复制，发群里队友免插件直接开打！');
+                copyText(`${window.location.origin}/?room=${state.activeRoom.code}`, '分享直链已复制');
             }
         });
         $('btnLeaveRoom').addEventListener('click', leaveRoom);
 
-        // 相似题与诊断
         $('btnFetchSimilar').addEventListener('click', fetchSimilarProblems);
         $('similarPidInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchSimilarProblems(); });
         $('btnFetchProfile').addEventListener('click', fetchProfileDiagnosis);
         $('profileHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchProfileDiagnosis(); });
 
-        // 补题本
         $('bmSearchInput').addEventListener('input', (e) => {
             state.bmQuery = e.target.value;
             renderBookmarksView();
         });
         $('btnRefreshBookmarks').addEventListener('click', async () => {
             await refreshCloudData();
-            showToast('云端补题本已刷新', 'success');
+            showToast('已刷新云端补题本', 'success');
         });
         $('btnBindFromBm').addEventListener('click', () => openAuthModal(true));
 
-        // 认证弹窗
         $('authHeaderBtn').addEventListener('click', () => openAuthModal(false));
         $('authSidebarBtn').addEventListener('click', () => openAuthModal(false));
         $('btnCloseAuthModal').addEventListener('click', closeAuthModal);
@@ -1731,7 +1737,7 @@
         $('btnStartChallenge').addEventListener('click', startCfChallenge);
         $('ceHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') startCfChallenge(); });
         $('btnCopyCeSnippet').addEventListener('click', () => {
-            if (state.challenge) copyText(state.challenge.ce_snippet, 'CE 验证代码已复制！');
+            if (state.challenge) copyText(state.challenge.ce_snippet, '已复制 CE 验证代码');
         });
         $('btnVerifyChallenge').addEventListener('click', verifyCfChallenge);
         $('btnBackStep1').addEventListener('click', () => {
@@ -1741,7 +1747,7 @@
         $('btnReverifyOther').addEventListener('click', () => openAuthModal(true));
         $('btnLogoutDevice').addEventListener('click', logoutCurrentDevice);
         $('btnCopySyncKey').addEventListener('click', () => {
-            if (state.token) copyText(state.token, 'Sync Key 已复制');
+            if (state.token) copyText(state.token, '已复制 Sync Key');
             else showToast('当前还没有 Sync Key', 'info');
         });
         $('btnImportSyncKey').addEventListener('click', importManualSyncKey);

@@ -185,7 +185,7 @@ double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
                                      double global_rating) {
     if (solved_obs.empty() && failed_obs.empty()) {
         // 未练过的 tag 从略低于全局水平起步，避免冷启动劝退
-        return std::clamp(global_rating - 100.0, 800.0, 3500.0);
+        return std::clamp(global_rating - 100.0, 800.0, 4000.0);
     }
 
     // 针对 OJ “只交有把握的题”导致的纯正样本漂移，按加权 80 分位添加软上界伪负观测
@@ -224,7 +224,7 @@ double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
     constexpr double kInvVar = 1.0 / (kPriorSigma * kPriorSigma);
     constexpr double kAlpha2 = kCfEloAlpha * kCfEloAlpha;
 
-    double theta = std::clamp(global_rating, 800.0, 3500.0);
+    double theta = std::clamp(global_rating, 800.0, 4000.0);
     for (int iter = 0; iter < 15; ++iter) {
         double grad = -(theta - global_rating) * kInvVar;
         double hess = -kInvVar;  // 严格小于 0（严格凹函数）
@@ -248,7 +248,7 @@ double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
         }
 
         const double step = grad / hess;  // hess < 0，故 theta - step 沿梯度上升
-        theta = std::clamp(theta - step, 800.0, 3500.0);
+        theta = std::clamp(theta - step, 800.0, 4000.0);
         if (std::abs(step) < 1e-2) {
             break;
         }
