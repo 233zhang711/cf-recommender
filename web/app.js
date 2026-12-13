@@ -1915,8 +1915,8 @@
     function renderProfileEmpty() {
         $('profileContent').innerHTML = `
             <div class="empty-card">
-                <h3>生成你的黑金能力战绩图</h3>
-                <p>输入 Codeforces 用户名，查看六维破框雷达海报，以及各算法专题在当前颜色段位中的真实分位数。</p>
+                <h3>查一下各专题水平</h3>
+                <p>输入 CF 用户名，看六维雷达图和各专题在同段位里的位置。</p>
                 <div class="preset-strip">
                     <button class="btn btn-glass btn-sm" id="btnTryDiagDemo" type="button">看看 jiangly</button>
                     <button class="btn btn-glass btn-sm" id="btnTryDiagTourist" type="button">看看 tourist</button>
@@ -1953,11 +1953,11 @@
     }
 
     function buildDonkRadarSvg(axes, tier, animate = true) {
-        const W = 560;
-        const H = 430;
+        const W = 590;
+        const H = 436;
         const cx = W / 2;
-        const cy = H / 2 + 10;
-        const R = 114;
+        const cy = H / 2 + 8;
+        const R = 112;
         const N = axes.length;
 
         const ringSpecs = [
@@ -2004,88 +2004,309 @@
         const polyPts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
 
         const labelPositions = [
-            { x: cx, y: 34, anchor: 'middle' },
-            { x: W - 16, y: cy - 58, anchor: 'end' },
-            { x: W - 16, y: cy + 82, anchor: 'end' },
-            { x: cx, y: H - 22, anchor: 'middle' },
-            { x: 16, y: cy + 82, anchor: 'start' },
-            { x: 16, y: cy - 58, anchor: 'start' },
+            { x: cx, y: 32, anchor: 'middle' },
+            { x: W - 16, y: cy - 72, anchor: 'end' },
+            { x: W - 16, y: cy + 56, anchor: 'end' },
+            { x: cx, y: H - 24, anchor: 'middle' },
+            { x: 16, y: cy + 56, anchor: 'start' },
+            { x: 16, y: cy - 72, anchor: 'start' },
         ];
 
         const labelsHtml = coords.map((c, i) => {
             const pos = labelPositions[i];
             const a = c.a;
-            const tip = `点击针对 ${escapeHtml(a.tag)} 定向出题（同段位超越 ${Math.round(c.pct)}%）`;
+            const tip = `点此直接刷 ${escapeHtml(a.tag)}（同段位超越 ${Math.round(c.pct)}%）`;
             if (c.isBest) {
                 if (pos.anchor === 'middle') {
+                    const topY = i === 0 ? pos.y : pos.y - 16;
                     return `
                         <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                            <text x="${pos.x - 14}" y="${pos.y}" text-anchor="end" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)}</text>
-                            <text x="${pos.x - 14}" y="${pos.y + 17}" text-anchor="end" font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</text>
-                            <text x="${pos.x - 4}" y="${pos.y + 4}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
-                            <text x="${pos.x + 2}" y="${pos.y + 28}" text-anchor="start" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                            <text x="${pos.x - 14}" y="${topY}" text-anchor="end" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
+                            <text x="${pos.x - 14}" y="${topY + 17}" text-anchor="end" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                            <text x="${pos.x - 4}" y="${topY + 4}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                            <text x="${pos.x + 2}" y="${topY + 28}" text-anchor="start" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                         </g>
                     `;
                 }
                 if (pos.anchor === 'start') {
                     return `
                         <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                            <text x="${pos.x}" y="${pos.y - 6}" text-anchor="start" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)} <tspan font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</tspan></text>
-                            <text x="${pos.x}" y="${pos.y + 23}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
-                            <text x="${pos.x + 4}" y="${pos.y + 47}" text-anchor="start" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                            <text x="${pos.x}" y="${pos.y}" text-anchor="start" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
+                            <text x="${pos.x}" y="${pos.y + 16}" text-anchor="start" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                            <text x="${pos.x}" y="${pos.y + 44}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                            <text x="${pos.x + 4}" y="${pos.y + 67}" text-anchor="start" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                         </g>
                     `;
                 }
                 return `
                     <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                        <text x="${pos.x}" y="${pos.y - 6}" text-anchor="end" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)} <tspan font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</tspan></text>
-                        <text x="${pos.x}" y="${pos.y + 23}" text-anchor="end" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
-                        <text x="${pos.x - 4}" y="${pos.y + 47}" text-anchor="end" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                        <text x="${pos.x}" y="${pos.y}" text-anchor="end" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
+                        <text x="${pos.x}" y="${pos.y + 16}" text-anchor="end" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                        <text x="${pos.x}" y="${pos.y + 44}" text-anchor="end" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                        <text x="${pos.x - 4}" y="${pos.y + 67}" text-anchor="end" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                     </g>
                 `;
             }
+            const baseY = pos.anchor === 'middle' ? pos.y : pos.y + 18;
             return `
                 <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                    <text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" font-size="15" font-weight="700" fill="#f3f1eb">${escapeHtml(a.en)} <tspan font-family="ui-monospace,monospace">${a.theta}</tspan></text>
-                    <text x="${pos.x}" y="${pos.y + 18}" text-anchor="${pos.anchor}" font-size="12" fill="#b7b0a2">(${escapeHtml(a.zh)} · 超越 ${Math.round(c.pct)}%)</text>
+                    <text x="${pos.x}" y="${baseY}" text-anchor="${pos.anchor}" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)} <tspan font-size="15" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#e5dec9">${a.theta}</tspan></text>
+                    <text x="${pos.x}" y="${baseY + 18}" text-anchor="${pos.anchor}" font-size="11.5" fill="#a89f8d"><tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">${escapeHtml(a.tag)}</tspan> · 超越 ${Math.round(c.pct)}%</text>
                 </g>
             `;
         }).join('');
 
+        const svgMarkup = `
+            <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="六维能力雷达图">
+                <defs>
+                    <linearGradient id="donkPolyFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                        <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.46"/>
+                        <stop offset="55%" stop-color="#b89852" stop-opacity="0.30"/>
+                        <stop offset="100%" stop-color="#e8cc80" stop-opacity="0.40"/>
+                    </linearGradient>
+                    <linearGradient id="donkGoldText" x1="0%" y1="0%" x2="0%" y2="100%">
+                        <stop offset="0%" stop-color="#fff8d6"/>
+                        <stop offset="55%" stop-color="#ecd286"/>
+                        <stop offset="100%" stop-color="#b99649"/>
+                    </linearGradient>
+                    <filter id="donkPolyGlow" x="-20%" y="-20%" width="140%" height="140%">
+                        <feGaussianBlur stdDeviation="3.5" result="blur"/>
+                        <feMerge>
+                            <feMergeNode in="blur"/>
+                            <feMergeNode in="SourceGraphic"/>
+                        </feMerge>
+                    </filter>
+                    <filter id="donkGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
+                        <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#d4b158" flood-opacity="0.32"/>
+                    </filter>
+                </defs>
+                ${watermark}
+                ${ringsHtml}
+                <polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyPts}" fill="url(#donkPolyFill)" stroke="#f7e7b4" stroke-width="2.4" stroke-linejoin="miter" filter="url(#donkPolyGlow)"/>
+                ${labelsHtml}
+            </svg>
+        `;
+
         return {
-            svg: `
-                <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="六维能力雷达图">
-                    <defs>
-                        <linearGradient id="donkPolyFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                            <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.46"/>
-                            <stop offset="55%" stop-color="#b89852" stop-opacity="0.30"/>
-                            <stop offset="100%" stop-color="#e8cc80" stop-opacity="0.40"/>
-                        </linearGradient>
-                        <linearGradient id="donkGoldText" x1="0%" y1="0%" x2="0%" y2="100%">
-                            <stop offset="0%" stop-color="#fff8d6"/>
-                            <stop offset="55%" stop-color="#ecd286"/>
-                            <stop offset="100%" stop-color="#b99649"/>
-                        </linearGradient>
-                        <filter id="donkPolyGlow" x="-20%" y="-20%" width="140%" height="140%">
-                            <feGaussianBlur stdDeviation="3.5" result="blur"/>
-                            <feMerge>
-                                <feMergeNode in="blur"/>
-                                <feMergeNode in="SourceGraphic"/>
-                            </feMerge>
-                        </filter>
-                        <filter id="donkGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                            <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#d4b158" flood-opacity="0.32"/>
-                        </filter>
-                    </defs>
-                    ${watermark}
-                    ${ringsHtml}
-                    <polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyPts}" fill="url(#donkPolyFill)" stroke="#f7e7b4" stroke-width="2.4" stroke-linejoin="miter" filter="url(#donkPolyGlow)"/>
-                    ${labelsHtml}
-                </svg>
-            `,
+            svg: svgMarkup,
             bestCount: coords.filter((c) => c.isBest).length,
             avgPct: coords.reduce((s, c) => s + c.pct, 0) / Math.max(1, coords.length),
         };
+    }
+
+    function loadCanvasImage(src) {
+        return new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = src;
+        });
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+    }
+
+    async function exportDonkPosterPng(data, tier, radar, topWord, topVal) {
+        const W = 1200;
+        const H = 620;
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = W * scale;
+        canvas.height = H * scale;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
+
+        // 背景底色 + 双暖金微光
+        const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+        bgGrad.addColorStop(0, '#0b0b0c');
+        bgGrad.addColorStop(0.55, '#131210');
+        bgGrad.addColorStop(1, '#09090b');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, H);
+
+        const glowL = ctx.createRadialGradient(210, 340, 10, 210, 340, 340);
+        glowL.addColorStop(0, 'rgba(226, 194, 118, 0.16)');
+        glowL.addColorStop(1, 'rgba(226, 194, 118, 0)');
+        ctx.fillStyle = glowL;
+        ctx.fillRect(0, 0, W, H);
+
+        const glowR = ctx.createRadialGradient(780, 310, 20, 780, 310, 420);
+        glowR.addColorStop(0, 'rgba(212, 180, 106, 0.13)');
+        glowR.addColorStop(1, 'rgba(212, 180, 106, 0)');
+        ctx.fillStyle = glowR;
+        ctx.fillRect(0, 0, W, H);
+
+        // 外框细金边
+        drawRoundedRect(ctx, 14, 14, W - 28, H - 28, 20);
+        ctx.strokeStyle = 'rgba(224, 198, 132, 0.30)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // 左侧选手名片区
+        const leftX = 56;
+        ctx.fillStyle = '#a89b7e';
+        ctx.font = '700 13px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(tier.en, leftX, 74);
+
+        const handleText = String(data.username || '—');
+        const handleSize = handleText.length > 14 ? 32 : handleText.length > 10 ? 38 : 44;
+        const goldGrad = ctx.createLinearGradient(0, 82, 0, 134);
+        goldGrad.addColorStop(0, '#fff3c7');
+        goldGrad.addColorStop(0.55, '#e7cc7e');
+        goldGrad.addColorStop(1, '#bd9c4f');
+        ctx.fillStyle = goldGrad;
+        ctx.font = `900 ${handleSize}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.fillText(handleText, leftX, 122, 320);
+
+        const rating = Number(data.rating) || 1200;
+        ctx.fillStyle = '#b8b0a0';
+        ctx.font = '500 14px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(`${rating} · AC ${Number(data.total_solved || 0).toLocaleString()} · ${data.participated_contests || 0} 场`, leftX, 152);
+
+        // 头像背徽暗纹 + 头像
+        const avCx = leftX + 145;
+        const avCy = 290;
+        ctx.save();
+        ctx.fillStyle = 'rgba(245, 227, 176, 0.065)';
+        ctx.font = '900 104px ui-sans-serif, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tier.short, avCx, avCy);
+        ctx.restore();
+
+        const avSize = 136;
+        const avX = avCx - avSize / 2;
+        const avY = avCy - avSize / 2;
+        drawRoundedRect(ctx, avX - 4, avY - 4, avSize + 8, avSize + 8, 22);
+        ctx.fillStyle = '#151412';
+        ctx.fill();
+        ctx.strokeStyle = '#d8be7b';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        const avatarUrl = normalizeAvatar(data.avatar);
+        const proxyUrl = `${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(avatarUrl)}`;
+        const avImg = await loadCanvasImage(proxyUrl);
+        ctx.save();
+        drawRoundedRect(ctx, avX, avY, avSize, avSize, 18);
+        ctx.clip();
+        if (avImg) {
+            const iw = avImg.naturalWidth || avImg.width;
+            const ih = avImg.naturalHeight || avImg.height;
+            const ratio = Math.max(avSize / iw, avSize / ih);
+            const dw = iw * ratio;
+            const dh = ih * ratio;
+            ctx.drawImage(avImg, avX + (avSize - dw) / 2, avY + (avSize - dh) / 2, dw, dh);
+        } else {
+            ctx.fillStyle = '#1c1a17';
+            ctx.fillRect(avX, avY, avSize, avSize);
+            ctx.fillStyle = goldGrad;
+            ctx.font = '900 42px ui-sans-serif, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(handleText.slice(0, 2).toUpperCase(), avCx, avCy);
+        }
+        ctx.restore();
+
+        // 段位胶囊
+        const pillText = `${tier.name} · ${rating}`;
+        ctx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const pillW = ctx.measureText(pillText).width + 28;
+        drawRoundedRect(ctx, avCx - pillW / 2, avY + avSize + 16, pillW, 28, 14);
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        ctx.fill();
+        ctx.strokeStyle = tier.color;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = tier.color;
+        ctx.textAlign = 'center';
+        ctx.fillText(pillText, avCx, avY + avSize + 35);
+
+        if (radar.bestCount > 0) {
+            ctx.fillStyle = '#d8c28d';
+            ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
+            ctx.fillText(`${radar.bestCount} 项超出${tier.name}上限`, avCx, avY + avSize + 64);
+        }
+        ctx.textAlign = 'left';
+
+        // 左下同段位排名
+        ctx.strokeStyle = '#2e291e';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(leftX, 468);
+        ctx.lineTo(leftX + 292, 468);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9c927d';
+        ctx.font = '500 13px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(`${tier.name}同段位排名`, leftX, 496);
+
+        ctx.fillStyle = '#e2c982';
+        ctx.font = '900 22px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(topWord, leftX, 548);
+        const wordW = ctx.measureText(topWord).width;
+
+        const topGrad = ctx.createLinearGradient(0, 502, 0, 558);
+        topGrad.addColorStop(0, '#fff3c7');
+        topGrad.addColorStop(0.55, '#e7cc7e');
+        topGrad.addColorStop(1, '#bd9c4f');
+        ctx.fillStyle = topGrad;
+        ctx.font = '900 54px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(topVal, leftX + wordW + 10, 552);
+
+        // 右侧双金线框 + 雷达 SVG
+        const fx = 408;
+        const fy = 40;
+        const fw = 752;
+        const fh = 540;
+        drawRoundedRect(ctx, fx, fy, fw, fh, 12);
+        ctx.strokeStyle = 'rgba(224, 198, 132, 0.50)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        drawRoundedRect(ctx, fx + 6, fy + 6, fw - 12, fh - 12, 8);
+        ctx.strokeStyle = 'rgba(224, 198, 132, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        const cleanSvg = radar.svg.replace('class="donk-poly-anim"', '');
+        const svgBlob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
+        const svgUrl = URL.createObjectURL(svgBlob);
+        const svgImg = await loadCanvasImage(svgUrl);
+        URL.revokeObjectURL(svgUrl);
+        if (svgImg) {
+            const targetW = 708;
+            const targetH = Math.round((436 / 590) * targetW);
+            ctx.drawImage(svgImg, fx + (fw - targetW) / 2, fy + (fh - targetH) / 2, targetW, targetH);
+        }
+
+        // 右下角克制水印
+        ctx.fillStyle = 'rgba(184, 176, 160, 0.45)';
+        ctx.font = '500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText('CF-Recommender', W - 28, H - 24);
+
+        return new Promise((resolve) => {
+            canvas.toBlob((blob) => {
+                if (!blob) { resolve(false); return; }
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `cf-stats-${handleText.replace(/[^A-Za-z0-9_.-]/g, '_')}.png`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+                resolve(true);
+            }, 'image/png');
+        });
     }
 
     function renderProfileData(data, animate = true) {
@@ -2124,10 +2345,10 @@
             const pctLabel = pct >= 50 ? `超越 ${pct >= 99 ? '99' : Math.round(pct)}%` : `后 ${Math.round(pct)}%`;
 
             return `
-                <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="点击针对 ${escapeHtml(t.tag)} 定向出题">
+                <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="点此直接刷 ${escapeHtml(t.tag)}">
                     <div class="tier-tag-cell">
                         ${t.struggled ? '<span class="dv-err-dot" title="高失败率短板"></span>' : ''}
-                        <span class="tier-tag-name">${zhName ? `${escapeHtml(zhName)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px">${escapeHtml(t.tag)}</span>` : escapeHtml(t.tag)}</span>
+                        <span class="tier-tag-name">${zhName ? `${escapeHtml(zhName)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px;font-family:var(--f-mono)">${escapeHtml(t.tag)}</span>` : escapeHtml(t.tag)}</span>
                         ${isBest ? '<span class="gold-serif tier-best-mark">best</span>' : ''}
                     </div>
                     <div class="tier-theta" style="color:${itemCol}">${theta}</div>
@@ -2143,20 +2364,17 @@
                     <div class="tier-go">${ICONS.arrow}</div>
                 </div>
             `;
-        }).join('') : `<div style="padding:36px;text-align:center;color:var(--ink-3);font-size:13px">当前筛选条件下暂无专题</div>`;
+        }).join('') : `<div style="padding:36px;text-align:center;color:var(--ink-3);font-size:13px">当前筛选下没有专题</div>`;
 
         container.innerHTML = `
             <div class="donk-diag-stack">
                 <div class="donk-poster">
                     <div class="donk-poster-grid">
-                        <div class="donk-frame">
-                            ${radar.svg}
-                        </div>
                         <div class="donk-stage">
                             <div>
                                 <div class="donk-tier-en">${escapeHtml(tier.en)}</div>
                                 <div class="donk-handle gold-solid">${escapeHtml(data.username || '—')}</div>
-                                <div class="donk-sub-meta">Rating <span id="kpiRatingNum">${rating}</span> · 累计 AC <span id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</span> · 参赛 <span id="kpiContestNum">${data.participated_contests || 0}</span> 场</div>
+                                <div class="donk-sub-meta"><span id="kpiRatingNum">${rating}</span> · AC <span id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</span> · <span id="kpiContestNum">${data.participated_contests || 0}</span> 场</div>
                             </div>
 
                             <div class="donk-avatar-center">
@@ -2165,16 +2383,30 @@
                                     <img src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="${escapeHtml(data.username || '')}">
                                 </div>
                                 <span class="donk-tier-pill" style="color:${tier.color};border:1px solid ${tier.color}">${tier.name} · ${rating}</span>
-                                <div class="donk-best-note">${radar.bestCount > 0 ? `★ 六维中 ${radar.bestCount} 项触发 BEST 破框` : '点击任意专题轴即可定向练题'}</div>
+                                <div class="donk-best-note">${radar.bestCount > 0 ? `${radar.bestCount} 项超出${tier.name}上限` : '点右侧专题可直接刷题'}</div>
                             </div>
 
                             <div class="donk-top-block">
-                                <div class="donk-top-cap">在「${tier.name}」段位中的综合表现</div>
+                                <div class="donk-top-cap">${tier.name}同段位排名</div>
                                 <div class="donk-top-row">
                                     <span class="donk-top-word">${topWord}</span>
                                     <span class="donk-top-num gold-solid">${topVal}</span>
                                 </div>
+                                <div class="donk-share-bar">
+                                    <button class="donk-share-btn primary" id="btnExportPosterPng" type="button">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                        <span>保存图片</span>
+                                    </button>
+                                    <button class="donk-share-btn" id="btnSharePosterLink" type="button">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
+                                        <span>复制分享链接</span>
+                                    </button>
+                                </div>
                             </div>
+                        </div>
+
+                        <div class="donk-frame">
+                            ${radar.svg}
                         </div>
                     </div>
                 </div>
@@ -2182,8 +2414,8 @@
                 <div class="tier-table-card">
                     <div class="tier-table-head">
                         <div>
-                            <div class="tier-table-title">在「${tier.name} (${tier.low}–${tier.ceil})」段位中的各专题分位明细</div>
-                            <div class="tier-table-sub">外框与红线基准 = ${tier.ceil} · 同段位超越 95% 自动点亮香槟金 best · 点击任意行直接练该专题</div>
+                            <div class="tier-table-title">${tier.name}（${tier.low}–${tier.ceil}）各专题排行</div>
+                            <div class="tier-table-sub">红线为段位上限 ${tier.ceil}，超过 95% 同段位标为 best，点任意一行直接刷题</div>
                         </div>
                         <div class="seg-track" id="diagFilterSeg">
                             <button class="seg-opt${state.diagFilter === 'core' ? ' active' : ''}" data-df="core" type="button">核心专题</button>
@@ -2192,10 +2424,10 @@
                         </div>
                     </div>
                     <div class="tier-table-cols">
-                        <span>算法专题</span>
-                        <span style="text-align:right">估算分 θ</span>
-                        <span>相对段位上限（红线 = ${tier.ceil}）</span>
-                        <span style="text-align:right">同色段位分位</span>
+                        <span>专题</span>
+                        <span style="text-align:right">估算分</span>
+                        <span>相对段位上限（${tier.ceil}）</span>
+                        <span style="text-align:right">同段位位置</span>
                         <span style="text-align:right">AC / 错</span>
                         <span></span>
                     </div>
@@ -2210,6 +2442,30 @@
             animateCount($('kpiContestNum'), Number(data.participated_contests || 0), 520, false);
         }
         syncSegSlider($('diagFilterSeg'));
+
+        const expBtn = $('btnExportPosterPng');
+        if (expBtn) {
+            expBtn.addEventListener('click', async () => {
+                expBtn.disabled = true;
+                const label = expBtn.querySelector('span');
+                if (label) label.textContent = '生成中...';
+                try {
+                    const ok = await exportDonkPosterPng(data, tier, radar, topWord, topVal);
+                    showToast(ok ? '战绩图已保存' : '生成图片失败，请重试', ok ? 'success' : 'error');
+                } catch (_) {
+                    showToast('生成图片失败，请重试', 'error');
+                }
+                expBtn.disabled = false;
+                if (label) label.textContent = '保存图片';
+            });
+        }
+        const linkBtn = $('btnSharePosterLink');
+        if (linkBtn) {
+            linkBtn.addEventListener('click', () => {
+                const shareUrl = `${window.location.origin}${BASE_PREFIX}/?profile=${encodeURIComponent(data.username || '')}`;
+                copyText(shareUrl, '分享链接已复制，发给朋友点开就能看');
+            });
+        }
 
         container.querySelectorAll('#diagFilterSeg .seg-opt').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -2990,9 +3246,14 @@
 
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get('room');
+        const profileParam = params.get('profile');
         if (roomParam) {
             switchTab('team');
             joinTeamRoom(roomParam);
+        } else if (profileParam) {
+            switchTab('profile');
+            $('profileHandleInput').value = profileParam.trim();
+            fetchProfileDiagnosis();
         } else {
             switchTab(state.tab || 'home', { skipSave: true });
             if (state.activeRoom && state.activeRoom.code) {

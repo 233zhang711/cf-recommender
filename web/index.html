@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=8.0">
+    <link rel="stylesheet" href="./styles.css?v=8.1">
 </head>
 <body>
     <div class="app-shell">
@@ -325,7 +325,7 @@
                     <header class="hero-header">
                         <div class="hero-copy">
                             <h1 class="hero-title">能力诊断</h1>
-                            <p class="hero-sub">看看你在各个算法专题上的真实水平，点一下薄弱项就能直接练题。</p>
+                            <p class="hero-sub">按过题记录算出的各专题实力，点任意一项可以直接刷对应标签。</p>
                         </div>
                     </header>
 
@@ -484,7 +484,7 @@
             <div class="modal-head">
                 <div>
                     <h2 id="fbModalTitle">问题反馈</h2>
-                    <p class="modal-sub">遇到推题不准、数据异常或页面故障？提交时会自动附带当前页面快照，方便快速排查。</p>
+                    <p class="modal-sub">遇到推题不准、数据对不上或页面报错可以直接反馈，会自动带上当前页面状态方便排查。</p>
                 </div>
                 <button class="modal-close" id="btnCloseFeedbackModal" type="button" aria-label="关闭">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -500,7 +500,7 @@
                     <button class="fb-cat" data-cat="other" type="button">其他</button>
                 </div>
 
-                <textarea id="fbMessageInput" class="fb-textarea" rows="4" maxlength="2000" placeholder="说说你遇到了什么问题（例如：哪道题推得不合适、哪个按钮没反应或数据对不上）..."></textarea>
+                <textarea id="fbMessageInput" class="fb-textarea" rows="4" maxlength="2000" placeholder="简单说说遇到了什么问题，比如哪道题不合适、哪里报错了..."></textarea>
 
                 <div class="fb-shot-box">
                     <div class="fb-shot-zone" id="fbShotZone" tabindex="0">
@@ -515,7 +515,7 @@
 
                 <label class="fb-snap-check">
                     <input id="fbIncludeSnapshot" type="checkbox" checked>
-                    <span>附带当前状态快照（含页面参数、题单与最近请求日志，已自动去除密钥）</span>
+                    <span>附带当前页面状态（已去除密钥，方便定位问题）</span>
                 </label>
 
                 <details class="adv-sync" id="fbSnapshotDetails">
@@ -535,6 +535,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=8.0" defer></script>
+    <script src="./app.js?v=8.1" defer></script>
 </body>
 </html>

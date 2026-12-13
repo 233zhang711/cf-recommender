@@ -16,7 +16,7 @@ import psycopg
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 APP_ENV = (os.getenv("APP_ENV", "prod") or "prod").strip().lower()
@@ -389,6 +389,37 @@ def health():
             cur.execute("SELECT 1")
     pong = redis_client.ping()
     return {"status": "ok", "env": APP_ENV, "postgres": True, "redis": bool(pong)}
+
+
+@app.get("/api/v1/cf-avatar")
+def proxy_cf_avatar(url: str = ""):
+    raw = url.strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() != "userpic.codeforces.org":
+        raise HTTPException(status_code=400, detail="Only userpic.codeforces.org avatars are allowed")
+    req = urllib.request.Request(
+        raw,
+        headers={"User-Agent": "cf-recommender-cloud-api/1.2", "Accept": "image/*"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+            if not ctype.startswith("image/"):
+                raise HTTPException(status_code=502, detail="Invalid avatar content type")
+            data = resp.read(512 * 1024 + 1)
+            if len(data) > 512 * 1024:
+                raise HTTPException(status_code=502, detail="Avatar too large")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=502, detail="Failed to fetch avatar")
+    return Response(
+        content=data,
+        media_type=ctype,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 # ==================== 账户与多设备 Sync Token 鉴权 ====================
