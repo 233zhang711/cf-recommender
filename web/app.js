@@ -2081,6 +2081,12 @@
         return CF_TIERS[0];
     }
 
+    function getRatingColor(rating) {
+        const r = Number(rating) || 0;
+        if (r <= 0) return 'var(--ink-3)';
+        return getCfTier(r).color;
+    }
+
     function normalCdf(z) {
         const t = 1 / (1 + 0.2316419 * Math.abs(z));
         const d = 0.3989423 * Math.exp((-z * z) / 2);
@@ -5232,7 +5238,7 @@
         return {
             client: {
                 source: 'web',
-                version: '8.0',
+                version: '8.7.1',
                 env: IS_STAGING ? 'staging' : 'prod',
                 theme: state.theme,
                 viewport: `${window.innerWidth}x${window.innerHeight}`,
