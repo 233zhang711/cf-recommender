@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CF-Recommender · Codeforces 智能刷题工作室</title>
-    <meta name="description" content="Codeforces 个性化智能推题、赛后补题、MAP-IRT 能力诊断、相似题检索、云端补题本与团队 6 位房间模拟赛平台">
+    <title>CF-Recommender · Codeforces 刷题助手</title>
+    <meta name="description" content="Codeforces 推题、赛后补题、专题能力分析、找相似题、补题本与团队模拟赛">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090a0e'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23f59e0b'/%3E%3Crect x='13.5' y='8' width='5' height='18' rx='1.5' fill='%2360a5fa'/%3E%3Crect x='21' y='12' width='5' height='14' rx='1.5' fill='%23f87171'/%3E%3C/svg%3E">
     <script>
         (function(){
@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=7.2.1">
+    <link rel="stylesheet" href="/styles.css?v=7.3">
 </head>
 <body>
     <div class="app-shell">
@@ -45,7 +45,7 @@
                 <span class="side-avatar" id="sideAvatarWrap">CF</span>
                 <span class="side-id-copy">
                     <span class="side-id-name" id="sideAccountName">未绑定 CF 账号</span>
-                    <span class="side-id-sub" id="sideAccountSub">交一发 CE 无密码登录</span>
+                    <span class="side-id-sub" id="sideAccountSub">点击绑定账号</span>
                 </span>
                 <span class="status-led" id="sideStatusDot"></span>
             </button>
@@ -76,15 +76,15 @@
                     </button>
                     <button class="nav-item" data-tab="similar" type="button">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
-                        <span>相似题检索</span>
+                        <span>找相似题</span>
                     </button>
                 </div>
 
                 <div class="nav-section">
-                    <div class="nav-sec-label">沉淀</div>
+                    <div class="nav-sec-label">收藏</div>
                     <button class="nav-item" data-tab="bookmarks" type="button">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M19 21l-7-4.8L5 21V5.2A2.2 2.2 0 0 1 7.2 3h9.6A2.2 2.2 0 0 1 19 5.2V21z"/></svg>
-                        <span>云端补题本</span>
+                        <span>补题本</span>
                         <span class="nav-badge num" id="navBmCount">0</span>
                     </button>
                 </div>
@@ -136,7 +136,7 @@
 
                     <button class="auth-top-btn" id="authHeaderBtn" type="button">
                         <span class="led"></span>
-                        <span id="authHeaderText">CF 认证登录</span>
+                        <span id="authHeaderText">绑定 CF</span>
                     </button>
                 </div>
             </header>
@@ -146,8 +146,8 @@
                 <section class="view" id="personalSection">
                     <header class="hero-header">
                         <div class="hero-copy">
-                            <h1 class="hero-title" id="personalHeading">个人智能推题</h1>
-                            <p class="hero-sub" id="personalSub">基于分标签 MAP-IRT 能力模型与遗忘曲线，精准匹配最适合你的冲分题单。</p>
+                            <h1 class="hero-title" id="personalHeading">个人推题</h1>
+                            <p class="hero-sub" id="personalSub">根据你的做题记录和各专题水平，挑出最适合用来上分的题目。</p>
                         </div>
                         <div class="hero-tools">
                             <button class="btn btn-glass btn-sm" id="btnSyncAc" type="button">
@@ -166,7 +166,7 @@
                         <div class="dock-input-bar">
                             <div class="dock-field">
                                 <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>
-                                <input id="personalHandleInput" type="text" placeholder="输入 Codeforces Handle（如 jiangly）或目标 Rating（如 1500），回车即出题" autocomplete="off">
+                                <input id="personalHandleInput" type="text" placeholder="输入 CF 用户名（如 jiangly）或分数（如 1500），回车出题" autocomplete="off">
                                 <kbd class="kbd-hint">↵</kbd>
                             </div>
                             <button class="btn btn-primary" id="btnFetchPersonal" type="button">
@@ -177,9 +177,9 @@
 
                         <div class="dock-controls">
                             <div class="seg-track" id="diffModeSeg">
-                                <button class="seg-opt" data-val="easy" type="button">热身巩固</button>
-                                <button class="seg-opt active" data-val="moderate" type="button">标准冲分</button>
-                                <button class="seg-opt" data-val="hard" type="button">极限突破</button>
+                                <button class="seg-opt" data-val="easy" type="button">轻松练手</button>
+                                <button class="seg-opt active" data-val="moderate" type="button">正常上分</button>
+                                <button class="seg-opt" data-val="hard" type="button">挑战难题</button>
                             </div>
 
                             <div class="seg-track" id="countSeg">
@@ -231,7 +231,7 @@
                     <header class="hero-header">
                         <div class="hero-copy">
                             <h1 class="hero-title">团队模拟赛</h1>
-                            <p class="hero-sub">按队员真实实力分槽配题，生成 6 位房间码与分享直链，队友无需装插件点开即战。</p>
+                            <p class="hero-sub">按队友各自的水平搭配难度梯度，建好房间发链接就能一起开打。</p>
                         </div>
                         <div class="join-inline">
                             <input id="joinRoomInput" type="text" maxlength="10" placeholder="6 位房间码" class="sleek-input room-code-in">
@@ -250,7 +250,7 @@
                             <div class="contest-actions">
                                 <button class="btn btn-primary btn-xs" id="btnStartRoomTimer" type="button">开始 2h 计时</button>
                                 <button class="btn btn-glass btn-xs" id="btnRefreshStandings" type="button">刷新战况</button>
-                                <button class="btn btn-glass btn-xs" id="btnCopyRoomLink" type="button">复制分享直链</button>
+                                <button class="btn btn-glass btn-xs" id="btnCopyRoomLink" type="button">复制房间链接</button>
                                 <button class="btn btn-danger btn-xs" id="btnLeaveRoom" type="button">退出</button>
                             </div>
                         </div>
@@ -292,8 +292,8 @@
                 <section class="view" id="profileSection" hidden>
                     <header class="hero-header">
                         <div class="hero-copy">
-                            <h1 class="hero-title">MAP-IRT 能力诊断</h1>
-                            <p class="hero-sub">按选手真实段位渲染 8 轴能力雷达与中心零轴偏移，一键定向补强短板。</p>
+                            <h1 class="hero-title">能力诊断</h1>
+                            <p class="hero-sub">看看你在各个算法专题上的真实水平，点一下薄弱项就能直接练题。</p>
                         </div>
                     </header>
 
@@ -304,7 +304,7 @@
                                 <input id="profileHandleInput" type="text" placeholder="输入 Codeforces 用户名（如 jiangly、tourist）" autocomplete="off">
                                 <kbd class="kbd-hint">↵</kbd>
                             </div>
-                            <button class="btn btn-primary" id="btnFetchProfile" type="button">生成诊断报告</button>
+                            <button class="btn btn-primary" id="btnFetchProfile" type="button">开始分析</button>
                         </div>
                     </div>
 
@@ -315,8 +315,8 @@
                 <section class="view" id="similarSection" hidden>
                     <header class="hero-header">
                         <div class="hero-copy">
-                            <h1 class="hero-title">相似题检索</h1>
-                            <p class="hero-sub">输入任意 Codeforces 题号或粘贴题目链接，通过 ItemCF 矩阵召回同构与进阶好题。</p>
+                            <h1 class="hero-title">找相似题</h1>
+                            <p class="hero-sub">输入题号或贴入题目链接，找思路和考点相近的题目继续练。</p>
                         </div>
                     </header>
 
@@ -324,7 +324,7 @@
                         <div class="dock-input-bar">
                             <div class="dock-field">
                                 <svg class="dock-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
-                                <input id="similarPidInput" type="text" placeholder="输入种子题号（如 1994C）或粘贴 CF 题目链接" autocomplete="off">
+                                <input id="similarPidInput" type="text" placeholder="输入题号（如 1994C）或粘贴题目链接" autocomplete="off">
                             </div>
                             <input id="similarHandleInput" type="text" class="sleek-input sim-handle-in" placeholder="过滤已 AC（可选）" autocomplete="off">
                             <select id="similarCountSelect" class="sleek-select">
@@ -332,7 +332,7 @@
                                 <option value="8" selected>8 题</option>
                                 <option value="12">12 题</option>
                             </select>
-                            <button class="btn btn-primary" id="btnFetchSimilar" type="button">检索相似题</button>
+                            <button class="btn btn-primary" id="btnFetchSimilar" type="button">找相似题</button>
                         </div>
                     </div>
 
@@ -343,12 +343,12 @@
                 <section class="view" id="bookmarksSection" hidden>
                     <header class="hero-header">
                         <div class="hero-copy">
-                            <h1 class="hero-title">云端补题本</h1>
-                            <p class="hero-sub">PostgreSQL 云端持久化收藏与题解笔记，完成 CF 认证后网页与油猴插件全端同步。</p>
+                            <h1 class="hero-title">补题本</h1>
+                            <p class="hero-sub">收藏还没搞懂的好题并随手记点思路，绑定账号后换设备或用油猴插件都能同步看到。</p>
                         </div>
                         <div class="hero-tools">
-                            <button class="btn btn-glass btn-sm" id="btnRefreshBookmarks" type="button">刷新云端</button>
-                            <button class="btn btn-primary btn-sm" id="btnBindFromBm" type="button">CF 认证绑定</button>
+                            <button class="btn btn-glass btn-sm" id="btnRefreshBookmarks" type="button">刷新</button>
+                            <button class="btn btn-primary btn-sm" id="btnBindFromBm" type="button">绑定 CF</button>
                         </div>
                     </header>
 
@@ -377,8 +377,8 @@
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
             <div class="modal-head">
                 <div>
-                    <h2 id="authModalTitle">Codeforces 账号归属认证</h2>
-                    <p class="modal-sub">无需密码，提交一发 CE 即永久绑定全端补题本。</p>
+                    <h2 id="authModalTitle">绑定 Codeforces 账号</h2>
+                    <p class="modal-sub">不需要密码，交一发编译错误（CE）确认账号是你的就行。</p>
                 </div>
                 <button class="modal-close" id="btnCloseAuthModal" type="button" aria-label="关闭">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -388,11 +388,11 @@
             <div class="modal-body">
                 <div id="authVerifiedBox" hidden>
                     <div class="verified-card">
-                        <div class="verified-eyebrow">✓ 已通过 Codeforces 实名归属验证</div>
+                        <div class="verified-eyebrow">✓ 已绑定该账号</div>
                         <div class="verified-name" id="verifiedHandleDisplay"></div>
                         <div class="verified-sub num" id="verifiedMetaDisplay"></div>
                     </div>
-                    <p class="modal-copy">你的云端补题本、思路笔记与跳过记录已强绑定至该账号。换设备或在油猴插件中再次认证即可自动找回。</p>
+                    <p class="modal-copy">你的补题本、笔记和跳过记录都会跟着这个账号走，换电脑或在油猴插件里重新验证一次就能同步回来。</p>
                     <div class="modal-actions">
                         <button class="btn btn-glass btn-sm" id="btnReverifyOther" type="button">切换账号</button>
                         <button class="btn btn-danger btn-sm" id="btnLogoutDevice" type="button">退出当前设备</button>
@@ -400,7 +400,7 @@
                 </div>
 
                 <div id="authStep1">
-                    <p class="modal-copy">系统优先挑选一道你<strong>已经 AC 过的题目</strong>，提交无法编译的代码零罚时、不污染未做题目的状态。</p>
+                    <p class="modal-copy">会优先挑一道你<strong>已经 AC 过的题</strong>让你交一发编译错误，不会加罚时，也不会影响未做题目的记录。</p>
                     <div class="modal-input-row">
                         <input id="ceHandleInput" type="text" class="sleek-input" placeholder="输入 Codeforces 用户名" autocomplete="off">
                         <button class="btn btn-primary" id="btnStartChallenge" type="button">获取验证题</button>
@@ -417,15 +417,15 @@
 
                     <div class="ce-code-box">
                         <div class="ce-code-head">
-                            <span>必定触发 Compilation Error 的验证代码</span>
+                            <span>复制下面这段代码提交（会触发 CE）</span>
                             <button class="link-quiet" id="btnCopyCeSnippet" type="button">复制代码</button>
                         </div>
                         <pre id="chSnippet"></pre>
                     </div>
 
                     <div class="modal-grid-2">
-                        <a class="btn btn-glass" id="chSubmitBtn" href="#" target="_blank" rel="noopener">打开 CF 提交页</a>
-                        <button class="btn btn-primary" id="btnVerifyChallenge" type="button">我已提交，立即核验</button>
+                        <a class="btn btn-glass" id="chSubmitBtn" href="#" target="_blank" rel="noopener">去 CF 提交页</a>
+                        <button class="btn btn-primary" id="btnVerifyChallenge" type="button">我交好了，检查一下</button>
                     </div>
                     <div class="modal-err" id="authErr2" hidden></div>
                     <button class="link-quiet" id="btnBackStep1" type="button">← 更换用户名</button>
@@ -445,6 +445,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=7.2.1" defer></script>
+    <script src="/app.js?v=7.3" defer></script>
 </body>
 </html>

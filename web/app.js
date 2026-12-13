@@ -45,8 +45,8 @@
         upsolve: '赛后补题',
         team: '团队模拟赛',
         profile: '能力诊断',
-        similar: '相似题检索',
-        bookmarks: '云端补题本',
+        similar: '找相似题',
+        bookmarks: '补题本',
     };
 
     const state = {
@@ -581,10 +581,10 @@
         refreshAllSegSliders();
 
         if (showPersonal) {
-            $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题推荐' : '个人智能推题';
+            $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题' : '个人推题';
             $('personalSub').textContent = tabName === 'upsolve'
-                ? '扫描你近期参加过的 Round，智能挑选未 AC 且收益最高的赛后题目。'
-                : '基于分标签 MAP-IRT 能力模型与遗忘曲线，精准匹配最适合你的冲分题单。';
+                ? '从你最近打过的比赛里，挑出还没过、最值得补的题。'
+                : '根据你的做题记录和各专题水平，挑出最适合用来上分的题目。';
             $('eraFieldWrap').hidden = tabName === 'upsolve';
             renderPersonalList();
         } else if (tabName === 'team') {
@@ -626,9 +626,9 @@
             }
         } else {
             topBtn.classList.remove('verified');
-            topTxt.textContent = 'CF 认证登录';
+            topTxt.textContent = '绑定 CF';
             sideName.textContent = '未绑定 CF 账号';
-            sideSub.textContent = '交一发 CE 无密码登录';
+            sideSub.textContent = '点击绑定账号';
             sideDot.classList.remove('verified');
             avatarWrap.textContent = 'CF';
         }
@@ -673,9 +673,9 @@
         head.className = 'sheet-head';
         head.innerHTML = `
             <span>题号</span>
-            <span>题目与推荐依据</span>
+            <span>题目</span>
             <span style="text-align:right">Rating</span>
-            <span style="text-align:right">${opts.col4Label || '攻克率'}</span>
+            <span style="text-align:right">${opts.col4Label || '预计通过率'}</span>
             <span style="text-align:right">操作</span>
         `;
         sheet.appendChild(head);
@@ -722,7 +722,7 @@
             }
 
             const noteHtml = opts.editableNote
-                ? `<input class="note-in" type="text" value="${escapeHtml(prob.note || '')}" placeholder="记录思路、关键转化或错因（回车或失焦自动同步云端）...">`
+                ? `<input class="note-in" type="text" value="${escapeHtml(prob.note || '')}" placeholder="随手记点思路或卡点，回车自动保存...">`
                 : '';
 
             const probCellHtml = solveProb > 0
@@ -873,8 +873,8 @@
             if (isUpsolve) {
                 listEl.innerHTML = `
                     <div class="empty-card">
-                        <h3>扫描你的近期比赛记录</h3>
-                        <p>输入 Codeforces 用户名，自动定位近期 Round 中未 AC 且收益最高的赛后补题。</p>
+                        <h3>看看最近比赛还有哪些题值得补</h3>
+                        <p>输入你的 Codeforces 用户名，自动挑出近期打过的比赛里还没 AC 的好题。</p>
                     </div>
                 `;
                 return;
@@ -936,8 +936,8 @@
                                 </span>
                                 <span class="bento-tag">快速开始</span>
                             </div>
-                            <h2 class="bento-title">按段位秒级生成今日冲分题单</h2>
-                            <p class="bento-desc">无需登录即可试跑 MAP-IRT 推荐引擎；输入 CF Handle 后自动同步做题记录、去重已 AC 与同源 Easy/Hard 题。</p>
+                            <h2 class="bento-title">选个分段直接开始刷</h2>
+                            <p class="bento-desc">不用登录就能先试一套题；填上你的 CF 用户名后，会自动跳过已经 AC 的题和同题的不同版本。</p>
                         </div>
 
                         <div class="spectrum-panel">
@@ -994,8 +994,8 @@
                                 </span>
                                 <span class="bento-tag">能力诊断</span>
                             </div>
-                            <h3 class="bento-title">MAP-IRT 能力诊断</h3>
-                            <p class="bento-desc">透视 8 大核心算法维度 θ 与正负偏移，精准定位卡壳短板。</p>
+                            <h3 class="bento-title">专题强弱分析</h3>
+                            <p class="bento-desc">看看哪些算法专题拖了后腿，点一下薄弱标签就能直接刷。</p>
                         </div>
                         <div class="mini-diag-stage" aria-hidden="true">
                             <svg class="mini-radar-svg" width="74" height="74" viewBox="0 0 84 84">
@@ -1031,7 +1031,7 @@
                             </div>
                         </div>
                         <div class="bento-preview-bar">
-                            <span>查看 jiangly 实时能力档案</span>
+                            <span>拿 jiangly 试看一眼</span>
                             <span class="go-ico">${ICONS.arrow}</span>
                         </div>
                     </div>
@@ -1044,8 +1044,8 @@
                                 </span>
                                 <span class="bento-tag">团队模拟赛</span>
                             </div>
-                            <h3 class="bento-title">6 位短码团队模拟赛</h3>
-                            <p class="bento-desc">按全队实力分槽配题，分享直链让队友免装插件开打并追踪首杀。</p>
+                            <h3 class="bento-title">和队友开场模拟赛</h3>
+                            <p class="bento-desc">按各自水平拼一套题，发个房间链接，队友不用装插件点开就能一起打。</p>
                         </div>
                         <div class="mini-team-stage" aria-hidden="true">
                             <div class="mini-room-bar">
@@ -1204,7 +1204,7 @@
         startRoomTimerLoop();
         renderTeamView();
         refreshRoomStandings(true);
-        copyText(`${window.location.origin}/?room=${res.data.code}`, `房间 ${res.data.code} 已创建，分享直链已复制`);
+        copyText(`${window.location.origin}/?room=${res.data.code}`, `房间 ${res.data.code} 已建好，链接已复制`);
     }
 
     async function joinTeamRoom(rawCode) {
@@ -1381,7 +1381,7 @@
             ? state.activeRoom.problems
             : state.teamItems;
         if (!items.length) {
-            listEl.innerHTML = `<div class="empty-card"><h3>组建你的模拟赛小队</h3><p>添加队友生成分槽专属题单，一键创建 6 位房间码与分享直链。</p></div>`;
+            listEl.innerHTML = `<div class="empty-card"><h3>拉上队友开一场模拟赛</h3><p>先在上面添加队友，生成一套题单后就可以创建房间分享给队友。</p></div>`;
             return;
         }
         renderProblemSheet(listEl, items, { standingsMap: state.roomStandings });
@@ -1391,8 +1391,8 @@
     function renderSimilarEmpty() {
         $('similarList').innerHTML = `
             <div class="empty-card">
-                <h3>以题搜题 · ItemCF 相似题矩阵</h3>
-                <p>输入任意 Codeforces 题号或粘贴 URL，快速召回思路与考点最接近的练习题。</p>
+                <h3>以题找题</h3>
+                <p>刚做完一道好题想趁热打铁？输入题号或链接，帮你找出思路相近的题。</p>
                 <div class="preset-strip">
                     <button class="btn btn-glass btn-sm preset-btn" data-sim="1994C" type="button">1994C</button>
                     <button class="btn btn-glass btn-sm preset-btn" data-sim="1551C" type="button">1551C</button>
@@ -1461,11 +1461,11 @@
     function renderProfileEmpty() {
         $('profileContent').innerHTML = `
             <div class="empty-card">
-                <h3>生成你的 MAP-IRT 算法能力档案</h3>
-                <p>左侧汇总选手段位与 8 轴算法雷达，右侧以中心零轴展示各专题强弱偏移。</p>
+                <h3>查查自己的算法强弱项</h3>
+                <p>输入用户名后，可以看到 8 大常见专题的雷达图，以及每个标签相对当前分的强弱。</p>
                 <div class="preset-strip">
-                    <button class="btn btn-glass btn-sm" id="btnTryDiagDemo" type="button">查看 jiangly 诊断</button>
-                    <button class="btn btn-glass btn-sm" id="btnTryDiagTourist" type="button">查看 tourist 诊断</button>
+                    <button class="btn btn-glass btn-sm" id="btnTryDiagDemo" type="button">看看 jiangly</button>
+                    <button class="btn btn-glass btn-sm" id="btnTryDiagTourist" type="button">看看 tourist</button>
                 </div>
             </div>
         `;
@@ -1612,13 +1612,13 @@
 
                     <div class="radar-wrap">
                         ${buildRadarSvg(allTags, rating)}
-                        <div class="radar-cap">虚线 = 全局基线 ${rating} · 实线按选手段位着色</div>
+                        <div class="radar-cap">虚线为当前 Rating ${rating}，实线为各专题估算水平</div>
                     </div>
                 </aside>
 
                 <div class="diverge-card">
                     <div class="diverge-head">
-                        <span class="diverge-title">专题能力偏移（中轴 = 全局 Rating ${rating}）</span>
+                        <span class="diverge-title">各专题强弱对比（中轴 = ${rating}）</span>
                         <div class="seg-track" id="diagFilterSeg">
                             <button class="seg-opt${state.diagFilter === 'core' ? ' active' : ''}" data-df="core" type="button">核心专题</button>
                             <button class="seg-opt${state.diagFilter === 'weak' ? ' active' : ''}" data-df="weak" type="button">偏弱 (${weakTags.length})</button>
@@ -1627,8 +1627,8 @@
                     </div>
                     <div class="diverge-cols">
                         <span>专题</span>
-                        <span style="text-align:right">能力 θ</span>
-                        <span>相对偏移（左弱 · 右强）</span>
+                        <span style="text-align:right">估算分</span>
+                        <span>相对当前分（左弱 · 右强）</span>
                         <span style="text-align:right">AC / 错</span>
                         <span></span>
                     </div>
@@ -1741,7 +1741,7 @@
             tags: entry.tag,
             note: entry.note,
         });
-        showToast(res.ok ? `已收藏 ${pid} 到云端补题本` : `已本地收藏 ${pid}`, 'success');
+        showToast(res.ok ? `已加入补题本：${pid}` : `已本地收藏 ${pid}`, 'success');
     }
 
     async function saveBookmarkNote(pid, text) {
@@ -1791,11 +1791,11 @@
         const bindBtn = $('btnBindFromBm');
         if (state.account && state.account.is_verified && state.account.verified_handle) {
             banner.className = 'banner-strip ok';
-            banner.textContent = `已绑定 Codeforces 账号 ${state.account.verified_handle}（${state.account.device_count || 1} 台设备），网页与油猴插件补题本实时同步。`;
+            banner.textContent = `已绑定 ${state.account.verified_handle}（${state.account.device_count || 1} 台设备在线），网页和油猴插件的补题本会自动同步。`;
             bindBtn.hidden = true;
         } else {
             banner.className = 'banner-strip warn';
-            banner.textContent = '当前为免登录云端模式：建议点击右上角「CF 认证绑定」交一发 CE 绑定账号，换设备或清缓存永不丢失。';
+            banner.textContent = '现在是临时保存状态，建议点右上角「绑定 CF」验证一下账号，以后换电脑或清缓存也不会丢。';
             bindBtn.hidden = false;
         }
 
@@ -1813,7 +1813,7 @@
 
         const listEl = $('bookmarksList');
         if (!filtered.length) {
-            listEl.innerHTML = `<div class="empty-card"><h3>${state.bookmarks.length ? '无匹配的补题记录' : '云端补题本还是空的'}</h3><p>${state.bookmarks.length ? '请调整筛选条件或清空搜索关键词。' : '在任意推题列表点击收藏图标，即可把好题收入补题本并记录思路笔记。'}</p></div>`;
+            listEl.innerHTML = `<div class="empty-card"><h3>${state.bookmarks.length ? '没找到匹配的题目' : '补题本还是空的'}</h3><p>${state.bookmarks.length ? '换个关键词或筛选条件试试。' : '看到值得复盘的题，点一下右侧书签图标就能收进来记笔记。'}</p></div>`;
             return;
         }
         renderProblemSheet(listEl, filtered, { editableNote: true, forceShowTags: true, col4Label: '通过数' });
@@ -1912,7 +1912,7 @@
         }, Boolean(state.token));
 
         btn.disabled = false;
-        btn.textContent = '我已提交，立即核验';
+        btn.textContent = '我交好了，检查一下';
 
         if (!res.ok || !res.data || !res.data.ok) {
             errEl.textContent = (res.data && res.data.detail) || '暂未检测到新的 CE 提交，请稍等 3 秒重试';
@@ -2037,7 +2037,7 @@
         $('btnStartRoomTimer').addEventListener('click', startRoomTimer);
         $('btnRefreshStandings').addEventListener('click', () => refreshRoomStandings(false));
         $('btnCopyRoomLink').addEventListener('click', () => {
-            if (state.activeRoom && state.activeRoom.code) copyText(`${window.location.origin}/?room=${state.activeRoom.code}`, '分享直链已复制');
+            if (state.activeRoom && state.activeRoom.code) copyText(`${window.location.origin}/?room=${state.activeRoom.code}`, '房间链接已复制');
         });
         $('btnLeaveRoom').addEventListener('click', leaveRoom);
 
@@ -2047,7 +2047,7 @@
         $('profileHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchProfileDiagnosis(); });
 
         $('bmSearchInput').addEventListener('input', (e) => { state.bmQuery = e.target.value; renderBookmarksView(); });
-        $('btnRefreshBookmarks').addEventListener('click', async () => { await refreshCloudData(); showToast('已刷新云端补题本', 'success'); });
+        $('btnRefreshBookmarks').addEventListener('click', async () => { await refreshCloudData(); showToast('已刷新补题本', 'success'); });
         $('btnBindFromBm').addEventListener('click', () => openAuthModal(true));
 
         $('authHeaderBtn').addEventListener('click', () => openAuthModal(false));
