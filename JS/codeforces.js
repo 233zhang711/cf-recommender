@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      5.1
-// @description  原生融入 Codeforces 的全栈智能训练工作台（CF CE无密码认证、云端补题本与独立网页版实时互通、Redis 6位模拟赛房间与队内首杀、MAP-IRT 能力雷达、相似题、赛后补题）
+// @version      6.0
+// @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
+// @match        http://122.51.68.31/*
+// @match        https://122.51.68.31/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM_getValue
@@ -19,6 +21,48 @@
     'use strict';
 
     const DEFAULT_BACKEND_URL = 'http://122.51.68.31';
+    const STORAGE_KEY_CLOUD_TOKEN = 'cf_like_cloud_token_v1';
+    const STORAGE_KEY_CLOUD_VERIFIED = 'cf_like_cloud_verified_v1';
+    const STORAGE_KEY_WORKSPACE_TS = 'cf_like_workspace_ts_v1';
+
+    // ==================== 网页版静默 Token 桥接（同浏览器免登录自动同步） ====================
+    if (window.location.hostname !== 'codeforces.com') {
+        const WEB_TOKEN_KEY = 'cfrec_web_cloud_token_v1';
+        const readGm = (k) => {
+            try { return typeof GM_getValue === 'function' ? String(GM_getValue(k, '') || '') : ''; } catch (_) { return ''; }
+        };
+        const writeGm = (k, v) => {
+            try { if (typeof GM_setValue === 'function') GM_setValue(k, String(v || '')); } catch (_) {}
+        };
+        const syncInitialBridge = () => {
+            const gmToken = readGm(STORAGE_KEY_CLOUD_TOKEN).trim();
+            const gmVerified = readGm(STORAGE_KEY_CLOUD_VERIFIED) === '1';
+            let webToken = '';
+            try { webToken = String(localStorage.getItem(WEB_TOKEN_KEY) || '').trim(); } catch (_) {}
+
+            if (gmToken && (!webToken || (gmVerified && gmToken !== webToken))) {
+                try { localStorage.setItem(WEB_TOKEN_KEY, gmToken); } catch (_) {}
+                window.dispatchEvent(new CustomEvent('cfrec:bridge-token', { detail: { token: gmToken } }));
+            } else if (webToken && !gmToken) {
+                writeGm(STORAGE_KEY_CLOUD_TOKEN, webToken);
+            }
+        };
+
+        window.addEventListener('cfrec:web-token-changed', (e) => {
+            const d = (e && e.detail) || {};
+            const tok = String(d.token || '').trim();
+            writeGm(STORAGE_KEY_CLOUD_TOKEN, tok);
+            writeGm(STORAGE_KEY_CLOUD_VERIFIED, d.isVerified ? '1' : '0');
+        });
+
+        try { window.__cfrecTampermonkeyBridge = { version: '6.0' }; } catch (_) {}
+        syncInitialBridge();
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
+        }
+        return;
+    }
+
     const DEFAULT_GUEST_RATING = 1100;
     const STORAGE_KEY_BACKEND = 'cf_like_backend_url';
     const CLIENT_PROFILE_TTL_MS = 5 * 60 * 1000;
@@ -28,7 +72,6 @@
     const STORAGE_KEY_TEAM_PROFILES = 'cf_like_team_profiles_v1';
     const STORAGE_KEY_SKIPPED_IDS = 'cf_like_skipped_ids_v1';
     const STORAGE_KEY_RECENT_SHOWN = 'cf_like_recent_shown_v1';
-    const STORAGE_KEY_CLOUD_TOKEN = 'cf_like_cloud_token_v1';
     const STORAGE_KEY_BOOKMARKS = 'cf_like_bookmarks_cache_v1';
     const STORAGE_KEY_ACTIVE_ROOM = 'cf_like_active_room_v1';
     const RECENT_CONTEST_ID_THRESHOLD = 1500;
@@ -78,22 +121,22 @@
 
     GM_addStyle(`
         :root {
-            --cfrec-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            --cfrec-font: "Helvetica Neue", Helvetica, Arial, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
             --cfrec-bg: #ffffff;
-            --cfrec-surface: #f8fafc;
-            --cfrec-border: #e2e8f0;
-            --cfrec-border-hover: #cbd5e1;
-            --cfrec-text: #0f172a;
-            --cfrec-text-sub: #475569;
-            --cfrec-text-muted: #94a3b8;
-            --cfrec-primary: #2563eb;
-            --cfrec-primary-hover: #1d4ed8;
-            --cfrec-primary-soft: #eff6ff;
-            --cfrec-radius-lg: 14px;
-            --cfrec-radius-md: 10px;
-            --cfrec-radius-sm: 7px;
-            --cfrec-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 14px rgba(15, 23, 42, 0.04);
-            --cfrec-shadow-hover: 0 8px 24px -6px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+            --cfrec-surface: #f7f8fa;
+            --cfrec-border: #cfd4dc;
+            --cfrec-border-hover: #adb5c2;
+            --cfrec-text: #222222;
+            --cfrec-text-sub: #555e6d;
+            --cfrec-text-muted: #8a94a6;
+            --cfrec-primary: #3b5998;
+            --cfrec-primary-hover: #2d4475;
+            --cfrec-primary-soft: #eef2f8;
+            --cfrec-radius-lg: 8px;
+            --cfrec-radius-md: 6px;
+            --cfrec-radius-sm: 4px;
+            --cfrec-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+            --cfrec-shadow-hover: 0 3px 10px rgba(0, 0, 0, 0.08);
         }
 
         /* 隐藏原页面主内容（仅当工作台打开时） */
@@ -106,22 +149,21 @@
             display: inline-flex !important;
             align-items: center;
             gap: 5px;
-            color: #1d4ed8 !important;
-            font-weight: 600 !important;
+            color: #3b5998 !important;
+            font-weight: 700 !important;
         }
         .main-menu-list li.cfrec-nav-item a:hover {
-            color: #1e40af !important;
+            color: #2d4475 !important;
         }
         .main-menu-list li.cfrec-nav-item.cfrec-nav-active {
-            border-bottom: 3px solid #2563eb !important;
+            border-bottom: 3px solid #3b5998 !important;
         }
         .cfrec-nav-dot {
-            width: 6px;
-            height: 6px;
+            width: 5px;
+            height: 5px;
             border-radius: 999px;
-            background: #2563eb;
+            background: #3b5998;
             display: inline-block;
-            box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
         }
 
         /* 找不到主菜单时的右下角极简兜底入口 */
@@ -163,14 +205,14 @@
             text-decoration: none;
         }
 
-        /* ==================== 右侧栏紧凑推荐卡片 ==================== */
+        /* ==================== 右侧栏紧凑卡片（贴合 CF roundbox 风格） ==================== */
         .cfrec-sidebar-card {
             background: var(--cfrec-bg);
-            border: 1px solid var(--cfrec-border);
-            border-radius: var(--cfrec-radius-md);
+            border: 1px solid #b9b9b9;
+            border-radius: 6px;
             margin-bottom: 1.2em;
             overflow: hidden;
-            box-shadow: var(--cfrec-shadow);
+            box-shadow: none;
             color: var(--cfrec-text);
         }
         .cfrec-sb-header {
@@ -178,9 +220,9 @@
             align-items: center;
             justify-content: space-between;
             gap: 6px;
-            padding: 10px 12px;
-            background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-            border-bottom: 1px solid var(--cfrec-border);
+            padding: 8px 10px;
+            background: #f5f6f8;
+            border-bottom: 1px solid #d9dce2;
         }
         .cfrec-sb-title-wrap {
             display: flex;
@@ -189,10 +231,10 @@
             min-width: 0;
         }
         .cfrec-sb-icon {
-            width: 22px;
-            height: 22px;
-            border-radius: 6px;
-            background: var(--cfrec-primary-soft);
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+            background: #e6ecf5;
             color: var(--cfrec-primary);
             display: inline-flex;
             align-items: center;
@@ -202,7 +244,7 @@
         .cfrec-sb-title {
             font-size: 13px;
             font-weight: 700;
-            color: var(--cfrec-text);
+            color: #3b5998;
             white-space: nowrap;
         }
         .cfrec-sb-badge {
@@ -257,46 +299,52 @@
         }
         .cfrec-sb-tabs {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 3px;
-            padding: 6px 8px 2px;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 2px;
+            padding: 6px 8px 3px;
             background: #ffffff;
+            border-bottom: 1px solid #eef0f4;
         }
         .cfrec-sb-tab {
-            border: none;
-            background: #f1f5f9;
+            border: 1px solid transparent;
+            background: transparent;
             color: var(--cfrec-text-sub);
             font-size: 11px;
             font-weight: 600;
-            padding: 4px 6px;
-            border-radius: 6px;
+            padding: 4px 4px;
+            border-radius: 4px;
             cursor: pointer;
             transition: all 0.14s;
+            white-space: nowrap;
         }
         .cfrec-sb-tab:hover {
-            color: var(--cfrec-text);
+            color: var(--cfrec-primary);
+            background: #f5f7fa;
         }
         .cfrec-sb-tab.active {
-            background: #eff6ff;
-            color: #1d4ed8;
-            box-shadow: inset 0 0 0 1px #bfdbfe;
+            background: var(--cfrec-primary-soft);
+            color: var(--cfrec-primary);
+            border-color: #c8d4e8;
         }
         .cfrec-sb-item {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding: 7px 8px;
-            border-radius: 8px;
+            padding: 6px 7px;
+            border-radius: 4px;
             border: 1px solid transparent;
+            border-bottom-color: #f0f2f5;
             background: #ffffff;
-            transition: background 0.15s, border-color 0.15s, transform 0.15s;
+            transition: background 0.14s, border-color 0.14s;
             color: inherit !important;
         }
+        .cfrec-sb-item:last-child {
+            border-bottom-color: transparent;
+        }
         .cfrec-sb-item:hover {
-            background: var(--cfrec-surface);
-            border-color: var(--cfrec-border);
-            transform: translateX(2px);
+            background: #f5f7fb;
+            border-color: #d6deec;
         }
         .cfrec-sb-item-main {
             min-width: 0;
@@ -326,29 +374,43 @@
             font-variant-numeric: tabular-nums;
         }
         .cfrec-sb-footer {
-            padding: 8px 10px 10px;
-            border-top: 1px solid #f1f5f9;
+            padding: 7px 8px 8px;
+            border-top: 1px solid #e5e8ee;
+            background: #fafbfc;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
         }
         .cfrec-sb-open-btn {
             width: 100%;
-            padding: 7px 10px;
-            border-radius: 8px;
-            border: 1px solid #dbeafe;
-            background: var(--cfrec-primary-soft);
-            color: var(--cfrec-primary);
-            font-size: 12px;
+            padding: 6px 7px;
+            border-radius: 4px;
+            border: 1px solid #c5d0e3;
+            background: #ffffff;
+            color: var(--cfrec-primary) !important;
+            font-size: 11.5px;
             font-weight: 600;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 5px;
-            transition: background 0.15s, color 0.15s, border-color 0.15s;
+            gap: 4px;
+            text-decoration: none !important;
+            transition: background 0.14s, color 0.14s, border-color 0.14s;
         }
         .cfrec-sb-open-btn:hover {
             background: var(--cfrec-primary);
-            color: #ffffff;
+            color: #ffffff !important;
             border-color: var(--cfrec-primary);
+        }
+        .cfrec-sb-open-btn.primary {
+            background: var(--cfrec-primary);
+            color: #ffffff !important;
+            border-color: var(--cfrec-primary);
+        }
+        .cfrec-sb-open-btn.primary:hover {
+            background: var(--cfrec-primary-hover);
+            border-color: var(--cfrec-primary-hover);
         }
         .cfrec-sb-empty {
             padding: 16px 10px;
@@ -392,37 +454,35 @@
             animation: cfrecSpin 0.8s linear infinite;
         }
 
-        /* 顶部 Hero 栏 */
+        /* 顶部 Hero 栏（贴合 CF 经典简约风，零渐变花哨） */
         .cfrec-hero {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-            padding: 16px 20px;
-            background: linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, #eff6ff 100%);
-            border: 1px solid var(--cfrec-border);
-            border-radius: var(--cfrec-radius-lg);
-            margin-bottom: 14px;
-            box-shadow: var(--cfrec-shadow);
+            padding: 13px 16px;
+            background: #f7f8fa;
+            border: 1px solid #b9b9b9;
+            border-radius: var(--cfrec-radius-md);
+            margin-bottom: 12px;
         }
         .cfrec-hero-left {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 11px;
             min-width: 0;
         }
         .cfrec-logo {
-            width: 40px;
-            height: 40px;
-            border-radius: 11px;
-            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+            width: 34px;
+            height: 34px;
+            border-radius: 6px;
+            background: #3b5998;
             color: #ffffff;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             flex-shrink: 0;
-            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
         }
         .cfrec-hero-title-row {
             display: flex;
@@ -600,21 +660,19 @@
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 7px 16px;
-            border: none;
-            border-radius: 9px;
-            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+            padding: 6px 14px;
+            border: 1px solid #2d4475;
+            border-radius: 5px;
+            background: #3b5998;
             color: #ffffff;
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
             cursor: pointer;
-            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
-            transition: transform 0.12s, box-shadow 0.15s, opacity 0.15s;
+            transition: background 0.14s, opacity 0.14s;
             white-space: nowrap;
         }
         .cfrec-primary-btn:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 4px 14px rgba(37, 99, 235, 0.36);
+            background: #2d4475;
         }
         .cfrec-primary-btn:active {
             transform: translateY(0);
@@ -778,19 +836,23 @@
         }
         .cfrec-card {
             background: var(--cfrec-bg);
-            border: 1px solid var(--cfrec-border);
-            border-radius: var(--cfrec-radius-lg);
-            padding: 15px 16px;
+            border: 1px solid #d0d4dc;
+            border-radius: var(--cfrec-radius-md);
+            padding: 13px 14px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 9px;
             box-shadow: var(--cfrec-shadow);
-            transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+            cursor: pointer;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
         }
         .cfrec-card:hover {
-            transform: translateY(-2px);
-            border-color: #bfdbfe;
+            border-color: #3b5998;
+            background: #fcfdff;
             box-shadow: var(--cfrec-shadow-hover);
+        }
+        .cfrec-card:hover .cfrec-card-title {
+            color: var(--cfrec-primary) !important;
         }
         .cfrec-card-top {
             display: flex;
@@ -1699,20 +1761,20 @@
             justify-content: space-between;
             gap: 10px;
             width: 100%;
-            padding: 10px 12px;
-            border-radius: 10px;
-            background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
-            border: 1px solid #c7d2fe;
-            color: #312e81;
+            padding: 9px 12px;
+            border-radius: 6px;
+            background: #eef2f8;
+            border: 1px solid #c5d0e3;
+            color: #24365c;
             font-size: 12px;
         }
         .cfrec-room-code-pill {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 3px 10px;
-            border-radius: 8px;
-            background: #4f46e5;
+            padding: 3px 9px;
+            border-radius: 4px;
+            background: #3b5998;
             color: #ffffff;
             font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
             font-size: 13px;
@@ -1795,6 +1857,9 @@
         cloudToken: '',
         verifiedHandle: '',
         isVerified: false,
+        workspaceUpdatedAt: 0,
+        workspacePushTimer: null,
+        lastCloudSyncMs: 0,
         ceChallenge: null,
         bookmarks: [],
         bookmarkFilter: 'all',
@@ -1936,6 +2001,7 @@
         } catch (_) {}
 
         state.cloudToken = readPersist(STORAGE_KEY_CLOUD_TOKEN, '');
+        state.workspaceUpdatedAt = Number(readPersist(STORAGE_KEY_WORKSPACE_TS, '0')) || 0;
         try {
             const rawBm = localStorage.getItem(STORAGE_KEY_BOOKMARKS);
             if (rawBm) {
@@ -1960,7 +2026,7 @@
         } catch (_) {}
     }
 
-    function saveActiveRoomLocal() {
+    function saveActiveRoomLocal(skipCloudPush = false) {
         try {
             if (state.activeRoom) {
                 localStorage.setItem(STORAGE_KEY_ACTIVE_ROOM, JSON.stringify(state.activeRoom));
@@ -1968,6 +2034,7 @@
                 localStorage.removeItem(STORAGE_KEY_ACTIVE_ROOM);
             }
         } catch (_) {}
+        if (!skipCloudPush) markPluginWorkspaceDirty();
     }
 
     function isBookmarked(pid) {
@@ -2005,6 +2072,128 @@
         });
     }
 
+    function buildPluginWorkspacePayload() {
+        const pCache = getActiveCache('personal');
+        const uCache = getActiveCache('upsolve');
+        const tCache = getActiveCache('team');
+        const pPrefs = getModePrefs('personal');
+        const tPrefs = getModePrefs('team');
+        const tagList = String(pPrefs.tags || '').split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+        return {
+            personal_items: (pCache && pCache.data && Array.isArray(pCache.data.feedList)) ? pCache.data.feedList.slice(0, 24) : [],
+            personal_rating: Number(state.resolvedRating || (pCache && pCache.rating) || DEFAULT_GUEST_RATING),
+            upsolve_items: (uCache && uCache.data && Array.isArray(uCache.data.feedList)) ? uCache.data.feedList.slice(0, 24) : [],
+            team_items: (tCache && tCache.data && Array.isArray(tCache.data.feedList)) ? tCache.data.feedList.slice(0, 24) : [],
+            team_members: Array.isArray(state.teamMembers) ? state.teamMembers.slice(0, 10) : [],
+            active_room: state.activeRoom && state.activeRoom.code ? state.activeRoom : null,
+            prefs: {
+                diff_mode: pPrefs.difficultyMode || 'moderate',
+                count: Number(pPrefs.count) || 4,
+                team_count: Number(tPrefs.count) || 6,
+                min_contest_id: pPrefs.recentOnly ? RECENT_CONTEST_ID_THRESHOLD : 0,
+                exclude_interactive: Boolean(pPrefs.excludeInteractive),
+                hide_tags: !state.showSpoilers,
+                tags: tagList,
+                handle_input: getActivePersonalHandle() || state.guestTarget || ''
+            },
+            updated_at_ms: state.workspaceUpdatedAt || Date.now()
+        };
+    }
+
+    function markPluginWorkspaceDirty() {
+        state.workspaceUpdatedAt = Date.now();
+        writePersist(STORAGE_KEY_WORKSPACE_TS, String(state.workspaceUpdatedAt));
+        if (state.workspacePushTimer) clearTimeout(state.workspacePushTimer);
+        state.workspacePushTimer = setTimeout(() => {
+            state.workspacePushTimer = null;
+            pushPluginWorkspaceToCloud();
+        }, 450);
+    }
+
+    async function pushPluginWorkspaceToCloud(force = false) {
+        const token = await ensureCloudToken();
+        if (!token) return;
+        const body = buildPluginWorkspacePayload();
+        body.force = Boolean(force);
+        const res = await requestCloudApi('PUT', '/api/v1/workspace', body);
+        if (res.ok && res.data) {
+            if (res.data.stale && res.data.workspace) {
+                applyPluginCloudWorkspace(res.data.workspace, Number(res.data.updated_at_ms) || 0);
+            } else if (Number(res.data.updated_at_ms) > 0) {
+                state.workspaceUpdatedAt = Number(res.data.updated_at_ms);
+                writePersist(STORAGE_KEY_WORKSPACE_TS, String(state.workspaceUpdatedAt));
+            }
+        }
+    }
+
+    function applyPluginCloudWorkspace(ws, serverTs) {
+        if (!ws || typeof ws !== 'object') return false;
+        const pCur = getActiveCache('personal');
+        const tCur = getActiveCache('team');
+        const localEmpty = (!pCur || !pCur.data || !pCur.data.feedList || !pCur.data.feedList.length)
+            && (!tCur || !tCur.data || !tCur.data.feedList || !tCur.data.feedList.length)
+            && state.teamMembers.length === 0;
+        if (serverTs <= state.workspaceUpdatedAt && !localEmpty) return false;
+
+        const idKey = getPersonalIdentityKey();
+        if (Array.isArray(ws.personal_items) && ws.personal_items.length > 0) {
+            const r = Number(ws.personal_rating) || state.resolvedRating || DEFAULT_GUEST_RATING;
+            state.resolvedRating = r;
+            saveModeCache('personal', { feedList: ws.personal_items, rating: r }, r, idKey, true);
+        }
+        if (Array.isArray(ws.upsolve_items) && ws.upsolve_items.length > 0) {
+            saveModeCache('upsolve', { feedList: ws.upsolve_items, rating: Number(ws.personal_rating) || 0 }, Number(ws.personal_rating) || 0, idKey, true);
+        }
+        if (Array.isArray(ws.team_items) && ws.team_items.length > 0) {
+            saveModeCache('team', { feedList: ws.team_items, rating: 0 }, 0, 'team', true);
+        }
+        if (Array.isArray(ws.team_members)) {
+            const loggedInLow = getLoggedInUsername().toLowerCase();
+            state.teamMembers = ws.team_members
+                .filter((m) => m && m.handle && (!loggedInLow || m.handle.toLowerCase() !== loggedInLow))
+                .map((m) => ({
+                    handle: m.handle,
+                    rating: Number(m.rating) || 0,
+                    maxRating: Number(m.maxRating) || 0,
+                    rank: String(m.rank || ''),
+                    maxRank: String(m.rank || ''),
+                    avatar: normalizeAvatarUrl(m.avatar),
+                    organization: String(m.organization || ''),
+                    country: '',
+                    city: '',
+                    contribution: 0,
+                    friendOfCount: 0,
+                    fetchedAt: 0
+                }));
+            saveTeamProfiles(true);
+        }
+        if (ws.active_room && ws.active_room.code) {
+            state.activeRoom = ws.active_room;
+            saveActiveRoomLocal(true);
+            startRoomTimers();
+            refreshRoomStandings(true);
+        } else if (ws.active_room === null && state.activeRoom) {
+            state.activeRoom = null;
+            saveActiveRoomLocal(true);
+            stopRoomTimers();
+        }
+        if (ws.prefs && typeof ws.prefs === 'object') {
+            const p = ws.prefs;
+            if (['easy', 'moderate', 'hard'].includes(p.diff_mode)) state.modePrefs.personal.difficultyMode = p.diff_mode;
+            if ([4, 6, 8].includes(Number(p.count))) state.modePrefs.personal.count = Number(p.count);
+            if ([4, 6, 8].includes(Number(p.team_count))) state.modePrefs.team.count = Number(p.team_count);
+            if (typeof p.exclude_interactive === 'boolean') state.modePrefs.personal.excludeInteractive = p.exclude_interactive;
+            if (typeof p.min_contest_id === 'number') state.modePrefs.personal.recentOnly = p.min_contest_id >= 1200;
+            if (typeof p.hide_tags === 'boolean') state.showSpoilers = !p.hide_tags;
+            if (Array.isArray(p.tags)) state.modePrefs.personal.tags = p.tags.join(', ');
+            saveSettings(true);
+        }
+
+        state.workspaceUpdatedAt = serverTs || Date.now();
+        writePersist(STORAGE_KEY_WORKSPACE_TS, String(state.workspaceUpdatedAt));
+        return true;
+    }
+
     async function ensureCloudToken() {
         const res = await requestCloudApi('POST', '/api/v1/auth/init', {
             cf_handle: getActivePersonalHandle(),
@@ -2015,22 +2204,29 @@
             state.verifiedHandle = res.data.verified_handle || '';
             state.isVerified = Boolean(res.data.is_verified);
             writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
+            writePersist(STORAGE_KEY_CLOUD_VERIFIED, state.isVerified ? '1' : '0');
             return state.cloudToken;
         }
         return state.cloudToken;
     }
 
-    async function syncCloudUserData() {
+    async function syncCloudUserData(forcePull = true) {
+        const now = Date.now();
+        if (!forcePull && now - state.lastCloudSyncMs < 2800) return;
+        state.lastCloudSyncMs = now;
+
         const token = await ensureCloudToken();
         if (!token) return;
-        const [meRes, bmRes, skipRes] = await Promise.all([
+        const [meRes, bmRes, skipRes, wsRes] = await Promise.all([
             requestCloudApi('GET', '/api/v1/auth/me'),
             requestCloudApi('GET', '/api/v1/bookmarks'),
-            requestCloudApi('GET', '/api/v1/skips')
+            requestCloudApi('GET', '/api/v1/skips'),
+            requestCloudApi('GET', '/api/v1/workspace')
         ]);
         if (meRes.ok && meRes.data) {
             state.verifiedHandle = meRes.data.verified_handle || '';
             state.isVerified = Boolean(meRes.data.is_verified);
+            writePersist(STORAGE_KEY_CLOUD_VERIFIED, state.isVerified ? '1' : '0');
         }
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
             state.bookmarks = bmRes.data.bookmarks;
@@ -2040,6 +2236,18 @@
             const merged = Array.from(new Set([...state.skippedIds, ...skipRes.data.problem_ids]));
             state.skippedIds = merged;
             saveSkippedIds();
+        }
+        if (wsRes.ok && wsRes.data) {
+            const serverTs = Number(wsRes.data.updated_at_ms) || 0;
+            if (wsRes.data.workspace && serverTs > 0) {
+                applyPluginCloudWorkspace(wsRes.data.workspace, serverTs);
+            } else {
+                const p = getActiveCache('personal');
+                const t = getActiveCache('team');
+                if ((p && p.data && p.data.feedList && p.data.feedList.length) || (t && t.data && t.data.feedList && t.data.feedList.length) || state.teamMembers.length) {
+                    pushPluginWorkspaceToCloud();
+                }
+            }
         }
         renderAll();
     }
@@ -2074,8 +2282,10 @@
         state.verifiedHandle = res.data.verified_handle || '';
         state.isVerified = true;
         state.ceChallenge = null;
+        state.workspaceUpdatedAt = 0;
         writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
-        await syncCloudUserData();
+        writePersist(STORAGE_KEY_CLOUD_VERIFIED, '1');
+        await syncCloudUserData(true);
         renderCeAuthBox();
         const mergedTip = res.data.merged_from_anon ? '（已自动合并本地临时补题本）' : '';
         showToast(`✓ 已认证 CF 账号 ${state.verifiedHandle}，与独立网页版补题本实时互通${mergedTip}`, 'success');
@@ -2456,14 +2666,15 @@
         } catch (_) {}
     }
 
-    function saveTeamProfiles() {
+    function saveTeamProfiles(skipCloudPush = false) {
         state.handles = state.teamMembers.map((m) => m.handle).join(',');
         try {
             localStorage.setItem(STORAGE_KEY_TEAM_PROFILES, JSON.stringify(state.teamMembers));
         } catch (_) {}
+        if (!skipCloudPush) markPluginWorkspaceDirty();
     }
 
-    function saveSettings() {
+    function saveSettings(skipCloudPush = false) {
         try {
             localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify({
                 mode: state.mode,
@@ -2475,6 +2686,7 @@
                 showSpoilers: state.showSpoilers
             }));
         } catch (_) {}
+        if (!skipCloudPush) markPluginWorkspaceDirty();
     }
 
     function getLoggedInUsername() {
@@ -2551,7 +2763,7 @@
         return isValidCacheEntry(entry, key) ? entry : null;
     }
 
-    function saveModeCache(mode, data, rating, identityKey) {
+    function saveModeCache(mode, data, rating, identityKey, skipCloudPush = false) {
         const key = normalizeMode(mode);
         cachedByMode[key] = {
             data,
@@ -2567,6 +2779,7 @@
                 team: cachedByMode.team
             }));
         } catch (_) {}
+        if (!skipCloudPush) markPluginWorkspaceDirty();
     }
 
     function formatTime(ts) {
@@ -3581,25 +3794,30 @@
             <div class="cfrec-sb-header">
                 <div class="cfrec-sb-title-wrap">
                     <span class="cfrec-sb-icon">${ICONS.sparkle}</span>
-                    <span class="cfrec-sb-title">智能推题</span>
+                    <span class="cfrec-sb-title">CF 推题助手</span>
                     <span id="cfrecSbBadge" class="cfrec-sb-badge"></span>
                 </div>
                 <div class="cfrec-sb-actions">
                     <button id="cfrecSbRefresh" class="cfrec-icon-btn" title="换一批推荐">${ICONS.refresh}</button>
-                    <button id="cfrecSbExpand" class="cfrec-icon-btn" title="在主区展开完整工作台 (Alt+R)">${ICONS.expand}</button>
+                    <button id="cfrecSbExpand" class="cfrec-icon-btn" title="在站内展开完整面板 (Alt+R)">${ICONS.expand}</button>
                 </div>
             </div>
             <div class="cfrec-sb-tabs" id="cfrecSbTabs">
                 <button type="button" class="cfrec-sb-tab" data-sb-mode="personal">个人</button>
                 <button type="button" class="cfrec-sb-tab" data-sb-mode="upsolve">补题</button>
                 <button type="button" class="cfrec-sb-tab" data-sb-mode="team">团队</button>
+                <button type="button" class="cfrec-sb-tab" data-sb-mode="bookmarks">补题本</button>
             </div>
             <div id="cfrecSbList" class="cfrec-sb-list"></div>
             <div class="cfrec-sb-footer">
-                <button id="cfrecSbOpenWorkspace" class="cfrec-sb-open-btn">
+                <button id="cfrecSbOpenWorkspace" class="cfrec-sb-open-btn" type="button">
                     ${ICONS.expand}
-                    <span>打开训练工作台</span>
+                    <span>站内展开</span>
                 </button>
+                <a id="cfrecSbOpenWeb" class="cfrec-sb-open-btn primary" href="${escapeHtml(getBackendUrl())}/" target="_blank" rel="noopener">
+                    <span>网页版</span>
+                    ${ICONS.external}
+                </a>
             </div>
         `;
 
@@ -3613,7 +3831,11 @@
         });
         sidebarEl.querySelector('#cfrecSbRefresh').addEventListener('click', (e) => {
             e.preventDefault();
-            fetchRecommendations(false, state.mode);
+            if (state.mode === 'bookmarks') {
+                syncCloudUserData(true).then(() => showToast('已从云端刷新补题本与题单', 'success'));
+            } else {
+                fetchRecommendations(false, state.mode);
+            }
         });
         sidebarEl.querySelector('#cfrecSbExpand').addEventListener('click', (e) => {
             e.preventDefault();
@@ -3643,7 +3865,10 @@
         }
 
         const loggedIn = getLoggedInUsername();
-        if (state.mode === 'team') {
+        if (state.mode === 'bookmarks') {
+            badgeEl.className = 'cfrec-sb-badge';
+            badgeEl.textContent = `${state.bookmarks.length} 题`;
+        } else if (state.mode === 'team') {
             badgeEl.className = 'cfrec-sb-badge team';
             const rosterCnt = getActiveTeamRoster().length;
             badgeEl.textContent = rosterCnt > 0 ? `${rosterCnt} 人队` : '团队';
@@ -3660,7 +3885,7 @@
             badgeEl.textContent = parsed.username || `未登录 ${parsed.manualRating || DEFAULT_GUEST_RATING}`;
         }
 
-        if (loading) {
+        if (loading && state.mode !== 'bookmarks') {
             listEl.innerHTML = Array.from({ length: 3 }).map(() => `
                 <div style="padding:8px;display:flex;flex-direction:column;gap:6px;">
                     <div class="cfrec-skel-line" style="width:82%;"></div>
@@ -3670,11 +3895,15 @@
             return;
         }
 
-        const list = (activeCache && activeCache.data && activeCache.data.feedList) || [];
+        const list = state.mode === 'bookmarks'
+            ? (state.bookmarks || [])
+            : ((activeCache && activeCache.data && activeCache.data.feedList) || []);
         if (list.length === 0) {
-            const emptyHint = state.mode === 'team'
-                ? '暂无团队题单，打开工作台拉人或点右上角生成'
-                : '点击右上角刷新或下方按钮获取今日推荐';
+            const emptyHint = state.mode === 'bookmarks'
+                ? '补题本还是空的，收藏的题目会和网页版自动同步'
+                : (state.mode === 'team'
+                    ? '暂无团队题单，展开面板拉人或点右上角生成'
+                    : '点击右上角刷新或打开网页版获取推荐');
             listEl.innerHTML = `
                 <div class="cfrec-sb-empty">
                     ${emptyHint}
@@ -3814,28 +4043,32 @@
                     <div class="cfrec-logo">${ICONS.sparkle}</div>
                     <div>
                         <div class="cfrec-hero-title-row">
-                            <h2 class="cfrec-hero-title">CF 智能训练工作台</h2>
+                            <h2 class="cfrec-hero-title">CF 刷题助手</h2>
                             <span id="cfrecIdentityPill" class="cfrec-identity-pill guest"></span>
                         </div>
                         <div id="cfrecHeroSub" class="cfrec-hero-sub"></div>
                     </div>
                 </div>
                 <div class="cfrec-hero-right">
+                    <a id="cfrecOpenWebAppBtn" class="cfrec-ghost-btn" href="${escapeHtml(getBackendUrl())}/" target="_blank" rel="noopener" title="前往完整网页版（题单与补题本实时同步）">
+                        <span>网页版</span>
+                        ${ICONS.external}
+                    </a>
                     <button id="cfrecSyncStatusBtn" class="cfrec-ghost-btn" title="同步最新 CF 提交记录，刷新已 AC 状态">
                         ${ICONS.check}
                         <span>同步 AC</span>
                     </button>
-                    <button id="cfrecProfileDiagBtn" class="cfrec-ghost-btn" title="查看分 Tag MAP-IRT 能力雷达与弱项诊断">
+                    <button id="cfrecProfileDiagBtn" class="cfrec-ghost-btn" title="查看各专题强弱分布">
                         ${ICONS.radar}
                         <span>能力诊断</span>
                     </button>
-                    <button id="cfrecSettingsBtn" class="cfrec-ghost-btn" title="后端服务配置">
+                    <button id="cfrecSettingsBtn" class="cfrec-ghost-btn" title="账号绑定与设置">
                         ${ICONS.settings}
                         <span>设置</span>
                     </button>
                     <button id="cfrecCloseWorkspaceBtn" class="cfrec-ghost-btn" title="返回原页面 (Esc)">
                         ${ICONS.back}
-                        <span>返回页面</span>
+                        <span>返回</span>
                     </button>
                 </div>
             </div>
@@ -4025,8 +4258,9 @@
                 return;
             }
             state.cloudToken = val;
+            state.workspaceUpdatedAt = 0;
             writePersist(STORAGE_KEY_CLOUD_TOKEN, val);
-            await syncCloudUserData();
+            await syncCloudUserData(true);
             showToast(`已切换云端密钥并同步 ${state.bookmarks.length} 道补题本题目`, 'success');
         });
 
@@ -4617,10 +4851,10 @@
         }
 
         const modeDesc = state.mode === 'team'
-            ? '团队模拟赛组单 · 与个人/补题完全隔离，全队已 AC 去重并按队员实力配槽'
+            ? '按队员各自水平搭配梯度题单，支持 6 位房间码与网页版同步'
             : (state.mode === 'upsolve'
-                ? '赛后补题模式 · 自动扫描你打过的历史场次，优先挑出赛时差一点就能过的未 AC 题'
-                : '基于时间衰减 MAP-IRT 分 Tag 能力建模与双路召回，实时匹配目标攻克率');
+                ? '从你近期打过的比赛里挑出还没 AC 且值得补的题'
+                : '根据你的做题记录和各专题水平挑题，已与网页版实时同步');
         const modeLabel = state.mode === 'team' ? '团队题单' : (state.mode === 'upsolve' ? '补题单' : '个人题单');
         const timePart = activeCache && activeCache.updatedAt
             ? `<span>${modeLabel}更新于 ${formatTime(activeCache.updatedAt)}</span>`
@@ -4787,7 +5021,7 @@
                 : '';
 
             return `
-                <div class="${cardCls}">
+                <div class="${cardCls}" data-card-url="${escapeHtml(problem.url)}">
                     <div class="cfrec-card-top">
                         <div class="cfrec-card-title-wrap">
                             ${verdictHtml}<span class="cfrec-pid-badge">${escapeHtml(pid)}</span>
@@ -4816,6 +5050,16 @@
                 </div>
             `;
         }).join('');
+
+        gridEl.querySelectorAll('.cfrec-card[data-card-url]').forEach((card) => {
+            card.addEventListener('click', (e) => {
+                if (e.target.closest('a, button, input, textarea, select, .cfrec-card-actions')) return;
+                const sel = window.getSelection ? window.getSelection().toString() : '';
+                if (sel) return;
+                const u = card.getAttribute('data-card-url');
+                if (u) window.open(u, '_blank', 'noopener,noreferrer');
+            });
+        });
 
         gridEl.querySelectorAll('.cfrec-peek-btn').forEach((btn) => {
             btn.addEventListener('click', (e) => {
@@ -4914,11 +5158,16 @@
         buildWorkspace();
         renderAll();
 
-        // 后台拉取当前登录账号名片、做题 AC 状态、云端补题本/跳过、相似题 & 兼容迁移旧版队友 handles
+        // 后台拉取当前登录账号名片、做题 AC 状态、云端工作台/补题本/跳过、相似题
         ensureSelfProfile();
         hydrateLegacyTeamMembers();
         syncUserSubmissionStatus(false, true);
-        syncCloudUserData();
+        syncCloudUserData(true).then(() => {
+            // 若同步完云端仍无个人题单，再静默预拉一批
+            if (!getActiveCache('personal') && !isModeLoading('personal')) {
+                fetchRecommendations(true, 'personal');
+            }
+        });
         if (state.activeRoom) {
             startRoomTimers();
             refreshRoomStandings(true);
@@ -4927,10 +5176,11 @@
             fetchSimilarProblemsForCurrentPage(false);
         }
 
-        // 切回 CF 标签页时若距离上次同步超过 30 秒，静默同步一次最新 AC 状态
+        // 切回 CF 标签页时同步最新 AC 状态与网页版云端题单/补题本
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
                 syncUserSubmissionStatus(false, true);
+                syncCloudUserData(false);
             }
         });
 
@@ -4943,11 +5193,6 @@
                 closeWorkspace();
             }
         });
-
-        // 若个人模式没有同身份缓存，静默预拉个人题单（团队题单保持独立，等待用户拉人后生成）
-        if (!personalCache) {
-            fetchRecommendations(true, 'personal');
-        }
 
         // 若带 #cf-recommend 锚点直接打开工作台
         if (window.location.hash === '#cf-recommend') {

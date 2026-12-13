@@ -90,6 +90,9 @@
         profileData: null,
         profileHandle: '',
         activeUserInfo: null,
+        workspaceUpdatedAt: 0,
+        workspacePushTimer: null,
+        lastCloudSyncMs: 0,
         solvedSet: new Set(),
         attemptedSet: new Set(),
         cfInfoCache: new Map(),
@@ -109,7 +112,10 @@
         try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
     }
 
-    function saveSessionState() {
+    function saveSessionState(opts = {}) {
+        if (opts.syncCloud) {
+            state.workspaceUpdatedAt = Date.now();
+        }
         const snapshot = {
             tab: state.tab,
             diffMode: state.diffMode,
@@ -127,10 +133,14 @@
             profileData: state.profileData || null,
             profileHandle: state.profileHandle || '',
             activeUserInfo: state.activeUserInfo || null,
+            workspaceUpdatedAt: state.workspaceUpdatedAt || 0,
             solvedIds: Array.from(state.solvedSet).slice(0, 4000),
             attemptedIds: Array.from(state.attemptedSet).slice(0, 1000),
         };
         saveJson(STORAGE.SESSION, snapshot);
+        if (opts.syncCloud) {
+            scheduleWorkspacePush();
+        }
     }
 
     function applySegmentedActive(containerId, val) {
@@ -187,6 +197,7 @@
             if ($('profileHandleInput') && saved.profileHandle) $('profileHandleInput').value = saved.profileHandle;
         }
         if (saved.activeUserInfo && saved.activeUserInfo.handle) state.activeUserInfo = saved.activeUserInfo;
+        if (Number(saved.workspaceUpdatedAt) > 0) state.workspaceUpdatedAt = Number(saved.workspaceUpdatedAt);
         if (Array.isArray(saved.solvedIds)) state.solvedSet = new Set(saved.solvedIds);
         if (Array.isArray(saved.attemptedIds)) state.attemptedSet = new Set(saved.attemptedIds);
 
@@ -585,6 +596,137 @@
         );
     }
 
+    function notifyBridgeToken() {
+        try {
+            window.dispatchEvent(new CustomEvent('cfrec:web-token-changed', {
+                detail: {
+                    token: state.token || '',
+                    isVerified: Boolean(state.account && state.account.is_verified),
+                    verifiedHandle: (state.account && state.account.verified_handle) || '',
+                },
+            }));
+        } catch (_) {}
+    }
+
+    function buildWorkspacePayload() {
+        return {
+            personal_items: state.personalItems.slice(0, 24),
+            personal_rating: Number(state.personalRating) || 1100,
+            upsolve_items: state.upsolveItems.slice(0, 24),
+            team_items: state.teamItems.slice(0, 24),
+            team_members: state.teamMembers.slice(0, 10),
+            active_room: state.activeRoom && state.activeRoom.code ? state.activeRoom : null,
+            prefs: {
+                diff_mode: state.diffMode,
+                count: state.count,
+                team_count: state.teamCount,
+                min_contest_id: Number($('minContestSelect') ? $('minContestSelect').value : state.minContestId) || 0,
+                exclude_interactive: Boolean(state.excludeInteractive),
+                hide_tags: Boolean(state.hideTags),
+                tags: Array.from(state.selectedTags),
+                handle_input: state.handleInput || '',
+            },
+            updated_at_ms: state.workspaceUpdatedAt || Date.now(),
+        };
+    }
+
+    function scheduleWorkspacePush() {
+        if (state.workspacePushTimer) clearTimeout(state.workspacePushTimer);
+        state.workspacePushTimer = setTimeout(() => {
+            state.workspacePushTimer = null;
+            pushCloudWorkspace();
+        }, 420);
+    }
+
+    async function pushCloudWorkspace(force = false) {
+        if (!state.token) {
+            const ok = await ensureCloudSession();
+            if (!ok) return;
+        }
+        const body = buildWorkspacePayload();
+        body.force = Boolean(force);
+        const res = await apiCloud('PUT', '/workspace', body);
+        if (res.ok && res.data) {
+            if (res.data.stale && res.data.workspace) {
+                applyCloudWorkspace(res.data.workspace, Number(res.data.updated_at_ms) || 0);
+            } else if (Number(res.data.updated_at_ms) > 0) {
+                state.workspaceUpdatedAt = Number(res.data.updated_at_ms);
+                saveSessionState({ syncCloud: false });
+            }
+        }
+    }
+
+    function applyCloudWorkspace(ws, serverTs) {
+        if (!ws || typeof ws !== 'object') return false;
+        const localEmpty = !state.personalItems.length && !state.upsolveItems.length && !state.teamItems.length && !state.teamMembers.length;
+        if (serverTs <= state.workspaceUpdatedAt && !localEmpty) return false;
+
+        if (Array.isArray(ws.personal_items)) state.personalItems = ws.personal_items;
+        if (Number(ws.personal_rating) > 0) state.personalRating = Number(ws.personal_rating);
+        if (Array.isArray(ws.upsolve_items)) state.upsolveItems = ws.upsolve_items;
+        if (Array.isArray(ws.team_items)) state.teamItems = ws.team_items;
+        if (Array.isArray(ws.team_members)) {
+            state.teamMembers = ws.team_members;
+            saveJson(STORAGE.TEAM, state.teamMembers);
+        }
+        if (ws.active_room && ws.active_room.code) {
+            state.activeRoom = ws.active_room;
+            saveJson(STORAGE.ACTIVE_ROOM, state.activeRoom);
+            startRoomTimerLoop();
+        } else if (ws.active_room === null && state.activeRoom) {
+            state.activeRoom = null;
+            localStorage.removeItem(STORAGE.ACTIVE_ROOM);
+            syncTopRoomPill();
+        }
+
+        const prefs = ws.prefs;
+        if (prefs && typeof prefs === 'object') {
+            if (['easy', 'moderate', 'hard'].includes(prefs.diff_mode)) {
+                state.diffMode = prefs.diff_mode;
+                applySegmentedActive('diffModeSeg', state.diffMode);
+            }
+            if ([4, 6, 8, 10].includes(Number(prefs.count))) {
+                state.count = Number(prefs.count);
+                applySegmentedActive('countSeg', state.count);
+            }
+            if ([4, 6, 8, 10].includes(Number(prefs.team_count))) {
+                state.teamCount = Number(prefs.team_count);
+                applySegmentedActive('teamCountSeg', state.teamCount);
+            }
+            if (prefs.min_contest_id != null && $('minContestSelect')) {
+                const v = String(prefs.min_contest_id);
+                if (Array.from($('minContestSelect').options).some((o) => o.value === v)) {
+                    state.minContestId = v;
+                    $('minContestSelect').value = v;
+                }
+            }
+            if (typeof prefs.exclude_interactive === 'boolean') {
+                state.excludeInteractive = prefs.exclude_interactive;
+                $('btnToggleInteractive').classList.toggle('active', state.excludeInteractive);
+            }
+            if (typeof prefs.hide_tags === 'boolean') {
+                state.hideTags = prefs.hide_tags;
+                localStorage.setItem(STORAGE.HIDE_TAGS, state.hideTags ? '1' : '0');
+                $('btnToggleHideTags').classList.toggle('active', state.hideTags);
+            }
+            if (Array.isArray(prefs.tags)) {
+                state.selectedTags = new Set(prefs.tags);
+                prefs.tags.forEach((t) => { if (t && !POPULAR_TAGS.includes(t)) POPULAR_TAGS.push(t); });
+                renderTagChips();
+            }
+            if (prefs.handle_input && !state.handleInput) {
+                state.handleInput = String(prefs.handle_input);
+                localStorage.setItem(STORAGE.HANDLE, state.handleInput);
+                syncHandleInputs();
+            }
+        }
+
+        state.workspaceUpdatedAt = serverTs || Date.now();
+        saveSessionState({ syncCloud: false });
+        rerenderActiveList();
+        return true;
+    }
+
     async function ensureCloudSession() {
         const res = await apiCloud('POST', '/auth/init', {
             cf_handle: state.handleInput.trim(),
@@ -600,6 +742,7 @@
                 verified_handle: res.data.verified_handle || '',
                 is_verified: Boolean(res.data.is_verified),
             };
+            notifyBridgeToken();
             if (state.account.verified_handle && !state.handleInput) {
                 state.handleInput = state.account.verified_handle;
                 localStorage.setItem(STORAGE.HANDLE, state.handleInput);
@@ -611,18 +754,24 @@
         return false;
     }
 
-    async function refreshCloudData() {
+    async function refreshCloudData(forcePull = false) {
+        const now = Date.now();
+        if (!forcePull && now - state.lastCloudSyncMs < 2800) return;
+        state.lastCloudSyncMs = now;
+
         if (!state.token) {
             const ok = await ensureCloudSession();
             if (!ok) return;
         }
-        const [meRes, bmRes, skipRes] = await Promise.all([
+        const [meRes, bmRes, skipRes, wsRes] = await Promise.all([
             apiCloud('GET', '/auth/me'),
             apiCloud('GET', '/bookmarks'),
             apiCloud('GET', '/skips'),
+            apiCloud('GET', '/workspace'),
         ]);
         if (meRes.ok && meRes.data) {
             state.account = meRes.data;
+            notifyBridgeToken();
             if (state.account.verified_handle && !state.handleInput) {
                 state.handleInput = state.account.verified_handle;
                 localStorage.setItem(STORAGE.HANDLE, state.handleInput);
@@ -636,6 +785,14 @@
         if (skipRes.ok && skipRes.data && Array.isArray(skipRes.data.problem_ids)) {
             state.skips = Array.from(new Set([...state.skips, ...skipRes.data.problem_ids]));
             saveJson(STORAGE.SKIPS, state.skips);
+        }
+        if (wsRes.ok && wsRes.data) {
+            const serverTs = Number(wsRes.data.updated_at_ms) || 0;
+            if (wsRes.data.workspace && serverTs > 0) {
+                applyCloudWorkspace(wsRes.data.workspace, serverTs);
+            } else if (state.personalItems.length || state.upsolveItems.length || state.teamItems.length || state.teamMembers.length) {
+                pushCloudWorkspace();
+            }
         }
         renderAuthUI();
         renderBookmarkCounts();
@@ -756,7 +913,7 @@
                 if (state.selectedTags.has(tag)) state.selectedTags.delete(tag);
                 else state.selectedTags.add(tag);
                 renderTagChips();
-                saveSessionState();
+                saveSessionState({ syncCloud: true });
             });
         });
         const cnt = state.selectedTags.size;
@@ -973,7 +1130,7 @@
         if (isUpsolve) state.upsolveItems = res.data.feedList;
         else state.personalItems = res.data.feedList;
         state.personalRating = res.data.rating || rating;
-        saveSessionState();
+        saveSessionState({ syncCloud: true });
         renderPersonalList();
     }
 
@@ -1300,6 +1457,7 @@
         input.value = '';
         if (added > 0) {
             saveJson(STORAGE.TEAM, state.teamMembers);
+            saveSessionState({ syncCloud: true });
             renderTeamView();
             showToast(`已添加 ${added} 位队员`, 'success');
         }
@@ -1334,7 +1492,7 @@
             return;
         }
         state.teamItems = res.data.feedList;
-        saveSessionState();
+        saveSessionState({ syncCloud: true });
         renderTeamView();
     }
 
@@ -1354,6 +1512,7 @@
         state.activeRoom = res.data;
         state.roomStandings = {};
         saveJson(STORAGE.ACTIVE_ROOM, state.activeRoom);
+        saveSessionState({ syncCloud: true });
         updateUrlRoomParam(res.data.code);
         startRoomTimerLoop();
         renderTeamView();
@@ -1377,6 +1536,7 @@
         }
         state.roomStandings = {};
         saveJson(STORAGE.ACTIVE_ROOM, state.activeRoom);
+        saveSessionState({ syncCloud: true });
         updateUrlRoomParam(res.data.code);
         startRoomTimerLoop();
         renderTeamView();
@@ -1402,6 +1562,7 @@
         state.activeRoom = null;
         state.roomStandings = {};
         localStorage.removeItem(STORAGE.ACTIVE_ROOM);
+        saveSessionState({ syncCloud: true });
         updateUrlRoomParam('');
         if (state.roomTimer) clearInterval(state.roomTimer);
         syncTopRoomPill();
@@ -1525,6 +1686,7 @@
                 btn.addEventListener('click', () => {
                     state.teamMembers.splice(Number(btn.dataset.idx), 1);
                     saveJson(STORAGE.TEAM, state.teamMembers);
+                    saveSessionState({ syncCloud: true });
                     renderTeamView();
                 });
             });
@@ -1930,7 +2092,7 @@
         }
         state.personalItems = state.personalItems.filter((p) => String(p.id) !== pid);
         state.upsolveItems = state.upsolveItems.filter((p) => String(p.id) !== pid);
-        saveSessionState();
+        saveSessionState({ syncCloud: true });
         renderPersonalList();
         if (state.token) apiCloud('POST', '/skips', { problem_ids: [pid] });
         showToast(`已跳过 ${pid}`, 'info');
@@ -2085,7 +2247,8 @@
         localStorage.setItem(STORAGE.HANDLE, state.handleInput);
         syncHandleInputs();
 
-        await refreshCloudData();
+        await refreshCloudData(true);
+        notifyBridgeToken();
         closeAuthModal();
         const extra = res.data.merged_from_anon ? '（已合并本地临时补题本）' : '';
         showToast(`认证成功：${res.data.verified_handle}${extra}`, 'success');
@@ -2098,6 +2261,7 @@
         state.bookmarks = [];
         localStorage.removeItem(STORAGE.TOKEN);
         localStorage.removeItem(STORAGE.BOOKMARKS);
+        notifyBridgeToken();
         renderAuthUI();
         renderBookmarkCounts();
         closeAuthModal();
@@ -2110,7 +2274,9 @@
         if (key.length < 16) { showToast('请输入有效的 Sync Key', 'error'); return; }
         state.token = key;
         localStorage.setItem(STORAGE.TOKEN, key);
-        await refreshCloudData();
+        state.workspaceUpdatedAt = 0;
+        await refreshCloudData(true);
+        notifyBridgeToken();
         closeAuthModal();
         showToast('已导入 Sync Key 并同步云端数据', 'success');
     }
@@ -2159,20 +2325,20 @@
         $('btnFetchPersonal').addEventListener('click', fetchPersonalOrUpsolve);
         $('personalHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchPersonalOrUpsolve(); });
 
-        bindSegmented('diffModeSeg', (val) => { state.diffMode = val; saveSessionState(); });
-        bindSegmented('countSeg', (val) => { state.count = Number(val) || 6; saveSessionState(); });
-        bindSegmented('teamCountSeg', (val) => { state.teamCount = Number(val) || 6; saveSessionState(); });
+        bindSegmented('diffModeSeg', (val) => { state.diffMode = val; saveSessionState({ syncCloud: true }); });
+        bindSegmented('countSeg', (val) => { state.count = Number(val) || 6; saveSessionState({ syncCloud: true }); });
+        bindSegmented('teamCountSeg', (val) => { state.teamCount = Number(val) || 6; saveSessionState({ syncCloud: true }); });
         bindSegmented('bmFilterSeg', (val) => { state.bmFilter = val; renderBookmarksView(); });
 
         $('minContestSelect').addEventListener('change', (e) => {
             state.minContestId = String(e.target.value || '0');
-            saveSessionState();
+            saveSessionState({ syncCloud: true });
         });
 
         $('btnToggleInteractive').addEventListener('click', () => {
             state.excludeInteractive = !state.excludeInteractive;
             $('btnToggleInteractive').classList.toggle('active', state.excludeInteractive);
-            saveSessionState();
+            saveSessionState({ syncCloud: true });
         });
 
         $('btnToggleHideTags').classList.toggle('active', state.hideTags);
@@ -2181,6 +2347,7 @@
             localStorage.setItem(STORAGE.HIDE_TAGS, state.hideTags ? '1' : '0');
             $('btnToggleHideTags').classList.toggle('active', state.hideTags);
             state.revealedIds.clear();
+            saveSessionState({ syncCloud: true });
             renderPersonalList();
         });
 
@@ -2192,7 +2359,7 @@
         $('btnClearTags').addEventListener('click', () => {
             state.selectedTags.clear();
             renderTagChips();
-            saveSessionState();
+            saveSessionState({ syncCloud: true });
         });
 
         $('btnSyncAc').addEventListener('click', syncLiveAc);
@@ -2218,7 +2385,7 @@
         $('profileHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchProfileDiagnosis(); });
 
         $('bmSearchInput').addEventListener('input', (e) => { state.bmQuery = e.target.value; renderBookmarksView(); });
-        $('btnRefreshBookmarks').addEventListener('click', async () => { await refreshCloudData(); showToast('已刷新补题本', 'success'); });
+        $('btnRefreshBookmarks').addEventListener('click', async () => { await refreshCloudData(true); showToast('已刷新补题本', 'success'); });
         $('btnBindFromBm').addEventListener('click', () => openAuthModal(true));
 
         $('authHeaderBtn').addEventListener('click', () => openAuthModal(false));
@@ -2263,9 +2430,23 @@
         }
         requestAnimationFrame(syncNavSlider);
 
-        if (state.token) {
-            await refreshCloudData();
-        }
+        window.addEventListener('cfrec:bridge-token', (e) => {
+            const tok = e && e.detail && e.detail.token ? String(e.detail.token).trim() : '';
+            if (tok && tok !== state.token) {
+                state.token = tok;
+                localStorage.setItem(STORAGE.TOKEN, tok);
+                state.workspaceUpdatedAt = 0;
+                refreshCloudData(true);
+            }
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                refreshCloudData(false);
+            }
+        });
+
+        await refreshCloudData(true);
     }
 
     init();

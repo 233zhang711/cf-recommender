@@ -112,6 +112,13 @@ def init_schema() -> None:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     PRIMARY KEY (account_id, problem_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS account_workspace (
+                    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at_ms BIGINT NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
                 """
             )
 
@@ -292,6 +299,18 @@ class BookmarkUpsertReq(BaseModel):
 
 class SkipSyncReq(BaseModel):
     problem_ids: List[str] = Field(default_factory=list, max_length=500)
+
+
+class WorkspaceSyncReq(BaseModel):
+    personal_items: List[Dict[str, Any]] = Field(default_factory=list, max_length=30)
+    personal_rating: int = Field(default=1100, ge=0, le=4500)
+    upsolve_items: List[Dict[str, Any]] = Field(default_factory=list, max_length=30)
+    team_items: List[Dict[str, Any]] = Field(default_factory=list, max_length=30)
+    team_members: List[Dict[str, Any]] = Field(default_factory=list, max_length=12)
+    active_room: Optional[Dict[str, Any]] = Field(default=None)
+    prefs: Dict[str, Any] = Field(default_factory=dict)
+    updated_at_ms: int = Field(default=0, ge=0)
+    force: bool = Field(default=False)
 
 
 class RoomMemberIn(BaseModel):
@@ -555,6 +574,16 @@ def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(defau
                         """,
                         (target_account_id, anon_id),
                     )
+                    cur.execute(
+                        """
+                        INSERT INTO account_workspace (account_id, payload_json, updated_at_ms, updated_at)
+                        SELECT %s, payload_json, updated_at_ms, updated_at
+                        FROM account_workspace
+                        WHERE account_id = %s
+                        ON CONFLICT (account_id) DO NOTHING
+                        """,
+                        (target_account_id, anon_id),
+                    )
                     merged_from_anon = True
 
                 new_token = issue_device_token(cur, target_account_id, req.device_label)
@@ -714,6 +743,139 @@ def clear_skips(account: Dict[str, Any] = Depends(require_account)):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM skips WHERE account_id = %s", (account["id"],))
     return {"ok": True}
+
+
+# ==================== 云端工作台全量同步（题单 / 队友 / 偏好 / 房间） ====================
+def _sanitize_problem_list(items: List[Dict[str, Any]], limit: int = 24) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for p in items[:limit]:
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        out.append(
+            {
+                "id": str(p.get("id", ""))[:32],
+                "title": str(p.get("title", ""))[:256],
+                "url": str(p.get("url", ""))[:512],
+                "rating": int(p.get("rating", 0) or 0),
+                "solved": int(p.get("solved", 0) or 0),
+                "tag": [str(t)[:48] for t in (p.get("tag") or [])[:12]],
+                "analyzed_tag": [str(t)[:48] for t in (p.get("analyzed_tag") or [])[:8]],
+                "reason": str(p.get("reason", ""))[:300],
+                "solve_prob": float(p.get("solve_prob", 0) or 0),
+            }
+        )
+    return out
+
+
+def _sanitize_team_members(members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for m in members[:10]:
+        if not isinstance(m, dict) or not m.get("handle"):
+            continue
+        out.append(
+            {
+                "handle": str(m.get("handle", ""))[:64],
+                "rating": int(m.get("rating", 0) or 0),
+                "maxRating": int(m.get("maxRating", 0) or 0),
+                "rank": str(m.get("rank", ""))[:64],
+                "avatar": str(m.get("avatar", ""))[:512],
+                "organization": str(m.get("organization", ""))[:128],
+            }
+        )
+    return out
+
+
+@app.get("/api/v1/workspace")
+def get_workspace(account: Dict[str, Any] = Depends(require_account)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT payload_json, updated_at_ms FROM account_workspace WHERE account_id = %s",
+                (account["id"],),
+            )
+            row = cur.fetchone()
+    if not row:
+        return {"workspace": None, "updated_at_ms": 0}
+    try:
+        payload = json.loads(row[0] or "{}")
+    except Exception:
+        payload = {}
+    return {"workspace": payload, "updated_at_ms": int(row[1] or 0)}
+
+
+@app.put("/api/v1/workspace")
+def put_workspace(req: WorkspaceSyncReq, account: Dict[str, Any] = Depends(require_account)):
+    now_ms = int(time.time() * 1000)
+    ts_ms = req.updated_at_ms if req.updated_at_ms > 0 else now_ms
+
+    active_room_clean = None
+    if isinstance(req.active_room, dict) and req.active_room.get("code"):
+        active_room_clean = {
+            "code": str(req.active_room.get("code", ""))[:12],
+            "title": str(req.active_room.get("title", "团队模拟赛"))[:100],
+            "duration_min": int(req.active_room.get("duration_min", 120) or 120),
+            "members": _sanitize_team_members(req.active_room.get("members") or []),
+            "problems": _sanitize_problem_list(req.active_room.get("problems") or [], limit=20),
+            "created_at": int(req.active_room.get("created_at", 0) or 0),
+            "started_at": int(req.active_room.get("started_at", 0) or 0),
+        }
+
+    raw_prefs = req.prefs if isinstance(req.prefs, dict) else {}
+    clean_prefs = {
+        "diff_mode": str(raw_prefs.get("diff_mode", "moderate"))[:16],
+        "count": int(raw_prefs.get("count", 6) or 6),
+        "team_count": int(raw_prefs.get("team_count", 6) or 6),
+        "min_contest_id": int(raw_prefs.get("min_contest_id", 0) or 0),
+        "exclude_interactive": bool(raw_prefs.get("exclude_interactive", False)),
+        "hide_tags": bool(raw_prefs.get("hide_tags", False)),
+        "tags": [str(t)[:48] for t in (raw_prefs.get("tags") or [])[:12]],
+        "handle_input": str(raw_prefs.get("handle_input", ""))[:64],
+    }
+
+    payload = {
+        "personal_items": _sanitize_problem_list(req.personal_items, limit=24),
+        "personal_rating": int(req.personal_rating or 1100),
+        "upsolve_items": _sanitize_problem_list(req.upsolve_items, limit=24),
+        "team_items": _sanitize_problem_list(req.team_items, limit=24),
+        "team_members": _sanitize_team_members(req.team_members),
+        "active_room": active_room_clean,
+        "prefs": clean_prefs,
+        "updated_at_ms": ts_ms,
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False)
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT payload_json, updated_at_ms FROM account_workspace WHERE account_id = %s",
+                (account["id"],),
+            )
+            existing = cur.fetchone()
+            if existing and not req.force and int(existing[1] or 0) > ts_ms:
+                try:
+                    cur_payload = json.loads(existing[0] or "{}")
+                except Exception:
+                    cur_payload = {}
+                return {
+                    "ok": True,
+                    "stale": True,
+                    "updated_at_ms": int(existing[1] or 0),
+                    "workspace": cur_payload,
+                }
+
+            cur.execute(
+                """
+                INSERT INTO account_workspace (account_id, payload_json, updated_at_ms, updated_at)
+                VALUES (%s, %s, %s, NOW())
+                ON CONFLICT (account_id)
+                DO UPDATE SET
+                    payload_json = EXCLUDED.payload_json,
+                    updated_at_ms = EXCLUDED.updated_at_ms,
+                    updated_at = NOW()
+                """,
+                (account["id"], payload_json, ts_ms),
+            )
+    return {"ok": True, "stale": False, "updated_at_ms": ts_ms, "workspace": payload}
 
 
 # ==================== 团队 6 位短码模拟赛房间（Redis 24h） ====================
