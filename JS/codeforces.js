@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.4.0
+// @version      6.5.0
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -63,7 +63,7 @@
             }
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.4.0' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '6.5.0' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
@@ -5535,10 +5535,159 @@
             }
         });
 
+        // 1v1 好友对战主动提交上报（检测到交题或出评测结果立刻通知后端核验，秒级同步且大幅降低 CF API 频率）
+        initDuelSubmitWatcher();
+
         // 若带 #cf-recommend 锚点直接打开工作台
         if (window.location.hash === '#cf-recommend') {
             openWorkspace();
         }
+    }
+
+    function initDuelSubmitWatcher() {
+        const ACTIVE_CACHE_KEY = 'cfrec_tm_active_duels_v1';
+        const SENT_SIG_KEY = 'cfrec_tm_duel_sent_sigs_v1';
+        const PENDING_SUB_KEY = 'cfrec_tm_pending_duel_sub_v1';
+        let activeDuels = [];
+        let activePidSet = new Set();
+
+        const getSentMap = () => {
+            try { return JSON.parse(sessionStorage.getItem(SENT_SIG_KEY) || '{}') || {}; } catch (_) { return {}; }
+        };
+        const markSent = (sig) => {
+            try {
+                const m = getSentMap();
+                m[sig] = Date.now();
+                const keys = Object.keys(m);
+                if (keys.length > 40) delete m[keys[0]];
+                sessionStorage.setItem(SENT_SIG_KEY, JSON.stringify(m));
+            } catch (_) {}
+        };
+        const wasSent = (sig) => Boolean(getSentMap()[sig]);
+
+        const loadActiveDuels = async (force = false) => {
+            const tok = readPersist(STORAGE_KEY_CLOUD_TOKEN, '').trim();
+            if (!tok || readPersist(STORAGE_KEY_CLOUD_VERIFIED, '') !== '1') return [];
+            if (!force) {
+                try {
+                    const cached = JSON.parse(sessionStorage.getItem(ACTIVE_CACHE_KEY) || 'null');
+                    if (cached && Date.now() - cached.ts < 20000 && Array.isArray(cached.items)) {
+                        activeDuels = cached.items;
+                        activePidSet = new Set(activeDuels.flatMap((d) => (d.problem_ids || []).map((x) => String(x).toUpperCase())));
+                        return activeDuels;
+                    }
+                } catch (_) {}
+            }
+            const res = await requestCloudApi('GET', '/api/v1/duels/my-active', null, true, tok);
+            if (res.ok && res.data && Array.isArray(res.data.active)) {
+                activeDuels = res.data.active;
+                activePidSet = new Set(activeDuels.flatMap((d) => (d.problem_ids || []).map((x) => String(x).toUpperCase())));
+                try { sessionStorage.setItem(ACTIVE_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: activeDuels })); } catch (_) {}
+            }
+            return activeDuels;
+        };
+
+        const pushDuelSignal = async (pid, subId, verdict) => {
+            const tok = readPersist(STORAGE_KEY_CLOUD_TOKEN, '').trim();
+            if (!tok) return;
+            const sig = `${subId || 0}:${pid || ''}:${verdict || 'SUBMIT'}`;
+            if (wasSent(sig)) return;
+            markSent(sig);
+            await requestCloudApi('POST', '/api/v1/duels/notify-submit', {
+                problem_id: pid || '',
+                submission_id: Number(subId) || 0,
+                verdict: verdict || ''
+            }, true, tok);
+        };
+
+        // 1. 监听代码提交表单（包括题面右侧快速提交与 /submit 页）
+        document.addEventListener('submit', (e) => {
+            const form = e.target;
+            if (!form || form.tagName !== 'FORM') return;
+            const act = String(form.getAttribute('action') || '');
+            const idxInput = form.querySelector('[name="submittedProblemIndex"], [name="submittedProblemCode"]');
+            if (!act.includes('/submit') && !idxInput) return;
+
+            let pid = detectCurrentProblemId() || '';
+            if (!pid && idxInput) {
+                const rawVal = String(idxInput.value || '').trim().toUpperCase();
+                if (/^\d+[A-Z]\d*$/.test(rawVal)) {
+                    pid = rawVal;
+                } else {
+                    const m = window.location.pathname.match(/\/contest\/(\d+)/i);
+                    if (m && rawVal) pid = `${m[1]}${rawVal}`;
+                }
+            }
+            if (pid) {
+                try {
+                    sessionStorage.setItem(PENDING_SUB_KEY, JSON.stringify({ pid: pid.toUpperCase(), ts: Date.now() }));
+                } catch (_) {}
+            }
+            if (activeDuels.length > 0 && (!pid || activePidSet.has(pid.toUpperCase()))) {
+                pushDuelSignal(pid.toUpperCase(), 0, 'SUBMIT');
+            }
+        }, true);
+
+        // 2. 在 /my、/status、/submissions 页监听实时判题结果变化，出结果 1 秒内秒报后端核验
+        const scanStatusTable = () => {
+            if (!activeDuels.length) return false;
+            const table = document.querySelector('.status-frame-datatable');
+            if (!table) return false;
+            const rows = table.querySelectorAll('tr[data-submission-id]');
+            let sawTesting = false;
+            for (let i = 0; i < Math.min(rows.length, 8); i++) {
+                const tr = rows[i];
+                const subId = Number(tr.getAttribute('data-submission-id')) || 0;
+                const probLink = tr.querySelector('td[data-problemid] a, td.status-small a[href*="/problem/"]');
+                if (!probLink) continue;
+                const href = String(probLink.getAttribute('href') || '');
+                const m = href.match(/\/(?:contest|problemset\/problem)\/(\d+)\/(?:problem\/)?([A-Za-z0-9]+)/i);
+                if (!m) continue;
+                const pid = `${m[1]}${m[2]}`.toUpperCase();
+                if (!activePidSet.has(pid)) continue;
+
+                const vWrap = tr.querySelector('.submissionVerdictWrapper');
+                const vAttr = String((vWrap && vWrap.getAttribute('submissionverdict')) || '').toUpperCase();
+                const vText = String((vWrap && vWrap.textContent) || '').trim();
+                const isPending = !vAttr || vAttr === 'TESTING' || /running|queue/i.test(vText);
+                if (isPending) {
+                    sawTesting = true;
+                } else if (subId > 0) {
+                    pushDuelSignal(pid, subId, vAttr || 'DONE');
+                }
+            }
+            return sawTesting;
+        };
+
+        const path = window.location.pathname || '';
+        const isStatusPage = /\/(my|status|submissions)(\/|$)/i.test(path);
+        const isProblemOrSubmit = /\/(problemset\/problem|contest\/\d+|submit)/i.test(path);
+        if (!isStatusPage && !isProblemOrSubmit) return;
+
+        let hasRecentSub = false;
+        try {
+            const p = JSON.parse(sessionStorage.getItem(PENDING_SUB_KEY) || 'null');
+            if (p && Date.now() - Number(p.ts || 0) < 120000) hasRecentSub = true;
+        } catch (_) {}
+
+        loadActiveDuels(isStatusPage && hasRecentSub).then((items) => {
+            if (!items.length || !isStatusPage) return;
+            const stillTesting = scanStatusTable();
+            if (stillTesting || hasRecentSub) {
+                const table = document.querySelector('.status-frame-datatable');
+                if (table && typeof MutationObserver === 'function') {
+                    const obs = new MutationObserver(() => {
+                        const pending = scanStatusTable();
+                        if (!pending && !hasRecentSub) obs.disconnect();
+                    });
+                    obs.observe(table, { childList: true, subtree: true, attributes: true, characterData: true });
+                    setTimeout(() => obs.disconnect(), 40000);
+                }
+                // 补充 3 秒 / 8 秒双保险扫描，兼容 CF 静默局部刷新
+                setTimeout(scanStatusTable, 3000);
+                setTimeout(scanStatusTable, 8500);
+            }
+        });
     }
 
     if (document.readyState === 'loading') {

@@ -371,16 +371,25 @@ def init_schema() -> None:
                     creator_penalty INT NOT NULL DEFAULT 0,
                     opponent_solved INT NOT NULL DEFAULT 0,
                     opponent_penalty INT NOT NULL DEFAULT 0,
-                    creator_elo_before INT NOT NULL DEFAULT 1500,
-                    creator_elo_after INT NOT NULL DEFAULT 1500,
-                    opponent_elo_before INT NOT NULL DEFAULT 1500,
-                    opponent_elo_after INT NOT NULL DEFAULT 1500,
+                    creator_elo_before INT NOT NULL DEFAULT 1400,
+                    creator_elo_after INT NOT NULL DEFAULT 1400,
+                    opponent_elo_before INT NOT NULL DEFAULT 1400,
+                    opponent_elo_after INT NOT NULL DEFAULT 1400,
+                    creator_perf INT NOT NULL DEFAULT 0,
+                    opponent_perf INT NOT NULL DEFAULT 0,
                     elo_settled BOOLEAN NOT NULL DEFAULT FALSE,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     started_at TIMESTAMPTZ,
                     ended_at TIMESTAMPTZ,
                     last_polled_at TIMESTAMPTZ
                 );
+
+                ALTER TABLE duels ADD COLUMN IF NOT EXISTS creator_perf INT NOT NULL DEFAULT 0;
+                ALTER TABLE duels ADD COLUMN IF NOT EXISTS opponent_perf INT NOT NULL DEFAULT 0;
+                ALTER TABLE duels ALTER COLUMN creator_elo_before SET DEFAULT 1400;
+                ALTER TABLE duels ALTER COLUMN creator_elo_after SET DEFAULT 1400;
+                ALTER TABLE duels ALTER COLUMN opponent_elo_before SET DEFAULT 1400;
+                ALTER TABLE duels ALTER COLUMN opponent_elo_after SET DEFAULT 1400;
 
                 CREATE INDEX IF NOT EXISTS idx_duels_creator_lower
                     ON duels (creator_handle_lower, created_at DESC);
@@ -394,8 +403,8 @@ def init_schema() -> None:
                     handle TEXT NOT NULL,
                     avatar TEXT NOT NULL DEFAULT '',
                     cf_rating INT NOT NULL DEFAULT 0,
-                    elo INT NOT NULL DEFAULT 1500,
-                    peak_elo INT NOT NULL DEFAULT 1500,
+                    elo INT NOT NULL DEFAULT 1400,
+                    peak_elo INT NOT NULL DEFAULT 1400,
                     wins INT NOT NULL DEFAULT 0,
                     losses INT NOT NULL DEFAULT 0,
                     draws INT NOT NULL DEFAULT 0,
@@ -404,6 +413,9 @@ def init_schema() -> None:
                     total_solved INT NOT NULL DEFAULT 0,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE duel_ratings ALTER COLUMN elo SET DEFAULT 1400;
+                ALTER TABLE duel_ratings ALTER COLUMN peak_elo SET DEFAULT 1400;
 
                 CREATE INDEX IF NOT EXISTS idx_duel_ratings_elo
                     ON duel_ratings (elo DESC, wins DESC);
@@ -3258,7 +3270,7 @@ def refresh_org_stats(
 # ==================== 1v1 好友竞速对战 & Duel ELO 体系 ====================
 DUEL_PROBLEMSET_CACHE_KEY = "cf:problemset:slim:v1"
 DUEL_PROBLEMSET_TTL_SEC = 6 * 3600
-DUEL_DEFAULT_ELO = 1500
+DUEL_DEFAULT_ELO = 1400
 
 
 class DuelCreateReq(BaseModel):
@@ -3272,19 +3284,38 @@ class DuelCreateReq(BaseModel):
     min_contest_id: int = Field(default=1200, ge=0, le=3000)
 
 
+class DuelRefreshReq(BaseModel):
+    side: str = Field(default="both", max_length=16)
+    from_client_probe: bool = Field(default=False)
+
+
+class DuelNotifySubmitReq(BaseModel):
+    duel_code: str = Field(default="", max_length=16)
+    problem_id: str = Field(default="", max_length=24)
+    submission_id: int = Field(default=0, ge=0)
+    verdict: str = Field(default="", max_length=48)
+
+
 def _duel_tier(elo: int) -> Dict[str, str]:
+    """段位颜色严格对齐 Codeforces 灰/绿/青/蓝/紫/黄/橙/红/黑红 9 档体系。"""
     e = int(elo or DUEL_DEFAULT_ELO)
-    if e >= 2000:
-        return {"key": "apex", "name": "黑金战神", "color": "#f59e0b"}
-    if e >= 1850:
-        return {"key": "diamond", "name": "钻石宗师", "color": "#38bdf8"}
-    if e >= 1700:
-        return {"key": "platinum", "name": "铂金猎手", "color": "#a78bfa"}
-    if e >= 1550:
-        return {"key": "gold", "name": "黄金剑客", "color": "#fbbf24"}
+    if e >= 3000:
+        return {"key": "lgm", "name": "黑红 LGM", "short": "LGM", "color": "#fb7185"}
+    if e >= 2400:
+        return {"key": "gm", "name": "红名 GM", "short": "GM", "color": "#f87171"}
+    if e >= 2300:
+        return {"key": "im", "name": "橙名 IM", "short": "IM", "color": "#fb923c"}
+    if e >= 2100:
+        return {"key": "master", "name": "黄名 Master", "short": "MS", "color": "#fbbf24"}
+    if e >= 1900:
+        return {"key": "cm", "name": "紫名 CM", "short": "CM", "color": "#c084fc"}
+    if e >= 1600:
+        return {"key": "expert", "name": "蓝名 Expert", "short": "EX", "color": "#60a5fa"}
     if e >= 1400:
-        return {"key": "silver", "name": "白银决斗者", "color": "#94a3b8"}
-    return {"key": "bronze", "name": "青铜挑战者", "color": "#cd7f32"}
+        return {"key": "specialist", "name": "青名 Specialist", "short": "SP", "color": "#2dd4bf"}
+    if e >= 1200:
+        return {"key": "pupil", "name": "绿名 Pupil", "short": "PP", "color": "#4ade80"}
+    return {"key": "newbie", "name": "灰名 Newbie", "short": "NB", "color": "#9ca3af"}
 
 
 def _gen_duel_code(cur) -> str:
@@ -3579,15 +3610,19 @@ def _settle_duel_elo_locked(
     finish_reason: str,
     c_solved: int,
     o_solved: int,
+    problem_count: int = 4,
+    rating_max: int = 2000,
+    problems: Optional[List[Dict[str, Any]]] = None,
+    standings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, int]:
-    """原子结算 Duel ELO；若已结算过直接返回已有记录。"""
+    """原子结算 CF 风格双因子 Duel Rating（对手分差 Seed + Div.2 净胜表现分 + 题单防刷分权重 + 前 5 场定级加速）。"""
     c_row = _ensure_duel_rating_row(cur, creator_handle, creator_avatar, creator_cf_rating)
     o_row = _ensure_duel_rating_row(cur, opponent_handle, opponent_avatar, opponent_cf_rating)
 
     c_before = c_row["elo"]
     o_before = o_row["elo"]
 
-    # 双方均 0 题且超时/流局，不扣不加 ELO（防止挂机空房刷分）
+    # 双方均 0 题且超时/流局，不扣不加 Rating（防止挂机空房刷分）
     if c_solved == 0 and o_solved == 0 and finish_reason in ("time_up", "no_contest"):
         cur.execute(
             """
@@ -3599,6 +3634,8 @@ def _settle_duel_elo_locked(
                 creator_elo_after = %s,
                 opponent_elo_before = %s,
                 opponent_elo_after = %s,
+                creator_perf = 0,
+                opponent_perf = 0,
                 elo_settled = TRUE,
                 ended_at = COALESCE(ended_at, NOW())
             WHERE id = %s AND elo_settled = FALSE
@@ -3610,20 +3647,49 @@ def _settle_duel_elo_locked(
             "creator_elo_after": c_before,
             "opponent_elo_before": o_before,
             "opponent_elo_after": o_before,
+            "creator_perf": 0,
+            "opponent_perf": 0,
         }
 
+    # 1. CF 风格定级加速步长：前 5 场 K=80（快速定级），6-15 场 K=48，稳定期 K=32
     c_games = c_row["wins"] + c_row["losses"] + c_row["draws"]
     o_games = o_row["wins"] + o_row["losses"] + o_row["draws"]
-    k_c = 32 if c_games < 10 else 24
-    k_o = 32 if o_games < 10 else 24
+    k_c = 80 if c_games < 5 else (48 if c_games < 15 else 32)
+    k_o = 80 if o_games < 5 else (48 if o_games < 15 else 32)
 
+    # 2. 因子一：双方当前 Duel Rating 差（CF Logistic 预期胜率）
     exp_c = 1.0 / (1.0 + (10.0 ** ((o_before - c_before) / 400.0)))
     exp_o = 1.0 - exp_c
     score_c = 1.0 if winner_side == "creator" else (0.5 if winner_side == "draw" else 0.0)
     score_o = 1.0 - score_c
 
-    delta_c = int(round(k_c * (score_c - exp_c)))
-    delta_o = int(round(k_o * (score_o - exp_o)))
+    # 3. 因子二：Div.2 风格赛场表现倍率（净胜题数 + AK 碾压）
+    gap = abs(int(c_solved) - int(o_solved))
+    winner_solved = c_solved if winner_side == "creator" else o_solved
+    if winner_side == "draw" or finish_reason in ("resign_creator", "resign_opponent"):
+        margin_mult = 1.0
+    elif gap == 0:
+        margin_mult = 0.90  # 同题数靠罚时险胜
+    elif gap == 1:
+        margin_mult = 1.05
+    elif gap == 2:
+        margin_mult = 1.20
+    else:
+        margin_mult = 1.32
+    if winner_side in ("creator", "opponent") and winner_solved >= max(2, int(problem_count or 4)) and gap >= 2:
+        margin_mult = max(margin_mult, 1.32)
+
+    # 4. 题单难度防刷分权重（高分号故意开超低难度水题局时衰减加分）
+    diff_weight = 1.0
+    if winner_side in ("creator", "opponent"):
+        winner_before = c_before if winner_side == "creator" else o_before
+        top_r = max(800, int(rating_max or 1600))
+        deficit = winner_before - top_r
+        if deficit > 200:
+            diff_weight = max(0.45, 1.0 - (deficit - 200) / 1200.0)
+
+    delta_c = int(round(k_c * (score_c - exp_c) * margin_mult * diff_weight))
+    delta_o = int(round(k_o * (score_o - exp_o) * margin_mult * diff_weight))
     if winner_side == "creator":
         delta_c = max(1, delta_c)
         delta_o = min(-1, delta_o)
@@ -3633,6 +3699,39 @@ def _settle_duel_elo_locked(
 
     c_after = max(800, c_before + delta_c)
     o_after = max(800, o_before + delta_o)
+
+    # 5. 计算本场 CF 风格表现分 Performance（综合对手 Rating + 净胜幅度 + 本场 AC 题均分）
+    prob_rating_map = {str(p.get("id")): int(p.get("rating") or 0) for p in (problems or []) if isinstance(p, dict)}
+
+    def _avg_solved_rating(side_key: str) -> int:
+        if not standings or not isinstance(standings.get(side_key), dict):
+            return 0
+        vals = [
+            prob_rating_map[pid]
+            for pid, rec in standings[side_key].items()
+            if isinstance(rec, dict) and rec.get("solved") and prob_rating_map.get(pid, 0) > 0
+        ]
+        return int(round(sum(vals) / len(vals))) if vals else 0
+
+    def _calc_perf(opp_elo: int, is_win: bool, is_draw: bool, avg_prob_r: int) -> int:
+        if is_draw:
+            base_p = float(opp_elo)
+        else:
+            if finish_reason in ("resign_creator", "resign_opponent"):
+                shift = 260.0
+            elif gap == 0:
+                shift = 180.0
+            else:
+                shift = 220.0 + 95.0 * min(3, gap)
+            base_p = float(opp_elo) + (shift if is_win else -shift)
+        if avg_prob_r > 0:
+            blended = 0.72 * base_p + 0.28 * (avg_prob_r + (120.0 if is_win else 0.0))
+        else:
+            blended = base_p
+        return max(800, min(3600, int(round(blended))))
+
+    c_perf = _calc_perf(o_before, winner_side == "creator", winner_side == "draw", _avg_solved_rating("creator"))
+    o_perf = _calc_perf(c_before, winner_side == "opponent", winner_side == "draw", _avg_solved_rating("opponent"))
 
     # 先用 CAS 锁定 duels.elo_settled，防止并发重复结算
     cur.execute(
@@ -3645,11 +3744,13 @@ def _settle_duel_elo_locked(
             creator_elo_after = %s,
             opponent_elo_before = %s,
             opponent_elo_after = %s,
+            creator_perf = %s,
+            opponent_perf = %s,
             elo_settled = TRUE,
             ended_at = COALESCE(ended_at, NOW())
         WHERE id = %s AND elo_settled = FALSE
         """,
-        (winner_side, finish_reason, c_before, c_after, o_before, o_after, duel_id),
+        (winner_side, finish_reason, c_before, c_after, o_before, o_after, c_perf, o_perf, duel_id),
     )
     if (cur.rowcount or 0) == 0:
         return {
@@ -3657,6 +3758,8 @@ def _settle_duel_elo_locked(
             "creator_elo_after": c_before,
             "opponent_elo_before": o_before,
             "opponent_elo_after": o_before,
+            "creator_perf": c_perf,
+            "opponent_perf": o_perf,
         }
 
     def _update_player(hl: str, row: Dict[str, Any], new_elo: int, outcome: str, solved_add: int):
@@ -3691,6 +3794,8 @@ def _settle_duel_elo_locked(
         "creator_elo_after": c_after,
         "opponent_elo_before": o_before,
         "opponent_elo_after": o_after,
+        "creator_perf": c_perf,
+        "opponent_perf": o_perf,
     }
 
 
@@ -3722,6 +3827,7 @@ def _serialize_duel_row(row, h2h: Optional[Dict[str, Any]] = None) -> Dict[str, 
             "elo_before": int(row[27] or DUEL_DEFAULT_ELO),
             "elo_after": int(row[28] or DUEL_DEFAULT_ELO),
             "elo_delta": int(row[28] or DUEL_DEFAULT_ELO) - int(row[27] or DUEL_DEFAULT_ELO),
+            "perf": int(row[36] or 0) if len(row) > 36 else 0,
             "tier": _duel_tier(int(row[28] or DUEL_DEFAULT_ELO)),
         },
         "opponent": {
@@ -3734,6 +3840,7 @@ def _serialize_duel_row(row, h2h: Optional[Dict[str, Any]] = None) -> Dict[str, 
             "elo_before": int(row[29] or DUEL_DEFAULT_ELO),
             "elo_after": int(row[30] or DUEL_DEFAULT_ELO),
             "elo_delta": int(row[30] or DUEL_DEFAULT_ELO) - int(row[29] or DUEL_DEFAULT_ELO),
+            "perf": int(row[37] or 0) if len(row) > 37 else 0,
             "tier": _duel_tier(int(row[30] or DUEL_DEFAULT_ELO)),
         },
         "is_open_invite": bool(row[13]),
@@ -3768,7 +3875,8 @@ DUEL_SELECT_SQL = """
            EXTRACT(EPOCH FROM created_at)::BIGINT,
            EXTRACT(EPOCH FROM started_at)::BIGINT,
            EXTRACT(EPOCH FROM ended_at)::BIGINT,
-           EXTRACT(EPOCH FROM last_polled_at)::BIGINT
+           EXTRACT(EPOCH FROM last_polled_at)::BIGINT,
+           creator_perf, opponent_perf
     FROM duels
 """
 
@@ -3844,8 +3952,14 @@ def _compute_h2h(cur, handle_a: str, handle_b: str) -> Dict[str, Any]:
     }
 
 
-def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
+def _poll_and_update_duel(
+    code: str,
+    force: bool = False,
+    target_side: str = "both",
+    fast_signal: bool = False,
+) -> Dict[str, Any]:
     clean = code.strip().upper()
+    side_mode = target_side if target_side in ("creator", "opponent") else "both"
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s", (clean,))
@@ -3867,7 +3981,8 @@ def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
                 h2h = _compute_h2h(cur, c_handle, o_handle) if o_handle else None
                 return _fix_serialize_duel(row, h2h)
 
-            min_gap = 3 if force else 6
+            # 后端兜底轮询降至 35 秒（大幅节省服务器 IP 的 CF API 配额），仅插件信号/前端探活变更时立即核验
+            min_gap = 2 if fast_signal else (3 if force else 35)
             if now_sec < deadline_sec and (now_sec - last_polled_sec) < min_gap:
                 h2h = _compute_h2h(cur, c_handle, o_handle)
                 return _fix_serialize_duel(row, h2h)
@@ -3876,19 +3991,31 @@ def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
                 problems = json.loads(row[19] or "[]")
             except Exception:
                 problems = []
+            try:
+                prev_standings = json.loads(row[20] or "{}")
+            except Exception:
+                prev_standings = {}
 
     prob_by_id = {str(p["id"]): p for p in problems if isinstance(p, dict) and p.get("id")}
+    if now_sec >= deadline_sec:
+        side_mode = "both"
 
-    # 并行拉取双方近期提交（gzip，极快）
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        fc = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": c_handle, "from": 1, "count": 50}, 12)
-        fo = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": o_handle, "from": 1, "count": 50}, 12)
-        res_c = fc.result()
-        res_o = fo.result()
+    fetch_count = 20 if (fast_signal and side_mode != "both") else 45
+    res_c = None
+    res_o = None
+    if side_mode == "both":
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fc = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": c_handle, "from": 1, "count": fetch_count}, 12)
+            fo = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": o_handle, "from": 1, "count": fetch_count}, 12)
+            res_c = fc.result()
+            res_o = fo.result()
+    elif side_mode == "creator":
+        res_c = _fetch_cf_json_gzip("user.status", {"handle": c_handle, "from": 1, "count": fetch_count}, 12)
+    else:
+        res_o = _fetch_cf_json_gzip("user.status", {"handle": o_handle, "from": 1, "count": fetch_count}, 12)
 
     def _eval_side(subs_resp, side_name: str, handle: str):
         subs = subs_resp.get("result") if (subs_resp and isinstance(subs_resp.get("result"), list)) else []
-        # 按提交 id 升序重放
         valid_subs = []
         for s in subs:
             if not isinstance(s, dict):
@@ -3970,10 +4097,28 @@ def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
         last_ac = max([v["ac_sec"] for v in per_prob.values() if v["solved"] and v["ac_sec"] is not None] or [0])
         return per_prob, solved_cnt, total_pen, last_ac, events
 
-    c_probs, c_solved, c_pen, c_last_ac, c_events = _eval_side(res_c, "creator", c_handle)
-    o_probs, o_solved, o_pen, o_last_ac, o_events = _eval_side(res_o, "opponent", o_handle)
+    def _keep_side(side_name: str):
+        per_prob = prev_standings.get(side_name) if isinstance(prev_standings.get(side_name), dict) else {}
+        for pid in prob_by_id:
+            if pid not in per_prob:
+                per_prob[pid] = {"solved": False, "ac_sec": None, "wrong": 0, "penalty": 0, "testing": False, "last_verdict": ""}
+        solved_cnt = sum(1 for v in per_prob.values() if isinstance(v, dict) and v.get("solved"))
+        total_pen = sum(int(v.get("penalty") or 0) for v in per_prob.values() if isinstance(v, dict) and v.get("solved"))
+        last_ac = int(prev_standings.get(f"{side_name}_last_ac") or 0)
+        prev_ev = [e for e in (prev_standings.get("events") or []) if isinstance(e, dict) and e.get("side") == side_name]
+        return per_prob, solved_cnt, total_pen, last_ac, prev_ev
 
-    all_events = sorted(c_events + o_events, key=lambda x: (x["ts_sec"], x["sub_id"]), reverse=True)[:40]
+    if side_mode in ("both", "creator") and res_c is not None:
+        c_probs, c_solved, c_pen, c_last_ac, c_events = _eval_side(res_c, "creator", c_handle)
+    else:
+        c_probs, c_solved, c_pen, c_last_ac, c_events = _keep_side("creator")
+
+    if side_mode in ("both", "opponent") and res_o is not None:
+        o_probs, o_solved, o_pen, o_last_ac, o_events = _eval_side(res_o, "opponent", o_handle)
+    else:
+        o_probs, o_solved, o_pen, o_last_ac, o_events = _keep_side("opponent")
+
+    all_events = sorted(c_events + o_events, key=lambda x: (x.get("ts_sec", 0), x.get("sub_id", 0)), reverse=True)[:40]
     standings_obj = {
         "creator": c_probs,
         "opponent": o_probs,
@@ -4027,21 +4172,25 @@ def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
                     reason,
                     c_solved,
                     o_solved,
+                    problem_count=p_count,
+                    rating_max=int(row[17] or 2000),
+                    problems=problems,
+                    standings=standings_obj,
                 )
-                # 推送战报通知给双方
                 score_txt = f"{c_handle} {c_solved}题({c_pen}分) vs {o_handle} {o_solved}题({o_pen}分)"
                 win_label = "平局" if winner == "draw" else f"{c_handle if winner == 'creator' else o_handle} 获胜"
-                for target_hl, d_elo in (
-                    (c_handle.lower(), elo_res["creator_elo_after"] - elo_res["creator_elo_before"]),
-                    (o_handle.lower(), elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"]),
+                for target_hl, d_elo, perf_v in (
+                    (c_handle.lower(), elo_res["creator_elo_after"] - elo_res["creator_elo_before"], elo_res.get("creator_perf", 0)),
+                    (o_handle.lower(), elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"], elo_res.get("opponent_perf", 0)),
                 ):
                     sign = f"+{d_elo}" if d_elo > 0 else str(d_elo)
+                    perf_txt = f" · Perf {perf_v}" if perf_v > 0 else ""
                     _push_user_notice(
                         cur,
                         target_hl,
                         "duel_finished",
                         f"⚔️ 对战结算：{win_label}",
-                        f"{score_txt} · Duel ELO {sign}",
+                        f"{score_txt} · Duel Rating {sign}{perf_txt}",
                         {"duel_code": clean},
                     )
 
@@ -4293,14 +4442,113 @@ def create_duel(req: DuelCreateReq, account: Dict[str, Any] = Depends(require_ve
     return _fix_serialize_duel(row, h2h)
 
 
+@app.get("/api/v1/duels/my-active")
+def get_my_active_duels(account: Dict[str, Any] = Depends(require_verified_account)):
+    """供油猴插件快速查询当前用户是否有进行中的 1v1 对战（纯查库，零 CF API 消耗）。"""
+    hl = account["verified_handle"].lower()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT code, creator_handle, opponent_handle, problems_json,
+                       EXTRACT(EPOCH FROM started_at)::BIGINT, duration_min
+                FROM duels
+                WHERE status = 'running'
+                  AND (creator_handle_lower = %s OR opponent_handle_lower = %s)
+                ORDER BY started_at DESC
+                LIMIT 5
+                """,
+                (hl, hl),
+            )
+            active = []
+            for r in cur.fetchall():
+                try:
+                    probs = json.loads(r[3] or "[]")
+                except Exception:
+                    probs = []
+                started_ms = int(r[4] or 0) * 1000
+                dur_min = int(r[5] or 45)
+                active.append(
+                    {
+                        "code": r[0],
+                        "creator_handle": r[1],
+                        "opponent_handle": r[2],
+                        "problem_ids": [str(p.get("id")) for p in probs if isinstance(p, dict) and p.get("id")],
+                        "started_at": started_ms,
+                        "deadline_at": started_ms + dur_min * 60 * 1000 if started_ms else 0,
+                    }
+                )
+    return {"ok": True, "active": active}
+
+
+@app.post("/api/v1/duels/notify-submit")
+def notify_duel_submit(
+    req: Optional[DuelNotifySubmitReq] = Body(default=None),
+    account: Dict[str, Any] = Depends(require_verified_account),
+):
+    """油猴插件在 CF 检测到新提交或判题结果后主动发信号，后端立即定向单边核验（秒级更新 + 防作弊 + 极低频率）。"""
+    hl = account["verified_handle"].lower()
+    req_code = (req.duel_code.strip().upper() if (req and req.duel_code) else "")
+    req_pid = (req.problem_id.strip().upper() if (req and req.problem_id) else "")
+
+    targets: List[Tuple[str, str]] = []
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if req_code:
+                cur.execute(
+                    """
+                    SELECT code, creator_handle_lower, opponent_handle_lower, problems_json
+                    FROM duels
+                    WHERE UPPER(code) = %s AND status = 'running'
+                    """,
+                    (req_code,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT code, creator_handle_lower, opponent_handle_lower, problems_json
+                    FROM duels
+                    WHERE status = 'running'
+                      AND (creator_handle_lower = %s OR opponent_handle_lower = %s)
+                    ORDER BY started_at DESC
+                    LIMIT 5
+                    """,
+                    (hl, hl),
+                )
+            for r in cur.fetchall():
+                dcode, c_hl, o_hl, pjson = r
+                if hl not in (c_hl, o_hl):
+                    continue
+                if req_pid:
+                    try:
+                        pids = {str(p.get("id", "")).upper() for p in json.loads(pjson or "[]") if isinstance(p, dict)}
+                    except Exception:
+                        pids = set()
+                    if pids and req_pid not in pids:
+                        continue
+                my_side = "creator" if hl == c_hl else "opponent"
+                targets.append((dcode, my_side))
+
+    updated_duels = []
+    for dcode, my_side in targets:
+        try:
+            updated_duels.append(_poll_and_update_duel(dcode, force=True, target_side=my_side, fast_signal=True))
+        except Exception:
+            pass
+
+    return {"ok": True, "matched": len(updated_duels), "duels": updated_duels}
+
+
 @app.get("/api/v1/duels/{code}")
 def get_duel_detail(code: str):
-    return _poll_and_update_duel(code, force=False)
+    return _poll_and_update_duel(code, force=False, target_side="both", fast_signal=False)
 
 
 @app.post("/api/v1/duels/{code}/refresh")
-def refresh_duel_detail(code: str):
-    return _poll_and_update_duel(code, force=True)
+def refresh_duel_detail(code: str, req: Optional[DuelRefreshReq] = Body(default=None)):
+    side = (req.side if req else "both") or "both"
+    from_probe = bool(req.from_client_probe) if req else False
+    return _poll_and_update_duel(code, force=True, target_side=side, fast_signal=from_probe)
 
 
 @app.post("/api/v1/duels/{code}/accept")
@@ -4520,6 +4768,14 @@ def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
                     (row[0],),
                 )
             else:
+                try:
+                    r_probs = json.loads(row[19] or "[]")
+                except Exception:
+                    r_probs = []
+                try:
+                    r_stand = json.loads(row[20] or "{}")
+                except Exception:
+                    r_stand = {}
                 elo_res = _settle_duel_elo_locked(
                     cur,
                     row[0],
@@ -4533,6 +4789,10 @@ def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
                     reason,
                     c_solved,
                     o_solved,
+                    problem_count=int(row[15] or len(r_probs) or 4),
+                    rating_max=int(row[17] or 2000),
+                    problems=r_probs,
+                    standings=r_stand,
                 )
                 other_hl = o_hl if is_creator else c_hl
                 other_delta = (
@@ -4540,13 +4800,15 @@ def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
                     if is_creator
                     else elo_res["creator_elo_after"] - elo_res["creator_elo_before"]
                 )
+                other_perf = elo_res.get("opponent_perf", 0) if is_creator else elo_res.get("creator_perf", 0)
                 sign = f"+{other_delta}" if other_delta >= 0 else str(other_delta)
+                perf_txt = f" · Perf {other_perf}" if other_perf > 0 else ""
                 _push_user_notice(
                     cur,
                     other_hl,
                     "duel_finished",
                     f"🏆 对手 {account['verified_handle']} 认输，你赢得本场对战！",
-                    f"房间 {clean} 已结算 · Duel ELO {sign}",
+                    f"房间 {clean} 已结算 · Duel Rating {sign}{perf_txt}",
                     {"duel_code": clean},
                 )
 

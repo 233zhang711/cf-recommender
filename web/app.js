@@ -226,6 +226,7 @@
         duelCreateDiffMode: 'auto',
         duelOppPreviewTimer: null,
         duelResignArmed: false,
+        duelClientSig: { code: '', creator: '', opponent: '', tick: 0 },
         activeUserInfo: null,
         workspaceUpdatedAt: 0,
         workspacePushTimer: null,
@@ -5455,6 +5456,67 @@
         return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     }
 
+    async function probeDuelFromBrowser() {
+        const d = state.activeDuel;
+        if (!d || d.status !== 'running' || !d.code || !Array.isArray(d.problems) || !d.problems.length) return;
+        const pidSet = new Set(d.problems.map((p) => String(p.id)));
+        const minTs = Math.floor((Number(d.started_at) || 0) / 1000) - 5;
+        if (state.duelClientSig.code !== d.code) {
+            state.duelClientSig = { code: d.code, creator: '', opponent: '', tick: 0 };
+        }
+        state.duelClientSig.tick += 1;
+
+        const buildSig = async (handle) => {
+            if (!handle) return null;
+            const r = await fetchJsonWithTimeout(
+                `https://codeforces.com/api/user.status?handle=${encodeURIComponent(handle)}&from=1&count=8`,
+                {},
+                6000
+            );
+            if (!r.ok || !r.data || r.data.status !== 'OK' || !Array.isArray(r.data.result)) return null;
+            const relevant = [];
+            for (const s of r.data.result) {
+                if (!s || !s.problem) continue;
+                const ts = Number(s.creationTimeSeconds) || 0;
+                if (ts < minTs) break;
+                const pid = `${s.problem.contestId}${s.problem.index}`;
+                if (!pidSet.has(pid)) continue;
+                relevant.push(`${s.id}:${s.verdict || 'TESTING'}`);
+            }
+            return relevant.join(',');
+        };
+
+        const [sigC, sigO] = await Promise.all([
+            buildSig(d.creator && d.creator.handle),
+            buildSig(d.opponent && d.opponent.handle),
+        ]);
+
+        const prevC = state.duelClientSig.creator;
+        const prevO = state.duelClientSig.opponent;
+        const changedC = sigC !== null && sigC !== prevC && (prevC !== '' || sigC !== '');
+        const changedO = sigO !== null && sigO !== prevO && (prevO !== '' || sigO !== '');
+        if (sigC !== null) state.duelClientSig.creator = sigC;
+        if (sigO !== null) state.duelClientSig.opponent = sigO;
+
+        if (changedC || changedO) {
+            const side = (changedC && changedO) ? 'both' : (changedC ? 'creator' : 'opponent');
+            await refreshActiveDuel(true, side, true);
+        } else if (state.duelClientSig.tick % 2 === 0) {
+            // 轻量查库同步对手插件主动推送的结果（服务端 35 秒内不重复打 CF API）
+            const res = await apiCloud('GET', `/duels/${encodeURIComponent(d.code)}`, null, false);
+            if (res.ok && res.data && res.data.code) {
+                const prevStatus = state.activeDuel ? state.activeDuel.status : '';
+                state.activeDuel = res.data;
+                renderDuelRoom();
+                if (prevStatus === 'running' && res.data.status === 'finished') {
+                    stopDuelTimers();
+                    loadInbox();
+                    showToast('🏁 对战已结束，Duel Rating 已结算！', 'success');
+                }
+            }
+        }
+    }
+
     function startDuelTimers() {
         stopDuelTimers();
         const d = state.activeDuel;
@@ -5467,14 +5529,14 @@
                 el.textContent = formatCountdownHMS(rem);
                 el.classList.toggle('urgent', rem > 0 && rem <= 5 * 60 * 1000);
                 if (rem <= 0) {
-                    refreshActiveDuel(true);
+                    refreshActiveDuel(true, 'both', false);
                 }
             };
             updateClock();
             state.duelClockTimer = setInterval(updateClock, 1000);
             state.duelPollTimer = setInterval(() => {
                 if (state.tab === 'duel' && state.activeDuel && state.activeDuel.status === 'running') {
-                    refreshActiveDuel(false);
+                    probeDuelFromBrowser();
                 }
             }, 8500);
         } else if (d.status === 'pending') {
@@ -5531,22 +5593,24 @@
                     ? `<img class="duel-my-av" src="${escapeHtml(normalizeAvatar(mr.avatar))}" alt="">`
                     : `<span class="duel-my-av">${escapeHtml((mr.handle || 'CF').slice(0, 2).toUpperCase())}</span>`;
                 const streakTxt = mr.streak > 0 ? `🔥 ${mr.streak} 连胜` : (mr.streak < 0 ? `${Math.abs(mr.streak)} 连败` : '—');
+                const tierColor = (mr.tier && mr.tier.color) || '#2dd4bf';
+                const tierName = (mr.tier && mr.tier.name) || '青名 Specialist';
                 myCard.innerHTML = `
                     <div class="duel-my-card">
                         <div class="duel-my-id">
                             ${avHtml}
                             <div style="min-width:0">
                                 <div class="duel-my-name">${escapeHtml(mr.handle)}</div>
-                                <span class="duel-tier-pill" style="color:${escapeHtml((mr.tier && mr.tier.color) || '#94a3b8')}">${escapeHtml((mr.tier && mr.tier.name) || '白银决斗者')}</span>
+                                <span class="duel-tier-pill" style="color:${escapeHtml(tierColor)}">${escapeHtml(tierName)}</span>
                             </div>
                         </div>
                         <div class="duel-stat-box">
-                            <span class="duel-stat-lbl">Duel ELO</span>
-                            <span class="duel-stat-val elo num">${mr.elo}</span>
+                            <span class="duel-stat-lbl">Duel Rating</span>
+                            <span class="duel-stat-val num" style="color:${escapeHtml(tierColor)}">${mr.elo}</span>
                         </div>
                         <div class="duel-stat-box">
                             <span class="duel-stat-lbl">历史巅峰</span>
-                            <span class="duel-stat-val num">${mr.peak_elo}</span>
+                            <span class="duel-stat-val num" style="color:${escapeHtml(getRatingColor(mr.peak_elo))}">${mr.peak_elo}</span>
                         </div>
                         <div class="duel-stat-box">
                             <span class="duel-stat-lbl">胜 / 负 / 平</span>
@@ -5777,18 +5841,21 @@
         startDuelTimers();
     }
 
-    async function refreshActiveDuel(force = true) {
+    async function refreshActiveDuel(force = true, side = 'both', fromProbe = false) {
         if (!state.activeDuel || !state.activeDuel.code) return;
         const code = state.activeDuel.code;
         const prevStatus = state.activeDuel.status;
-        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/refresh`, {}, false);
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/refresh`, {
+            side,
+            from_client_probe: Boolean(fromProbe),
+        }, false);
         if (res.ok && res.data && res.data.code) {
             state.activeDuel = res.data;
             renderDuelRoom();
             if (prevStatus === 'running' && res.data.status === 'finished') {
                 stopDuelTimers();
                 loadInbox();
-                showToast('🏁 对战已结束，Duel ELO 已结算！', 'success');
+                showToast('🏁 对战已结束，Duel Rating 已结算！', 'success');
             }
         }
     }
@@ -5895,6 +5962,10 @@
             const deltaHtml = (d.status === 'finished' && d.elo_settled && f.elo_delta !== 0)
                 ? `<span class="duel-elo-delta ${f.elo_delta > 0 ? 'pos' : 'neg'} num" style="margin-left:4px">${f.elo_delta > 0 ? `+${f.elo_delta}` : f.elo_delta}</span>`
                 : '';
+            const perfHtml = (d.status === 'finished' && f.perf > 0)
+                ? ` · Perf <strong style="color:${getRatingColor(f.perf)}">${f.perf}</strong>`
+                : '';
+            const tierColor = (f && f.tier && f.tier.color) || getRatingColor((f && f.elo_after) || 1400);
             const crown = (d.status === 'finished' && d.winner_side === side) ? '👑 ' : '';
             return `
                 <div class="duel-fighter ${side === 'creator' ? 'left' : 'right'}">
@@ -5903,7 +5974,7 @@
                         <div class="duel-fighter-name">${crown}${escapeHtml(hasUser ? f.handle : '等待好友应战')}</div>
                         <div class="duel-fighter-meta num">
                             ${hasUser
-                                ? `<span>CF ${f.cf_rating || 'unrated'} · Duel ELO <strong>${f.elo_after}</strong>${deltaHtml}</span>`
+                                ? `<span>CF ${f.cf_rating || 'unrated'} · Duel <strong style="color:${escapeHtml(tierColor)}">${f.elo_after}</strong>${deltaHtml}${perfHtml}</span>`
                                 : `<span>复制约战链接发给好友即可开打</span>`
                             }
                         </div>
@@ -5979,7 +6050,7 @@
             actionBarHtml = `
                 <div class="duel-action-bar">
                     <span style="font-size:12.5px;color:var(--ink-2)">
-                        系统每 8 秒自动同步双方 Codeforces 提交 · 上次同步：${formatShortTime(d.last_polled_at)}
+                        插件提交秒报 + 浏览器本机探活（防 CF 限流） · 上次同步：${formatShortTime(d.last_polled_at)}
                     </span>
                     <div class="duel-active-acts">
                         <button class="btn btn-glass btn-sm" id="btnDuelCopyLink" type="button">复制观战链接</button>
@@ -6213,7 +6284,8 @@
             ctx.fillStyle = ink2;
             ctx.font = '600 22px "JetBrains Mono", monospace';
             const dC = d.creator.elo_delta;
-            ctx.fillText(`CF ${d.creator.cf_rating || 'unrated'}  ·  Duel ELO ${d.creator.elo_after} (${dC >= 0 ? `+${dC}` : dC})`, 234, 224);
+            const cPerfTxt = d.creator.perf > 0 ? `  ·  Perf ${d.creator.perf}` : '';
+            ctx.fillText(`CF ${d.creator.cf_rating || 'unrated'}  ·  Duel ${d.creator.elo_after} (${dC >= 0 ? `+${dC}` : dC})${cPerfTxt}`, 234, 224);
             ctx.fillStyle = ink;
             ctx.font = '800 46px "JetBrains Mono", monospace';
             ctx.fillText(`${d.creator.solved} 题`, 234, 278);
@@ -6229,7 +6301,8 @@
             ctx.fillStyle = ink2;
             ctx.font = '600 22px "JetBrains Mono", monospace';
             const dO = d.opponent.elo_delta;
-            ctx.fillText(`CF ${d.opponent.cf_rating || 'unrated'}  ·  Duel ELO ${d.opponent.elo_after} (${dO >= 0 ? `+${dO}` : dO})`, W - 234, 224);
+            const oPerfTxt = d.opponent.perf > 0 ? `  ·  Perf ${d.opponent.perf}` : '';
+            ctx.fillText(`CF ${d.opponent.cf_rating || 'unrated'}  ·  Duel ${d.opponent.elo_after} (${dO >= 0 ? `+${dO}` : dO})${oPerfTxt}`, W - 234, 224);
             ctx.fillStyle = ink;
             ctx.font = '800 46px "JetBrains Mono", monospace';
             ctx.fillText(`${d.opponent.solved} 题`, W - 234, 278);
@@ -6390,11 +6463,12 @@
             }
             const p = infoRes.profile;
             const h2h = (h2hRes.ok && h2hRes.data && h2hRes.data.h2h) ? h2hRes.data.h2h : null;
-            const oppElo = (h2hRes.ok && h2hRes.data && h2hRes.data.elo_b) ? h2hRes.data.elo_b.elo : 1500;
+            const oppElo = (h2hRes.ok && h2hRes.data && h2hRes.data.elo_b) ? h2hRes.data.elo_b.elo : 1400;
+            const oppTierColor = (h2hRes.ok && h2hRes.data && h2hRes.data.elo_b && h2hRes.data.elo_b.tier) ? h2hRes.data.elo_b.tier.color : getRatingColor(oppElo);
             const h2hTxt = h2h && h2h.total > 0 ? `历史交手 ${h2h.a_wins}胜-${h2h.b_wins}负-${h2h.draws}平` : '首次交锋';
             box.hidden = false;
             box.innerHTML = `
-                <span><strong>${escapeHtml(p.handle)}</strong> · CF <strong class="num" style="color:${getRatingColor(p.rating)}">${p.rating || 'unrated'}</strong> · Duel ELO <strong class="num">${oppElo}</strong></span>
+                <span><strong>${escapeHtml(p.handle)}</strong> · CF <strong class="num" style="color:${getRatingColor(p.rating)}">${p.rating || 'unrated'}</strong> · Duel <strong class="num" style="color:${escapeHtml(oppTierColor)}">${oppElo}</strong></span>
                 <span style="color:var(--ink-3)">${h2hTxt}</span>
             `;
         }, 420);
