@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=8.3.1">
+    <link rel="stylesheet" href="./styles.css?v=8.4">
 </head>
 <body>
     <div class="app-shell">
@@ -72,6 +72,11 @@
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/></svg>
                         <span>团队模拟赛</span>
                         <span class="nav-live-led" id="navRoomDot" hidden></span>
+                    </button>
+                    <button class="nav-item" data-tab="orgs" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 9h1"/><path d="M14 9h1"/><path d="M9 13h1"/><path d="M14 13h1"/><path d="M10 21v-4h4v4"/></svg>
+                        <span>集训队</span>
+                        <span class="nav-badge num" id="navOrgInviteBadge" hidden>0</span>
                     </button>
                 </div>
 
@@ -151,6 +156,11 @@
                     </button>
 
                     <div class="active-user-pill" id="activeUserPill" hidden></div>
+
+                    <button class="inbox-bell-btn" id="btnOpenInbox" type="button" title="站内消息与组织邀请" aria-label="站内消息" hidden>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                        <span class="inbox-badge num" id="inboxUnreadBadge" hidden>0</span>
+                    </button>
 
                     <button class="auth-top-btn" id="authHeaderBtn" type="button">
                         <span class="led"></span>
@@ -322,6 +332,23 @@
                     </div>
 
                     <div id="teamList"></div>
+                </section>
+
+                <!-- ==================== 3.5 集训队 / 组织 ==================== -->
+                <section class="view" id="orgsSection" hidden>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">集训队 / 组织</h1>
+                            <p class="hero-sub">创建集训队或小团体，按 Rating、专题实力、近期做题量与含金量排内部榜，一键出群日报。</p>
+                        </div>
+                        <div class="join-inline">
+                            <input id="lookupOrgInput" type="text" maxlength="10" placeholder="6 位组织码" class="sleek-input room-code-in">
+                            <button class="btn btn-glass btn-sm" id="btnLookupOrg" type="button">查看组织</button>
+                            <button class="btn btn-primary btn-sm" id="btnOpenCreateOrg" type="button">创建组织</button>
+                        </div>
+                    </header>
+
+                    <div id="orgsRoot"></div>
                 </section>
 
                 <!-- ==================== 4. 能力诊断 ==================== -->
@@ -566,8 +593,80 @@
         </div>
     </div>
 
+    <!-- 站内消息与组织邀请弹窗 -->
+    <div class="modal-backdrop" id="inboxModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="inboxModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="inboxModalTitle">站内消息</h2>
+                    <p class="modal-sub">收到的组织邀请与身份变动通知都在这里。</p>
+                </div>
+                <button class="modal-close" id="btnCloseInboxModal" type="button" aria-label="关闭">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body" id="inboxModalBody"></div>
+        </div>
+    </div>
+
+    <!-- 创建组织弹窗 -->
+    <div class="modal-backdrop" id="createOrgModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="createOrgModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="createOrgModalTitle">创建集训队 / 组织</h2>
+                    <p class="modal-sub">创建后你就是创建者，可任命管理员、发链接或直接按 CF 用户名拉人进队。</p>
+                </div>
+                <button class="modal-close" id="btnCloseCreateOrgModal" type="button" aria-label="关闭">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <input id="createOrgNameInput" type="text" class="sleek-input" maxlength="48" placeholder="组织名称（如：XX大学 ACM 集训队）" autocomplete="off">
+                <textarea id="createOrgDescInput" class="fb-textarea" rows="3" maxlength="200" placeholder="简介或群公告（选填，例如每周训练目标）"></textarea>
+                <label class="fb-snap-check">
+                    <input id="createOrgPublicCheck" type="checkbox" checked>
+                    <span>公开榜（拿到组织码或链接的人都能看榜，只有成员和管理员可操作）</span>
+                </label>
+                <div class="modal-err" id="createOrgErr" hidden></div>
+                <div class="modal-actions" style="justify-content:flex-end">
+                    <button class="btn btn-glass btn-sm" id="btnCancelCreateOrg" type="button">取消</button>
+                    <button class="btn btn-primary btn-sm" id="btnSubmitCreateOrg" type="button">立即创建</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 集训队日报弹窗 -->
+    <div class="modal-backdrop" id="orgDigestModal" hidden>
+        <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="orgDigestModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="orgDigestModalTitle">集训队日报</h2>
+                    <p class="modal-sub">一键复制文字发 QQ / 微信群，或直接保存黑金日报长图。</p>
+                </div>
+                <button class="modal-close" id="btnCloseDigestModal" type="button" aria-label="关闭">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <div class="seg-track" id="digestWindowSeg">
+                        <button class="seg-opt active" data-dw="1d" type="button">今日日报</button>
+                        <button class="seg-opt" data-dw="7d" type="button">本周周报</button>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button class="btn btn-glass btn-sm" id="btnCopyDigestText" type="button">复制文字日报</button>
+                        <button class="btn btn-primary btn-sm" id="btnExportDigestPng" type="button">保存黑金日报图</button>
+                    </div>
+                </div>
+                <pre class="digest-pre" id="orgDigestPreview"></pre>
+            </div>
+        </div>
+    </div>
+
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=8.3.1" defer></script>
+    <script src="./app.js?v=8.4" defer></script>
 </body>
 </html>
