@@ -1195,6 +1195,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     align-items: start;
     padding: 16px 20px;
     border-bottom: 1px solid var(--line);
+    cursor: pointer;
     transition: background-color 0.16s var(--ease), transform 0.26s var(--spring);
     animation: cascadeIn 0.44s var(--spring-soft) backwards;
     animation-delay: calc(var(--i, 0) * 40ms);
@@ -1219,7 +1220,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .p-body { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .p-title-line { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
 .p-link { font-size: 15px; font-weight: 600; color: var(--ink); text-decoration: none !important; transition: color 0.14s; }
-.p-link:hover { color: var(--accent); }
+.p-link:hover, .p-row:hover .p-link { color: var(--accent); }
 .p-solved { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-3); }
 .p-reason { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
 

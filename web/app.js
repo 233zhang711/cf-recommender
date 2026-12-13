@@ -766,6 +766,16 @@
         $('btnToggleTagsDrawer').classList.toggle('active', state.tagsDrawerOpen || cnt > 0);
     }
 
+    function resolveProblemUrl(prob) {
+        const raw = String((prob && prob.url) || '').trim();
+        if (/^https?:\/\//i.test(raw)) return raw;
+        if (raw.startsWith('/')) return `https://codeforces.com${raw}`;
+        const pid = String((prob && prob.id) || '').trim();
+        const m = pid.match(/^(\d+)([A-Za-z]\d?)$/);
+        if (m) return `https://codeforces.com/problemset/problem/${m[1]}/${m[2].toUpperCase()}`;
+        return 'https://codeforces.com/problemset';
+    }
+
     // ==================== 题单渲染 ====================
     function renderProblemSheet(container, items, opts = {}) {
         const sheet = document.createElement('div');
@@ -784,7 +794,7 @@
 
         items.forEach((prob, idx) => {
             const pid = String(prob.id || '');
-            const url = prob.url || `https://codeforces.com/problemset/problem/${pid.replace(/[A-Za-z].*$/, '')}/${pid.replace(/^\d+/, '')}`;
+            const url = resolveProblemUrl(prob);
             const rColor = getCfRatingColor(prob.rating);
             const starred = isBookmarked(pid);
             const isAc = state.solvedSet.has(pid);
@@ -797,6 +807,7 @@
 
             const row = document.createElement('div');
             row.className = `p-row${isAc ? ' is-ac' : isAtt ? ' is-att' : ''}`;
+            row.dataset.href = url;
             row.style.setProperty('--i', String(Math.min(idx, 8)));
 
             let fbHtml = '';
@@ -854,6 +865,13 @@
                     ${opts.allowSkip ? `<button class="act-ico btn-skip" type="button" title="跳过此题">${ICONS.skip}</button>` : ''}
                 </div>
             `;
+
+            row.addEventListener('click', (e) => {
+                if (e.target.closest('a, button, input, textarea, select, .p-acts')) return;
+                const sel = window.getSelection ? window.getSelection().toString() : '';
+                if (sel) return;
+                window.open(url, '_blank', 'noopener,noreferrer');
+            });
 
             const revealBtn = row.querySelector('.btn-reveal-tags');
             if (revealBtn) {
