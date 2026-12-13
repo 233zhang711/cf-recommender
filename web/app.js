@@ -92,6 +92,7 @@
         upsolve: '赛后补题',
         team: '团队模拟赛',
         profile: '能力诊断',
+        compare: '实力对比',
         similar: '找相似题',
         bookmarks: '补题本',
     };
@@ -134,6 +135,8 @@
         similarPid: '',
         profileData: null,
         profileHandle: '',
+        compareData: null,
+        compareFilter: 'core',
         activeUserInfo: null,
         workspaceUpdatedAt: 0,
         workspacePushTimer: null,
@@ -183,6 +186,7 @@
             similarPid: state.similarPid || '',
             profileData: state.profileData || null,
             profileHandle: state.profileHandle || '',
+            compareData: state.compareData || null,
             activeUserInfo: state.activeUserInfo || null,
             workspaceUpdatedAt: state.workspaceUpdatedAt || 0,
             solvedIds: Array.from(state.solvedSet).slice(0, 4000),
@@ -246,6 +250,11 @@
         if (typeof saved.profileHandle === 'string') {
             state.profileHandle = saved.profileHandle;
             if ($('profileHandleInput') && saved.profileHandle) $('profileHandleInput').value = saved.profileHandle;
+        }
+        if (saved.compareData && saved.compareData.a && saved.compareData.b) {
+            state.compareData = saved.compareData;
+            if ($('compareHandleA')) $('compareHandleA').value = saved.compareData.a.username || '';
+            if ($('compareHandleB')) $('compareHandleB').value = saved.compareData.b.username || '';
         }
         if (saved.activeUserInfo && saved.activeUserInfo.handle) state.activeUserInfo = saved.activeUserInfo;
         if (Number(saved.workspaceUpdatedAt) > 0) state.workspaceUpdatedAt = Number(saved.workspaceUpdatedAt);
@@ -394,6 +403,7 @@
         $('themeLabel').textContent = state.theme === 'dark' ? '浅色模式' : '深色模式';
         rerenderActiveList();
         if (state.profileData && state.tab === 'profile') renderProfileData(state.profileData, false);
+        if (state.compareData && state.tab === 'compare') renderCompareData(state.compareData, false);
         refreshAllSegSliders();
         syncNavSlider();
     }
@@ -937,6 +947,7 @@
         $('teamSection').hidden = tabName !== 'team';
         $('similarSection').hidden = tabName !== 'similar';
         $('profileSection').hidden = tabName !== 'profile';
+        $('compareSection').hidden = tabName !== 'compare';
         $('bookmarksSection').hidden = tabName !== 'bookmarks';
 
         const activeSec = showPersonal ? $('personalSection') : $(`${tabName}Section`);
@@ -963,6 +974,9 @@
         } else if (tabName === 'profile') {
             if (state.profileData) renderProfileData(state.profileData, false);
             else renderProfileEmpty();
+        } else if (tabName === 'compare') {
+            if (state.compareData) renderCompareData(state.compareData, false);
+            else renderCompareEmpty();
         } else if (tabName === 'similar') {
             if (state.similarItems.length) renderProblemSheet($('similarList'), state.similarItems, { forceShowTags: true });
             else renderSimilarEmpty();
@@ -976,6 +990,7 @@
         $('personalHandleInput').value = val;
         if (!$('similarHandleInput').value) $('similarHandleInput').value = val;
         if (!$('profileHandleInput').value) $('profileHandleInput').value = val;
+        if ($('compareHandleA') && !$('compareHandleA').value && val && !/^\d+$/.test(val)) $('compareHandleA').value = val;
     }
 
     async function renderAuthUI() {
@@ -2496,6 +2511,10 @@
                                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
                                         <span>复制分享链接</span>
                                     </button>
+                                    <button class="donk-share-btn" id="btnGotoCompareFromDiag" type="button">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M9.5 17.5L21 6V3h-3L6.5 14.5"/></svg>
+                                        <span>找人对比</span>
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -2559,6 +2578,14 @@
             linkBtn.addEventListener('click', () => {
                 const shareUrl = `${window.location.origin}${BASE_PREFIX}/?profile=${encodeURIComponent(data.username || '')}`;
                 copyText(shareUrl, '分享链接已复制，发给朋友点开就能看');
+            });
+        }
+        const cmpBtn = $('btnGotoCompareFromDiag');
+        if (cmpBtn) {
+            cmpBtn.addEventListener('click', () => {
+                if ($('compareHandleA')) $('compareHandleA').value = data.username || '';
+                switchTab('compare');
+                if ($('compareHandleB')) $('compareHandleB').focus();
             });
         }
 
@@ -2635,6 +2662,633 @@
         renderActiveUserPill();
         saveSessionState();
         renderProfileData(state.profileData, true);
+    }
+
+    // ==================== 1v1 实力对比（统一绝对 ELO 标尺双人黑金战报） ====================
+    async function fetchSingleProfileBundle(rawHandle) {
+        const handle = String(rawHandle || '').trim();
+        if (!handle || /^\d+$/.test(handle)) return { ok: false, reason: 'invalid', handle };
+        const infoRes = await fetchCfUserInfoDetailed(handle);
+        if (infoRes.status === 'not_found') return { ok: false, reason: 'not_found', handle };
+        if (infoRes.status !== 'ok' || !infoRes.profile) return { ok: false, reason: 'network', handle };
+
+        const uInfo = infoRes.profile;
+        const cfProf = await fetchCfClientProfile(uInfo.handle);
+        const rating = uInfo.rating > 0 ? uInfo.rating : 1200;
+        const payload = { username: uInfo.handle, rating };
+        if (cfProf) payload.client_profile = cfProf.profile;
+
+        const res = await apiRecommend('Profile', payload);
+        if (!res.ok || !res.data || !Array.isArray(res.data.tags)) {
+            return { ok: false, reason: 'backend', handle: uInfo.handle };
+        }
+        return {
+            ok: true,
+            profile: {
+                ...res.data,
+                username: uInfo.handle,
+                avatar: uInfo.avatar || '',
+                rank: uInfo.rank || 'unrated',
+                rating: uInfo.rating > 0 ? uInfo.rating : rating,
+            },
+        };
+    }
+
+    function renderCompareEmpty() {
+        const defaultA = (state.account && state.account.verified_handle) || (state.activeUserInfo && state.activeUserInfo.handle) || '233zhang';
+        $('compareContent').innerHTML = `
+            <div class="empty-card">
+                <h3>拉两个人同场比比 ELO</h3>
+                <p>输入两个 Codeforces 用户名，在同一套绝对 ELO 标尺上叠加六维雷达，强弱压制和各专题分差直接看清楚。</p>
+                <div class="preset-strip">
+                    <button class="btn btn-glass btn-sm vs-preset-btn" data-a="jiangly" data-b="tourist" type="button">jiangly vs tourist</button>
+                    <button class="btn btn-glass btn-sm vs-preset-btn" data-a="${escapeHtml(defaultA)}" data-b="jiangly" type="button">${escapeHtml(defaultA)} vs jiangly</button>
+                </div>
+            </div>
+        `;
+        $('compareContent').querySelectorAll('.vs-preset-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                $('compareHandleA').value = btn.dataset.a || '';
+                $('compareHandleB').value = btn.dataset.b || '';
+                fetchCompareDuel();
+            });
+        });
+    }
+
+    function buildCompareRadarSvg(axesA, axesB, dataA, dataB, animate = true) {
+        const W = 680;
+        const H = 456;
+        const cx = W / 2;
+        const cy = H / 2 + 12;
+        const R = 122;
+        const N = axesA.length;
+
+        const allVals = [
+            ...axesA.map((x) => x.theta),
+            ...axesB.map((x) => x.theta),
+            Number(dataA.rating) || 1200,
+            Number(dataB.rating) || 1200,
+        ];
+        const rawMax = Math.max(...allVals);
+        const rawMin = Math.min(...allVals);
+        const maxElo = Math.min(4200, Math.max(1600, Math.ceil((rawMax + 80) / 200) * 200));
+        const minElo = Math.max(600, Math.min(maxElo - 800, Math.floor((rawMin - 360) / 200) * 200));
+        const span = Math.max(600, maxElo - minElo);
+
+        const ringSpecs = [
+            { r: 0.24, stroke: '#8c8370', op: 0.30, w: 1 },
+            { r: 0.44, stroke: '#a0957e', op: 0.38, w: 1 },
+            { r: 0.64, stroke: '#b4a68b', op: 0.48, w: 1.05 },
+            { r: 0.82, stroke: '#c7b795', op: 0.58, w: 1.15 },
+            { r: 1.00, stroke: '#d8c28d', op: 0.72, w: 1.35 },
+        ];
+
+        const pt = (i, ratio) => {
+            const ang = (Math.PI * 2 * i) / N - Math.PI / 2;
+            return [cx + Math.cos(ang) * R * ratio, cy + Math.sin(ang) * R * ratio];
+        };
+
+        const toRatio = (theta) => Math.max(0.14, Math.min(1.02, (theta - minElo) / span));
+
+        const ringsHtml = ringSpecs.map((s) => {
+            const pts = axesA.map((_, i) => pt(i, s.r).map((v) => v.toFixed(1)).join(',')).join(' ');
+            return `<polygon points="${pts}" fill="none" stroke="${s.stroke}" stroke-opacity="${s.op}" stroke-width="${s.w}"/>`;
+        }).join('');
+
+        // 在中轴上打 3 档绝对 ELO 刻度值，直观体现同尺压制
+        const scaleTicks = [0.44, 0.72, 1.0].map((r) => {
+            const val = Math.round((minElo + span * r) / 50) * 50;
+            const y = cy - R * r + 4;
+            return `<text x="${cx + 6}" y="${y.toFixed(1)}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="rgba(224,210,180,0.48)">${val}</text>`;
+        }).join('');
+
+        const coordsA = axesA.map((a, i) => {
+            const [x, y] = pt(i, toRatio(a.theta));
+            return { x, y, a };
+        });
+        const coordsB = axesB.map((b, i) => {
+            const [x, y] = pt(i, toRatio(b.theta));
+            return { x, y, b };
+        });
+
+        const polyA = coordsA.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+        const polyB = coordsB.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+
+        const labelPositions = [
+            { x: cx, y: 28, anchor: 'middle' },
+            { x: W - 18, y: cy - 68, anchor: 'end' },
+            { x: W - 18, y: cy + 62, anchor: 'end' },
+            { x: cx, y: H - 34, anchor: 'middle' },
+            { x: 18, y: cy + 62, anchor: 'start' },
+            { x: 18, y: cy - 68, anchor: 'start' },
+        ];
+
+        let winsA = 0;
+        let winsB = 0;
+        const labelsHtml = axesA.map((a, i) => {
+            const b = axesB[i];
+            const diff = a.theta - b.theta;
+            if (diff > 0) winsA++;
+            else if (diff < 0) winsB++;
+            const pos = labelPositions[i];
+            const aWin = diff > 0;
+            const bWin = diff < 0;
+            const aCol = aWin ? '#f6e1a4' : '#c6bfb2';
+            const bCol = bWin ? '#8ee7ff' : '#c6bfb2';
+            const diffStr = diff === 0 ? '持平' : (diff > 0 ? `+${diff}` : `${diff}`);
+            const diffCol = diff > 0 ? '#ebd289' : diff < 0 ? '#67d5f7' : '#9c9589';
+
+            return `
+                <g class="donk-axis-hit" data-vs-tag="${escapeHtml(a.tag)}"><title>${escapeHtml(a.zh)}：${escapeHtml(dataA.username)} ${a.theta} vs ${escapeHtml(dataB.username)} ${b.theta}</title>
+                    <text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" font-size="15.5" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)} <tspan font-size="11" font-weight="500" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</tspan></text>
+                    <text x="${pos.x}" y="${pos.y + 22}" text-anchor="${pos.anchor}" font-size="15" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">
+                        <tspan font-weight="${aWin ? '900' : '600'}" fill="${aCol}">${a.theta}</tspan>
+                        <tspan font-size="11.5" fill="rgba(255,255,255,0.34)"> vs </tspan>
+                        <tspan font-weight="${bWin ? '900' : '600'}" fill="${bCol}">${b.theta}</tspan>
+                        <tspan font-size="11.5" font-weight="700" fill="${diffCol}"> (${diffStr})</tspan>
+                    </text>
+                </g>
+            `;
+        }).join('');
+
+        // 面积更大的放底层，确保小多边形不会被盖住看不见
+        const sumA = axesA.reduce((s, x) => s + x.theta, 0);
+        const sumB = axesB.reduce((s, x) => s + x.theta, 0);
+        const polyElA = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyA}" fill="url(#vsGoldFill)" stroke="#f7e7b4" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsGoldGlow)"/>`;
+        const polyElB = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyB}" fill="url(#vsCyanFill)" stroke="#7de2ff" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsCyanGlow)"/>`;
+        const orderedPolys = sumA >= sumB ? `${polyElA}${polyElB}` : `${polyElB}${polyElA}`;
+
+        const svgMarkup = `
+            <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="1v1 ELO 对比雷达图">
+                <defs>
+                    <linearGradient id="vsGoldFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                        <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.38"/>
+                        <stop offset="100%" stop-color="#c29d4b" stop-opacity="0.22"/>
+                    </linearGradient>
+                    <linearGradient id="vsCyanFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                        <stop offset="0%" stop-color="#7de2ff" stop-opacity="0.34"/>
+                        <stop offset="100%" stop-color="#2b8bb3" stop-opacity="0.20"/>
+                    </linearGradient>
+                    <filter id="vsGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
+                        <feGaussianBlur stdDeviation="3" result="blur"/>
+                        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                    </filter>
+                    <filter id="vsCyanGlow" x="-20%" y="-20%" width="140%" height="140%">
+                        <feGaussianBlur stdDeviation="3" result="blur"/>
+                        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                    </filter>
+                </defs>
+                <text x="${cx}" y="${cy + 36}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="rgba(255,255,255,0.04)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">VS</text>
+                ${ringsHtml}
+                ${scaleTicks}
+                ${orderedPolys}
+                ${labelsHtml}
+            </svg>
+        `;
+
+        return {
+            svg: svgMarkup,
+            winsA,
+            winsB,
+            avgDiff: Math.round((sumA - sumB) / Math.max(1, N)),
+            minElo,
+            maxElo,
+        };
+    }
+
+    async function exportComparePosterPng(dataA, dataB, radar, verdictText, diffSummary) {
+        const W = 1200;
+        const H = 720;
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = W * scale;
+        canvas.height = H * scale;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
+
+        const bg = ctx.createLinearGradient(0, 0, W, H);
+        bg.addColorStop(0, '#0b0b0d');
+        bg.addColorStop(0.55, '#121214');
+        bg.addColorStop(1, '#090a0d');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const glowL = ctx.createRadialGradient(210, 170, 10, 210, 170, 360);
+        glowL.addColorStop(0, 'rgba(235, 210, 137, 0.16)');
+        glowL.addColorStop(1, 'rgba(235, 210, 137, 0)');
+        ctx.fillStyle = glowL;
+        ctx.fillRect(0, 0, W, H);
+
+        const glowR = ctx.createRadialGradient(990, 170, 10, 990, 170, 360);
+        glowR.addColorStop(0, 'rgba(103, 213, 247, 0.15)');
+        glowR.addColorStop(1, 'rgba(103, 213, 247, 0)');
+        ctx.fillStyle = glowR;
+        ctx.fillRect(0, 0, W, H);
+
+        drawRoundedRect(ctx, 14, 14, W - 28, H - 28, 20);
+        ctx.strokeStyle = 'rgba(224, 198, 132, 0.28)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        const [imgA, imgB] = await Promise.all([
+            loadCanvasImage(`${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(normalizeAvatar(dataA.avatar))}`),
+            loadCanvasImage(`${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(normalizeAvatar(dataB.avatar))}`),
+        ]);
+
+        const drawFighter = (data, img, isRight) => {
+            const tier = getCfTier(data.rating);
+            const avSize = 74;
+            const avX = isRight ? W - 56 - avSize : 56;
+            const avY = 48;
+            drawRoundedRect(ctx, avX - 3, avY - 3, avSize + 6, avSize + 6, 16);
+            ctx.fillStyle = '#141416';
+            ctx.fill();
+            ctx.strokeStyle = isRight ? '#67d5f7' : '#e7cc7e';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+
+            ctx.save();
+            drawRoundedRect(ctx, avX, avY, avSize, avSize, 13);
+            ctx.clip();
+            if (img) {
+                const iw = img.naturalWidth || img.width;
+                const ih = img.naturalHeight || img.height;
+                const ratio = Math.max(avSize / iw, avSize / ih);
+                const dw = iw * ratio;
+                const dh = ih * ratio;
+                ctx.drawImage(img, avX + (avSize - dw) / 2, avY + (avSize - dh) / 2, dw, dh);
+            } else {
+                ctx.fillStyle = '#1c1a17';
+                ctx.fillRect(avX, avY, avSize, avSize);
+            }
+            ctx.restore();
+
+            const tx = isRight ? avX - 18 : avX + avSize + 18;
+            ctx.textAlign = isRight ? 'right' : 'left';
+            const hText = String(data.username || '—');
+            const grad = ctx.createLinearGradient(0, 52, 0, 92);
+            if (isRight) {
+                grad.addColorStop(0, '#e0f7ff');
+                grad.addColorStop(1, '#4dbde2');
+            } else {
+                grad.addColorStop(0, '#fff5cf');
+                grad.addColorStop(1, '#c3a051');
+            }
+            ctx.fillStyle = grad;
+            ctx.font = `900 ${hText.length > 13 ? 24 : 30}px ui-sans-serif, system-ui, sans-serif`;
+            ctx.fillText(hText, tx, 82, 290);
+
+            ctx.fillStyle = '#b4b0a8';
+            ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.fillText(`${tier.name} ${data.rating} · AC ${Number(data.total_solved || 0).toLocaleString()}`, tx, 108);
+        };
+
+        drawFighter(dataA, imgA, false);
+        drawFighter(dataB, imgB, true);
+
+        // 中央记分牌
+        ctx.textAlign = 'center';
+        ctx.font = '900 46px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#f4dc95';
+        ctx.fillText(String(radar.winsA), W / 2 - 34, 88);
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.font = '900 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(':', W / 2, 84);
+        ctx.fillStyle = '#7de2ff';
+        ctx.font = '900 46px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(String(radar.winsB), W / 2 + 34, 88);
+
+        ctx.fillStyle = '#efe9dc';
+        ctx.font = '700 13px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(verdictText, W / 2, 114);
+        ctx.fillStyle = '#9b958a';
+        ctx.font = '500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(diffSummary, W / 2, 134);
+
+        // 分割线 + 双线雷达框
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(46, 152);
+        ctx.lineTo(W - 46, 152);
+        ctx.stroke();
+
+        const fx = 66;
+        const fy = 170;
+        const fw = W - 132;
+        const fh = 492;
+        drawRoundedRect(ctx, fx, fy, fw, fh, 14);
+        ctx.strokeStyle = 'rgba(224, 198, 132, 0.34)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        const cleanSvg = radar.svg.replaceAll('class="donk-poly-anim"', '');
+        const svgBlob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
+        const svgUrl = URL.createObjectURL(svgBlob);
+        const svgImg = await loadCanvasImage(svgUrl);
+        URL.revokeObjectURL(svgUrl);
+        if (svgImg) {
+            const targetH = 468;
+            const targetW = Math.round((680 / 456) * targetH);
+            ctx.drawImage(svgImg, fx + (fw - targetW) / 2, fy + (fh - targetH) / 2, targetW, targetH);
+        }
+
+        // 底部图例与水印
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#f4dc95';
+        ctx.fillRect(66, H - 36, 14, 4);
+        ctx.fillStyle = '#c6bfb2';
+        ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(String(dataA.username || ''), 88, H - 30);
+
+        const bLabelX = 240;
+        ctx.fillStyle = '#67d5f7';
+        ctx.fillRect(bLabelX, H - 36, 14, 4);
+        ctx.fillStyle = '#c6bfb2';
+        ctx.fillText(String(dataB.username || ''), bLabelX + 22, H - 30);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(184, 176, 160, 0.48)';
+        ctx.font = '500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(`统一 ELO 标尺 (${radar.minElo}–${radar.maxElo}) · CF-Recommender`, W - 66, H - 30);
+
+        return new Promise((resolve) => {
+            canvas.toBlob((blob) => {
+                if (!blob) { resolve(false); return; }
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                const safeA = String(dataA.username || 'a').replace(/[^A-Za-z0-9_.-]/g, '_');
+                const safeB = String(dataB.username || 'b').replace(/[^A-Za-z0-9_.-]/g, '_');
+                a.href = url;
+                a.download = `cf-vs-${safeA}-${safeB}.png`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+                resolve(true);
+            }, 'image/png');
+        });
+    }
+
+    function renderCompareData(cmp, animate = true) {
+        const container = $('compareContent');
+        const dataA = cmp.a;
+        const dataB = cmp.b;
+        const ratingA = Number(dataA.rating) || 1200;
+        const ratingB = Number(dataB.rating) || 1200;
+        const tierA = getCfTier(ratingA);
+        const tierB = getCfTier(ratingB);
+
+        const axesA = extractDonkAxes(dataA.tags || [], ratingA);
+        const axesB = extractDonkAxes(dataB.tags || [], ratingB);
+        const radar = buildCompareRadarSvg(axesA, axesB, dataA, dataB, animate);
+
+        let verdictText = '平分秋色';
+        let verdictCls = '';
+        if (radar.winsA === 6) { verdictText = `${dataA.username} 六维零封`; verdictCls = 'a'; }
+        else if (radar.winsB === 6) { verdictText = `${dataB.username} 六维零封`; verdictCls = 'b'; }
+        else if (radar.winsA > radar.winsB) { verdictText = `${dataA.username} 占优`; verdictCls = 'a'; }
+        else if (radar.winsB > radar.winsA) { verdictText = `${dataB.username} 占优`; verdictCls = 'b'; }
+        else if (radar.avgDiff > 25) { verdictText = `${dataA.username} 均分占优`; verdictCls = 'a'; }
+        else if (radar.avgDiff < -25) { verdictText = `${dataB.username} 均分占优`; verdictCls = 'b'; }
+
+        const rDiff = ratingA - ratingB;
+        const rDiffStr = rDiff === 0 ? '同分' : (rDiff > 0 ? `+${rDiff}` : `${rDiff}`);
+        const avgDiffStr = radar.avgDiff === 0 ? '持平' : (radar.avgDiff > 0 ? `+${radar.avgDiff}` : `${radar.avgDiff}`);
+        const diffSummary = `Rating 差 ${rDiffStr} · 六维均分差 ${avgDiffStr}`;
+
+        // 合并两边所有专题做明细拔河表
+        const mapA = new Map((dataA.tags || []).map((t) => [t.tag, t]));
+        const mapB = new Map((dataB.tags || []).map((t) => [t.tag, t]));
+        const allTagKeys = Array.from(new Set([...mapA.keys(), ...mapB.keys()]));
+        const merged = allTagKeys.map((tag) => {
+            const ta = mapA.get(tag);
+            const tb = mapB.get(tag);
+            const thetaA = Math.round(Number(ta ? ta.theta : Math.max(800, ratingA - 100)) || 0);
+            const thetaB = Math.round(Number(tb ? tb.theta : Math.max(800, ratingB - 100)) || 0);
+            return {
+                tag,
+                isCore: Boolean((ta && ta.is_core) || (tb && tb.is_core)),
+                thetaA,
+                thetaB,
+                diff: thetaA - thetaB,
+                acA: ta ? Number(ta.solved || 0) : 0,
+                acB: tb ? Number(tb.solved || 0) : 0,
+            };
+        });
+
+        const leadA = merged.filter((x) => x.diff > 0);
+        const leadB = merged.filter((x) => x.diff < 0);
+        let shown = merged.slice();
+        if (state.compareFilter === 'core') shown = merged.filter((x) => x.isCore);
+        else if (state.compareFilter === 'a') shown = leadA;
+        else if (state.compareFilter === 'b') shown = leadB;
+        shown.sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff));
+
+        const maxAbsDiff = Math.max(120, ...merged.map((x) => Math.abs(x.diff)));
+        const rowsHtml = shown.length ? shown.map((item, idx) => {
+            const mag = Math.min(48, Math.max(3, (Math.abs(item.diff) / maxAbsDiff) * 48));
+            const zh = TAG_ZH_MAP[item.tag] || '';
+            const barHtml = item.diff > 0
+                ? `<span class="vs-tug-fill a" style="left:${(50 - mag).toFixed(1)}%;width:${mag.toFixed(1)}%"></span>`
+                : item.diff < 0
+                    ? `<span class="vs-tug-fill b" style="left:50%;width:${mag.toFixed(1)}%"></span>`
+                    : '';
+            const diffTxt = item.diff === 0 ? '持平' : (item.diff > 0 ? `+${item.diff}` : `${item.diff}`);
+            const diffCol = item.diff > 0 ? '#e2c26b' : item.diff < 0 ? '#38bdf8' : 'var(--ink-3)';
+
+            return `
+                <div class="vs-row" style="--i:${Math.min(idx, 12)}" data-vs-tag="${escapeHtml(item.tag)}" title="点此针对 ${escapeHtml(item.tag)} 刷题（${escapeHtml(dataA.username)} AC ${item.acA} vs ${escapeHtml(dataB.username)} AC ${item.acB}）">
+                    <div class="tier-tag-cell">
+                        <span class="tier-tag-name">${zh ? `${escapeHtml(zh)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px;font-family:var(--f-mono)">${escapeHtml(item.tag)}</span>` : escapeHtml(item.tag)}</span>
+                    </div>
+                    <div class="vs-score-cell left${item.diff > 0 ? ' win-a' : ''}">${item.thetaA}</div>
+                    <div class="vs-tug-cell">
+                        <div class="vs-tug-track">
+                            <span class="vs-tug-mid"></span>
+                            ${barHtml}
+                        </div>
+                    </div>
+                    <div class="vs-score-cell right${item.diff < 0 ? ' win-b' : ''}">${item.thetaB}</div>
+                    <div class="vs-diff-cell" style="color:${diffCol}">${diffTxt}</div>
+                </div>
+            `;
+        }).join('') : `<div style="padding:36px;text-align:center;color:var(--ink-3);font-size:13px">当前筛选下没有专题</div>`;
+
+        container.innerHTML = `
+            <div class="donk-diag-stack">
+                <div class="vs-poster">
+                    <div class="vs-head-grid">
+                        <div class="vs-fighter left">
+                            <div class="vs-av-ring gold"><img src="${escapeHtml(normalizeAvatar(dataA.avatar))}" alt="${escapeHtml(dataA.username)}"></div>
+                            <div class="vs-f-info">
+                                <div class="vs-f-handle gold">${escapeHtml(dataA.username)}</div>
+                                <div class="vs-f-meta">
+                                    <span class="vs-f-pill" style="color:${tierA.color};border:1px solid ${tierA.color}">${tierA.name} · ${ratingA}</span>
+                                    <span>AC ${Number(dataA.total_solved || 0).toLocaleString()}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="vs-center-score">
+                            <div class="vs-score-nums">
+                                <span class="sa">${radar.winsA}</span>
+                                <span class="sep">:</span>
+                                <span class="sb">${radar.winsB}</span>
+                            </div>
+                            <span class="vs-verdict-pill ${verdictCls}">${escapeHtml(verdictText)}</span>
+                            <div class="vs-diff-sub">${escapeHtml(diffSummary)}</div>
+                        </div>
+
+                        <div class="vs-fighter right">
+                            <div class="vs-av-ring cyan"><img src="${escapeHtml(normalizeAvatar(dataB.avatar))}" alt="${escapeHtml(dataB.username)}"></div>
+                            <div class="vs-f-info">
+                                <div class="vs-f-handle cyan">${escapeHtml(dataB.username)}</div>
+                                <div class="vs-f-meta">
+                                    <span>AC ${Number(dataB.total_solved || 0).toLocaleString()}</span>
+                                    <span class="vs-f-pill" style="color:${tierB.color};border:1px solid ${tierB.color}">${tierB.name} · ${ratingB}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="vs-radar-stage">
+                        <div class="vs-radar-frame">
+                            ${radar.svg}
+                        </div>
+                        <div class="vs-footer-bar">
+                            <div class="vs-legend">
+                                <span class="vs-legend-item"><span class="vs-legend-swatch gold"></span>${escapeHtml(dataA.username)}</span>
+                                <span class="vs-legend-item"><span class="vs-legend-swatch cyan"></span>${escapeHtml(dataB.username)}</span>
+                                <span class="num" style="color:#8f897e">统一 ELO 标尺 ${radar.minElo}–${radar.maxElo}</span>
+                            </div>
+                            <div class="donk-share-bar" style="margin-top:0">
+                                <button class="donk-share-btn primary" id="btnExportVsPng" type="button">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                    <span>保存对比图</span>
+                                </button>
+                                <button class="donk-share-btn" id="btnCopyVsLink" type="button">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
+                                    <span>复制踩头链接</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tier-table-card">
+                    <div class="tier-table-head">
+                        <div>
+                            <div class="tier-table-title">各专题 ELO 分差明细</div>
+                            <div class="tier-table-sub">向左金色表示 ${escapeHtml(dataA.username)} 领先，向右冰蓝表示 ${escapeHtml(dataB.username)} 领先，点任意一行直接刷对应专题</div>
+                        </div>
+                        <div class="seg-track" id="vsFilterSeg">
+                            <button class="seg-opt${state.compareFilter === 'core' ? ' active' : ''}" data-vf="core" type="button">核心专题</button>
+                            <button class="seg-opt${state.compareFilter === 'a' ? ' active' : ''}" data-vf="a" type="button">${escapeHtml(dataA.username)} 领先 (${leadA.length})</button>
+                            <button class="seg-opt${state.compareFilter === 'b' ? ' active' : ''}" data-vf="b" type="button">${escapeHtml(dataB.username)} 领先 (${leadB.length})</button>
+                            <button class="seg-opt${state.compareFilter === 'all' ? ' active' : ''}" data-vf="all" type="button">全部 (${merged.length})</button>
+                        </div>
+                    </div>
+                    <div class="vs-table-cols">
+                        <span>专题</span>
+                        <span style="text-align:right;color:#e2c26b">${escapeHtml(dataA.username)}</span>
+                        <span style="text-align:center">ELO 差值对比</span>
+                        <span style="text-align:left;color:#38bdf8">${escapeHtml(dataB.username)}</span>
+                        <span style="text-align:right">分差</span>
+                    </div>
+                    <div>${rowsHtml}</div>
+                </div>
+            </div>
+        `;
+
+        syncSegSlider($('vsFilterSeg'));
+
+        const expBtn = $('btnExportVsPng');
+        if (expBtn) {
+            expBtn.addEventListener('click', async () => {
+                expBtn.disabled = true;
+                const sp = expBtn.querySelector('span');
+                if (sp) sp.textContent = '生成中...';
+                try {
+                    const ok = await exportComparePosterPng(dataA, dataB, radar, verdictText, diffSummary);
+                    showToast(ok ? '对比战绩图已保存' : '生成图片失败，请重试', ok ? 'success' : 'error');
+                } catch (_) {
+                    showToast('生成图片失败，请重试', 'error');
+                }
+                expBtn.disabled = false;
+                if (sp) sp.textContent = '保存对比图';
+            });
+        }
+
+        const copyBtn = $('btnCopyVsLink');
+        if (copyBtn) {
+            copyBtn.addEventListener('click', () => {
+                const url = `${window.location.origin}${BASE_PREFIX}/?compare=${encodeURIComponent(dataA.username)},${encodeURIComponent(dataB.username)}`;
+                copyText(url, '踩头链接已复制，丢群里点开就能看');
+            });
+        }
+
+        container.querySelectorAll('#vsFilterSeg .seg-opt').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.compareFilter = btn.dataset.vf;
+                renderCompareData(cmp, false);
+            });
+        });
+
+        container.querySelectorAll('[data-vs-tag]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const tag = el.dataset.vsTag;
+                if (!tag) return;
+                state.selectedTags.clear();
+                state.selectedTags.add(tag);
+                if (!POPULAR_TAGS.includes(tag)) POPULAR_TAGS.push(tag);
+                state.tagsDrawerOpen = true;
+                $('tagsDrawer').classList.add('open');
+                renderTagChips();
+                $('personalHandleInput').value = dataA.username || state.handleInput || '';
+                switchTab('personal');
+                fetchPersonalOrUpsolve();
+            });
+        });
+    }
+
+    async function fetchCompareDuel() {
+        const handleA = ($('compareHandleA').value || '').trim();
+        const handleB = ($('compareHandleB').value || '').trim();
+        if (!handleA || !handleB) {
+            showToast('请填好两位选手的 CF 用户名', 'error');
+            return;
+        }
+        if (handleA.toLowerCase() === handleB.toLowerCase()) {
+            showToast('自己跟自己比没意思，换个对手试试', 'info');
+            return;
+        }
+        const btn = $('btnFetchCompare');
+        btn.disabled = true;
+        renderSkeleton($('compareContent'), 5);
+
+        const [resA, resB] = await Promise.all([
+            fetchSingleProfileBundle(handleA),
+            fetchSingleProfileBundle(handleB),
+        ]);
+        btn.disabled = false;
+
+        if (!resA.ok || !resB.ok) {
+            const bad = !resA.ok ? resA : resB;
+            const msg = bad.reason === 'not_found'
+                ? `未找到 Codeforces 用户「${escapeHtml(bad.handle)}」`
+                : `拉取「${escapeHtml(bad.handle)}」的数据失败，请稍后重试`;
+            $('compareContent').innerHTML = `<div class="empty-card"><h3>无法生成对比</h3><p>${msg}</p></div>`;
+            showToast(bad.reason === 'not_found' ? `未找到 CF 用户 ${bad.handle}` : '获取对比数据失败，请重试', 'error');
+            return;
+        }
+
+        $('compareHandleA').value = resA.profile.username;
+        $('compareHandleB').value = resB.profile.username;
+        state.compareData = { a: resA.profile, b: resB.profile };
+        state.compareFilter = 'core';
+        saveSessionState();
+        renderCompareData(state.compareData, true);
     }
 
     // ==================== 云端补题本 & 跳过 ====================
@@ -3253,6 +3907,20 @@
         $('btnFetchProfile').addEventListener('click', fetchProfileDiagnosis);
         $('profileHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchProfileDiagnosis(); });
 
+        $('btnFetchCompare').addEventListener('click', fetchCompareDuel);
+        $('compareHandleA').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchCompareDuel(); });
+        $('compareHandleB').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchCompareDuel(); });
+        $('btnSwapCompare').addEventListener('click', () => {
+            const a = $('compareHandleA').value;
+            $('compareHandleA').value = $('compareHandleB').value;
+            $('compareHandleB').value = a;
+            if (state.compareData && state.compareData.a && state.compareData.b) {
+                state.compareData = { a: state.compareData.b, b: state.compareData.a };
+                saveSessionState();
+                renderCompareData(state.compareData, true);
+            }
+        });
+
         $('bmSearchInput').addEventListener('input', (e) => { state.bmQuery = e.target.value; renderBookmarksView(); });
         $('btnRefreshBookmarks').addEventListener('click', async () => { await refreshCloudData(true); showToast('已刷新补题本', 'success'); });
         $('btnBindFromBm').addEventListener('click', () => openAuthModal(true));
@@ -3345,9 +4013,16 @@
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get('room');
         const profileParam = params.get('profile');
+        const compareParam = params.get('compare');
         if (roomParam) {
             switchTab('team');
             joinTeamRoom(roomParam);
+        } else if (compareParam) {
+            const parts = compareParam.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+            switchTab('compare');
+            if (parts[0]) $('compareHandleA').value = parts[0];
+            if (parts[1]) $('compareHandleB').value = parts[1];
+            if (parts.length >= 2) fetchCompareDuel();
         } else if (profileParam) {
             switchTab('profile');
             $('profileHandleInput').value = profileParam.trim();

@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=8.2">
+    <link rel="stylesheet" href="./styles.css?v=8.3">
 </head>
 <body>
     <div class="app-shell">
@@ -80,6 +80,10 @@
                     <button class="nav-item" data-tab="profile" type="button">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="4" y1="7.2" x2="20" y2="16.8"/><line x1="20" y1="7.2" x2="4" y2="16.8"/></svg>
                         <span>能力诊断</span>
+                    </button>
+                    <button class="nav-item" data-tab="compare" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/><path d="M9.5 17.5L21 6V3h-3L6.5 14.5"/><path d="M11 19l-6-6"/><path d="M8 16l-4 4"/><path d="M5 21l-2-2"/></svg>
+                        <span>实力对比</span>
                     </button>
                     <button class="nav-item" data-tab="similar" type="button">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="18" cy="5.5" r="2.8"/><circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="18.5" r="2.8"/><line x1="8.5" y1="13.4" x2="15.5" y2="17.2"/><line x1="15.5" y1="6.8" x2="8.5" y2="10.6"/></svg>
@@ -343,6 +347,35 @@
                     <div id="profileContent"></div>
                 </section>
 
+                <!-- ==================== 4.5 1v1 实力对比 ==================== -->
+                <section class="view" id="compareSection" hidden>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">实力对比</h1>
+                            <p class="hero-sub">把两个人的各专题估算分画在同一套 ELO 标尺上，谁在哪项占优一目了然。</p>
+                        </div>
+                    </header>
+
+                    <div class="command-dock compact">
+                        <div class="vs-input-bar">
+                            <div class="dock-field vs-field-a">
+                                <span class="vs-dot gold" aria-hidden="true"></span>
+                                <input id="compareHandleA" type="text" placeholder="选手 A（如 233zhang）" autocomplete="off">
+                            </div>
+                            <button class="vs-swap-btn" id="btnSwapCompare" type="button" title="互换左右选手" aria-label="互换左右选手">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                            </button>
+                            <div class="dock-field vs-field-b">
+                                <span class="vs-dot cyan" aria-hidden="true"></span>
+                                <input id="compareHandleB" type="text" placeholder="选手 B（如 jiangly）" autocomplete="off">
+                            </div>
+                            <button class="btn btn-primary" id="btnFetchCompare" type="button">开始对比</button>
+                        </div>
+                    </div>
+
+                    <div id="compareContent"></div>
+                </section>
+
                 <!-- ==================== 5. 相似题检索 ==================== -->
                 <section class="view" id="similarSection" hidden>
                     <header class="hero-header">
@@ -535,6 +568,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=8.2" defer></script>
+    <script src="./app.js?v=8.3" defer></script>
 </body>
 </html>
