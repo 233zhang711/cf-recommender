@@ -10,6 +10,7 @@ Codeforces 同色段位真实抽样任务（离线/定时增量运行）
 """
 
 import argparse
+import gzip
 import json
 import math
 import os
@@ -201,14 +202,17 @@ def fetch_json(url: str, timeout: int = 20, retries: int = 3) -> Optional[Dict[s
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "cf-recommender-sampler/1.0",
+                "User-Agent": "cf-recommender-sampler/1.1",
                 "Accept": "application/json",
+                "Accept-Encoding": "gzip",
             },
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                return json.loads(raw)
+                raw_bytes = resp.read()
+                if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    raw_bytes = gzip.decompress(raw_bytes)
+                return json.loads(raw_bytes.decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as e:
             if e.code in (429, 502, 503, 504):
                 time.sleep(2.5 * (attempt + 1))
@@ -505,8 +509,8 @@ def main() -> int:
                 )
             sampled_ok += 1
 
-            # 每 45 个样本增量刷新一次基准表，随时可见最新进度
-            if sampled_ok % 45 == 0:
+            # 每 30 个样本增量刷新一次基准表，随时可见最新进度
+            if sampled_ok % 30 == 0:
                 bm_cnt = rebuild_benchmarks(conn, redis_url)
                 elapsed = int(time.time() - t0)
                 print(
