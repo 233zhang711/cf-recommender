@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=7.5">
+    <link rel="stylesheet" href="/styles.css?v=7.6">
 </head>
 <body>
     <div class="app-shell">
@@ -106,7 +106,7 @@
                     <span class="foot-ico">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </span>
-                    <span>安装油猴插件 v6.0</span>
+                    <span>安装油猴插件 v6.1</span>
                 </a>
                 <a class="foot-btn subtle" href="https://github.com/233zhang711/cf-recommender" target="_blank" rel="noopener">
                     <span class="foot-ico">
@@ -459,7 +459,10 @@
                 <details class="adv-sync">
                     <summary>高级：手动查看或导入 Sync Key</summary>
                     <div class="adv-sync-row">
-                        <input id="syncKeyInput" type="text" class="sleek-input" placeholder="当前密钥或粘贴目标 Sync Key">
+                        <div class="secret-field">
+                            <input id="syncKeyInput" type="password" class="sleek-input" placeholder="当前密钥或粘贴目标 Sync Key" autocomplete="off" spellcheck="false">
+                            <button class="secret-eye-btn" id="btnToggleSyncKeyVis" type="button" title="显示密钥" aria-label="显示或隐藏密钥"></button>
+                        </div>
                         <button class="btn btn-glass btn-xs" id="btnCopySyncKey" type="button">复制</button>
                         <button class="btn btn-glass btn-xs" id="btnImportSyncKey" type="button">导入</button>
                     </div>
@@ -470,6 +473,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=7.5" defer></script>
+    <script src="/app.js?v=7.6" defer></script>
 </body>
 </html>

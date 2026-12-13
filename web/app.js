@@ -22,6 +22,8 @@
         skip: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
         arrow: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>',
         trophy: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 9H4a2 2 0 0 1-2-2V5h4"/><path d="M18 9h2a2 2 0 0 0 2-2V5h-4"/><path d="M6 4h12v6a6 6 0 0 1-12 0V4z"/><line x1="12" y1="16" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>',
+        eye: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+        eyeOff: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17.94 17.94A10.1 10.1 0 0 1 12 19c-7 0-11-7-11-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.1 9.1 0 0 1 12 5c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>',
     };
 
     const POPULAR_TAGS = [
@@ -2149,10 +2151,20 @@
         }
     }
 
+    function setSyncKeyVisibility(visible) {
+        const inp = $('syncKeyInput');
+        const btn = $('btnToggleSyncKeyVis');
+        if (!inp || !btn) return;
+        inp.type = visible ? 'text' : 'password';
+        btn.innerHTML = visible ? ICONS.eyeOff : ICONS.eye;
+        btn.title = visible ? '隐藏密钥' : '显示密钥';
+    }
+
     // ==================== CF CE 认证弹窗 ====================
     function openAuthModal(forceChallengeForm = false) {
         $('authModal').hidden = false;
         $('syncKeyInput').value = state.token || '';
+        setSyncKeyVisibility(false);
         $('authErr1').hidden = true;
         $('authErr2').hidden = true;
 
@@ -2270,22 +2282,50 @@
     }
 
     async function importManualSyncKey() {
-        const key = $('syncKeyInput').value.trim();
+        const key = $('syncKeyInput').value.trim().replace(/^["']|["']$/g, '');
         if (key.length < 16) { showToast('请输入有效的 Sync Key', 'error'); return; }
+        const testRes = await fetchJsonWithTimeout('/api/v1/auth/me', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${key}` },
+        }, 10000);
+        if (!testRes.ok || !testRes.data || !testRes.data.account_id) {
+            showToast(testRes.status === 401 ? '密钥无效或已失效，请检查是否完整复制' : '校验密钥失败，请稍后重试', 'error');
+            return;
+        }
         state.token = key;
         localStorage.setItem(STORAGE.TOKEN, key);
         state.workspaceUpdatedAt = 0;
         await refreshCloudData(true);
         notifyBridgeToken();
         closeAuthModal();
-        showToast('已导入 Sync Key 并同步云端数据', 'success');
+        const who = testRes.data.verified_handle ? `（${testRes.data.verified_handle}）` : '';
+        showToast(`已导入密钥${who}并同步数据`, 'success');
     }
 
     function copyText(text, okMsg) {
+        const val = String(text || '');
+        if (!val) return;
+        const fallbackCopy = () => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = val;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                if (ok) { showToast(okMsg, 'success'); return; }
+            } catch (_) {}
+            showToast('复制失败，请点小眼睛显示后手动复制', 'error');
+        };
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(() => showToast(okMsg, 'success')).catch(() => showToast('复制失败，请手动复制', 'error'));
+            navigator.clipboard.writeText(val).then(() => showToast(okMsg, 'success')).catch(fallbackCopy);
         } else {
-            showToast('请手动复制', 'info');
+            fallbackCopy();
         }
     }
 
@@ -2400,8 +2440,13 @@
         $('btnBackStep1').addEventListener('click', () => { $('authStep2').hidden = true; $('authStep1').hidden = false; });
         $('btnReverifyOther').addEventListener('click', () => openAuthModal(true));
         $('btnLogoutDevice').addEventListener('click', logoutCurrentDevice);
+        $('btnToggleSyncKeyVis').addEventListener('click', () => {
+            const inp = $('syncKeyInput');
+            setSyncKeyVisibility(inp && inp.type === 'password');
+        });
         $('btnCopySyncKey').addEventListener('click', () => {
-            if (state.token) copyText(state.token, '已复制 Sync Key');
+            const val = ($('syncKeyInput').value || state.token || '').trim();
+            if (val) copyText(val, '已复制 Sync Key');
             else showToast('当前还没有 Sync Key', 'info');
         });
         $('btnImportSyncKey').addEventListener('click', importManualSyncKey);

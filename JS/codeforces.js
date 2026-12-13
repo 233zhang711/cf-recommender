@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.0
+// @version      6.1
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -55,7 +55,7 @@
             writeGm(STORAGE_KEY_CLOUD_VERIFIED, d.isVerified ? '1' : '0');
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.0' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '6.1' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
@@ -1822,6 +1822,38 @@
             gap: 8px;
             width: 100%;
         }
+        .cfrec-secret-wrap {
+            position: relative;
+            flex: 1;
+            min-width: 220px;
+            display: inline-flex;
+            align-items: center;
+        }
+        .cfrec-secret-wrap input {
+            width: 100%;
+            min-width: 0 !important;
+            padding-right: 30px !important;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        .cfrec-secret-eye {
+            position: absolute;
+            right: 4px;
+            width: 22px;
+            height: 22px;
+            border: none;
+            border-radius: 4px;
+            background: transparent;
+            color: #64748b;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            padding: 0;
+        }
+        .cfrec-secret-eye:hover {
+            color: #222222;
+            background: #eef0f4;
+        }
     `);
 
     // ==================== 状态管理 ====================
@@ -1860,6 +1892,7 @@
         workspaceUpdatedAt: 0,
         workspacePushTimer: null,
         lastCloudSyncMs: 0,
+        tokenInputDirty: false,
         ceChallenge: null,
         bookmarks: [],
         bookmarkFilter: 'all',
@@ -2041,11 +2074,42 @@
         return state.bookmarks.some((b) => String(b.id) === String(pid));
     }
 
+    function copyTextReliable(text, okMsg) {
+        const val = String(text || '');
+        if (!val) return;
+        const fallback = () => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = val;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                if (ok) {
+                    showToast(okMsg, 'success');
+                    return;
+                }
+            } catch (_) {}
+            showToast('复制失败，请点小眼睛显示后手动复制', 'info');
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(val).then(() => showToast(okMsg, 'success')).catch(fallback);
+        } else {
+            fallback();
+        }
+    }
+
     // ==================== 云端网关 API（PostgreSQL 补题本 + Redis 房间） ====================
-    function requestCloudApi(method, path, bodyObj = null, useAuth = true) {
+    function requestCloudApi(method, path, bodyObj = null, useAuth = true, overrideToken = '') {
         const headers = { 'Content-Type': 'application/json' };
-        if (useAuth && state.cloudToken) {
-            headers.Authorization = `Bearer ${state.cloudToken}`;
+        const authTok = overrideToken || (useAuth ? state.cloudToken : '');
+        if (authTok) {
+            headers.Authorization = `Bearer ${authTok}`;
         }
         return new Promise((resolve) => {
             GM_xmlhttpRequest({
@@ -2215,7 +2279,14 @@
         if (!forcePull && now - state.lastCloudSyncMs < 2800) return;
         state.lastCloudSyncMs = now;
 
-        const token = await ensureCloudToken();
+        const latestPersistedTok = readPersist(STORAGE_KEY_CLOUD_TOKEN, '').trim();
+        if (latestPersistedTok && latestPersistedTok !== state.cloudToken) {
+            state.cloudToken = latestPersistedTok;
+            state.workspaceUpdatedAt = 0;
+            state.tokenInputDirty = false;
+        }
+
+        const token = state.cloudToken || await ensureCloudToken();
         if (!token) return;
         const [meRes, bmRes, skipRes, wsRes] = await Promise.all([
             requestCloudApi('GET', '/api/v1/auth/me'),
@@ -4085,10 +4156,13 @@
                 </div>
                 <div class="cfrec-settings-row" id="cfrecCeAuthBox"></div>
                 <div class="cfrec-settings-row">
-                    <span><strong>云端同步密钥</strong>（高级备用，用于手动跨设备同步）：</span>
-                    <input id="cfrecCloudTokenInput" type="text" value="${escapeHtml(state.cloudToken)}" placeholder="自动生成中..." />
-                    <button id="cfrecCopyTokenBtn" class="cfrec-ghost-btn">${ICONS.copy} 复制密钥</button>
-                    <button id="cfrecImportTokenBtn" class="cfrec-ghost-btn">导入密钥并同步</button>
+                    <span><strong>云端同步密钥</strong>（高级备用，默认隐藏）：</span>
+                    <div class="cfrec-secret-wrap">
+                        <input id="cfrecCloudTokenInput" type="password" value="${escapeHtml(state.cloudToken)}" placeholder="粘贴目标密钥或自动生成中..." autocomplete="off" spellcheck="false" />
+                        <button type="button" id="cfrecToggleTokenVis" class="cfrec-secret-eye" title="显示密钥">${ICONS.eye}</button>
+                    </div>
+                    <button type="button" id="cfrecCopyTokenBtn" class="cfrec-ghost-btn">${ICONS.copy} 复制密钥</button>
+                    <button type="button" id="cfrecImportTokenBtn" class="cfrec-ghost-btn">导入密钥并同步</button>
                 </div>
             </div>
 
@@ -4240,28 +4314,75 @@
             showToast('已清空本地与云端跳过列表', 'success');
         });
 
+        const tokenInputEl = workspaceEl.querySelector('#cfrecCloudTokenInput');
+        const toggleTokenVisBtn = workspaceEl.querySelector('#cfrecToggleTokenVis');
+        if (tokenInputEl) {
+            tokenInputEl.addEventListener('input', () => {
+                state.tokenInputDirty = true;
+            });
+        }
+        if (toggleTokenVisBtn && tokenInputEl) {
+            toggleTokenVisBtn.addEventListener('click', () => {
+                const show = tokenInputEl.type === 'password';
+                tokenInputEl.type = show ? 'text' : 'password';
+                toggleTokenVisBtn.innerHTML = show ? ICONS.eyeOff : ICONS.eye;
+                toggleTokenVisBtn.title = show ? '隐藏密钥' : '显示密钥';
+            });
+        }
+
         workspaceEl.querySelector('#cfrecCopyTokenBtn').addEventListener('click', () => {
-            const val = workspaceEl.querySelector('#cfrecCloudTokenInput').value.trim();
-            if (!val) return;
-            try {
-                navigator.clipboard.writeText(val);
-                showToast('已复制云端同步密钥，可在其他浏览器导入', 'success');
-            } catch (_) {
-                showToast('请手动全选输入框中的密钥复制', 'info');
+            const val = (tokenInputEl ? tokenInputEl.value : state.cloudToken || '').trim();
+            if (!val) {
+                showToast('当前还没有同步密钥', 'info');
+                return;
             }
+            copyTextReliable(val, '已复制同步密钥');
         });
 
         workspaceEl.querySelector('#cfrecImportTokenBtn').addEventListener('click', async () => {
-            const val = workspaceEl.querySelector('#cfrecCloudTokenInput').value.trim();
+            const rawVal = tokenInputEl ? tokenInputEl.value : '';
+            const val = String(rawVal || '').trim().replace(/^["']|["']$/g, '');
             if (val.length < 16) {
-                showToast('请输入有效的云端同步密钥', 'error');
+                showToast('请输入有效的同步密钥', 'error');
                 return;
             }
+            const importBtn = workspaceEl.querySelector('#cfrecImportTokenBtn');
+            if (importBtn) {
+                importBtn.disabled = true;
+                importBtn.textContent = '校验中...';
+            }
+            const meCheck = await requestCloudApi('GET', '/api/v1/auth/me', null, false, val);
+            if (importBtn) {
+                importBtn.disabled = false;
+                importBtn.textContent = '导入密钥并同步';
+            }
+            if (!meCheck.ok || !meCheck.data || !meCheck.data.account_id) {
+                if (meCheck.status === 401) {
+                    showToast('密钥无效或已失效，请检查是否完整复制', 'error');
+                } else {
+                    showToast(`连接云端失败（当前后端：${getBackendUrl()}），请确认后端地址为 ${DEFAULT_BACKEND_URL}`, 'error');
+                }
+                return;
+            }
+
             state.cloudToken = val;
+            state.verifiedHandle = meCheck.data.verified_handle || '';
+            state.isVerified = Boolean(meCheck.data.is_verified);
             state.workspaceUpdatedAt = 0;
+            state.tokenInputDirty = false;
             writePersist(STORAGE_KEY_CLOUD_TOKEN, val);
+            writePersist(STORAGE_KEY_CLOUD_VERIFIED, state.isVerified ? '1' : '0');
+            if (tokenInputEl) {
+                tokenInputEl.value = val;
+                tokenInputEl.type = 'password';
+                if (toggleTokenVisBtn) {
+                    toggleTokenVisBtn.innerHTML = ICONS.eye;
+                    toggleTokenVisBtn.title = '显示密钥';
+                }
+            }
             await syncCloudUserData(true);
-            showToast(`已切换云端密钥并同步 ${state.bookmarks.length} 道补题本题目`, 'success');
+            const who = state.verifiedHandle ? `（${state.verifiedHandle}）` : '';
+            showToast(`已导入密钥${who}，同步 ${state.bookmarks.length} 道补题本与当前题单`, 'success');
         });
 
         workspaceEl.querySelectorAll('#cfrecBmFilterSeg .cfrec-seg-btn').forEach((btn) => {
@@ -4454,7 +4575,7 @@
             btn.classList.toggle('active', btn.getAttribute('data-bm-filter') === state.bookmarkFilter);
         });
         const tokenInput = workspaceEl.querySelector('#cfrecCloudTokenInput');
-        if (tokenInput && document.activeElement !== tokenInput) {
+        if (tokenInput && !state.tokenInputDirty && document.activeElement !== tokenInput) {
             tokenInput.value = state.cloudToken || '';
         }
 
