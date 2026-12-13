@@ -1,6 +1,7 @@
 import base64
 import gzip
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 import redis
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -34,6 +35,10 @@ ROOM_TTL_SECONDS = 24 * 3600
 FEEDBACK_RATE_LIMIT = 5
 FEEDBACK_RATE_WINDOW = 600
 CHALLENGE_TTL_SECONDS = 300
+TEMP_SESSION_HOURS = 4
+ALLOWED_LONG_TTL_DAYS = (0, 7, 30, 90)
+TRUSTED_DEVICE_DAYS = 180
+API_KEY_ENC_SECRET = os.getenv("API_KEY_ENC_SECRET", "") or DATABASE_URL or "cf-recommender-local-dev-secret"
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 排除易混淆字符 0/O/1/I
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 CLASSIC_CE_PROBLEMS = [
@@ -55,6 +60,68 @@ def get_db():
 
 def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _api_key_cipher_keys() -> Tuple[bytes, bytes]:
+    enc_key = hashlib.sha256(f"cfrec-apikey-enc-v1:{API_KEY_ENC_SECRET}".encode("utf-8")).digest()
+    mac_key = hashlib.sha256(f"cfrec-apikey-mac-v1:{API_KEY_ENC_SECRET}".encode("utf-8")).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    block_idx = 0
+    pos = 0
+    while pos < len(data):
+        ks = hmac.new(enc_key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk = data[pos : pos + len(ks)]
+        for i, b in enumerate(chunk):
+            out[pos + i] = b ^ ks[i]
+        pos += len(chunk)
+        block_idx += 1
+    return bytes(out)
+
+
+def encrypt_api_key(plain: str) -> str:
+    if not plain:
+        return ""
+    enc_key, mac_key = _api_key_cipher_keys()
+    nonce = secrets.token_bytes(16)
+    ct = _xor_keystream(enc_key, nonce, plain.encode("utf-8"))
+    mac = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    return "v1:" + base64.urlsafe_b64encode(nonce + ct + mac).decode("ascii")
+
+
+def decrypt_api_key(blob: str) -> str:
+    if not blob or not blob.startswith("v1:"):
+        return ""
+    try:
+        raw = base64.urlsafe_b64decode(blob[3:].encode("ascii"))
+        if len(raw) <= 48:
+            return ""
+        nonce = raw[:16]
+        mac = raw[-32:]
+        ct = raw[16:-32]
+        enc_key, mac_key = _api_key_cipher_keys()
+        expected = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(mac, expected):
+            return ""
+        return _xor_keystream(enc_key, nonce, ct).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def normalize_session_policy(session_mode: str = "long", ttl_days: int = 30) -> Tuple[str, int, Optional[int]]:
+    mode = (session_mode or "long").strip().lower()
+    if mode == "temp":
+        return "temp", 0, TEMP_SESSION_HOURS * 3600
+    try:
+        days = int(ttl_days)
+    except Exception:
+        days = 30
+    if days not in ALLOWED_LONG_TTL_DAYS:
+        days = 30
+    return "long", days, (days * 86400 if days > 0 else None)
 
 
 def extract_bearer_token(authorization: Optional[str]) -> str:
@@ -83,21 +150,47 @@ def init_schema() -> None:
                 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_handle TEXT NOT NULL DEFAULT '';
                 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_handle_lower TEXT;
                 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api_key_hash TEXT;
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api_key_enc TEXT NOT NULL DEFAULT '';
+                ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api_key_updated_at TIMESTAMPTZ;
 
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_verified_handle_lower
                     ON accounts (verified_handle_lower)
                     WHERE verified_handle_lower IS NOT NULL AND verified_handle_lower <> '';
 
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_api_key_hash
+                    ON accounts (api_key_hash)
+                    WHERE api_key_hash IS NOT NULL AND api_key_hash <> '';
+
                 CREATE TABLE IF NOT EXISTS account_tokens (
                     token_hash TEXT PRIMARY KEY,
                     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                     device_label TEXT NOT NULL DEFAULT '',
+                    session_mode TEXT NOT NULL DEFAULT 'long',
+                    ttl_days INT NOT NULL DEFAULT 0,
+                    expires_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
 
+                ALTER TABLE account_tokens ADD COLUMN IF NOT EXISTS session_mode TEXT NOT NULL DEFAULT 'long';
+                ALTER TABLE account_tokens ADD COLUMN IF NOT EXISTS ttl_days INT NOT NULL DEFAULT 0;
+                ALTER TABLE account_tokens ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
                 CREATE INDEX IF NOT EXISTS idx_account_tokens_account_id
                     ON account_tokens (account_id);
+
+                CREATE TABLE IF NOT EXISTS trusted_devices (
+                    device_token_hash TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    device_label TEXT NOT NULL DEFAULT 'web',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '180 days')
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_trusted_devices_account_id
+                    ON trusted_devices (account_id);
 
                 INSERT INTO account_tokens (token_hash, account_id, device_label)
                 SELECT token_hash, id, 'legacy'
@@ -256,7 +349,10 @@ def find_account_by_raw_token(cur, raw_token: str) -> Optional[Dict[str, Any]]:
     th = hash_token(raw_token)
     cur.execute(
         """
-        SELECT a.id, a.cf_handle, a.verified_handle
+        SELECT a.id, a.cf_handle, a.verified_handle,
+               t.session_mode, t.ttl_days,
+               EXTRACT(EPOCH FROM t.expires_at)::BIGINT,
+               (t.expires_at IS NOT NULL AND t.expires_at <= NOW()) AS is_expired
         FROM account_tokens t
         JOIN accounts a ON a.id = t.account_id
         WHERE t.token_hash = %s
@@ -265,6 +361,9 @@ def find_account_by_raw_token(cur, raw_token: str) -> Optional[Dict[str, Any]]:
     )
     row = cur.fetchone()
     if row:
+        if row[6]:
+            cur.execute("DELETE FROM account_tokens WHERE token_hash = %s", (th,))
+            return None
         cur.execute("UPDATE account_tokens SET last_used_at = NOW() WHERE token_hash = %s", (th,))
         return {
             "id": row[0],
@@ -272,21 +371,115 @@ def find_account_by_raw_token(cur, raw_token: str) -> Optional[Dict[str, Any]]:
             "verified_handle": row[2] or "",
             "is_verified": bool(row[2]),
             "token_hash": th,
+            "is_api_key": False,
+            "session_mode": str(row[3] or "long"),
+            "ttl_days": int(row[4] or 0),
+            "expires_at_ms": int(row[5]) * 1000 if row[5] is not None else None,
+        }
+
+    # 兼容直接使用账号专属 API Key (cfk_...)
+    cur.execute(
+        """
+        SELECT id, cf_handle, verified_handle
+        FROM accounts
+        WHERE api_key_hash = %s
+        """,
+        (th,),
+    )
+    arow = cur.fetchone()
+    if arow:
+        return {
+            "id": arow[0],
+            "cf_handle": arow[1] or "",
+            "verified_handle": arow[2] or "",
+            "is_verified": bool(arow[2]),
+            "token_hash": "",
+            "is_api_key": True,
+            "session_mode": "api_key",
+            "ttl_days": 0,
+            "expires_at_ms": None,
         }
     return None
 
 
-def issue_device_token(cur, account_id: str, device_label: str = "web") -> str:
-    raw_token = f"cfrec_{secrets.token_urlsafe(24)}"
-    th = hash_token(raw_token)
+def ensure_account_api_key(cur, account_id: str, force_reset: bool = False) -> Tuple[str, int]:
+    if not force_reset:
+        cur.execute(
+            """
+            SELECT api_key_enc, EXTRACT(EPOCH FROM api_key_updated_at)::BIGINT
+            FROM accounts
+            WHERE id = %s
+            """,
+            (account_id,),
+        )
+        row = cur.fetchone()
+        if row and row[0]:
+            plain = decrypt_api_key(str(row[0]))
+            if plain:
+                ts_ms = int(row[1]) * 1000 if row[1] is not None else int(time.time() * 1000)
+                return plain, ts_ms
+
+    raw_key = f"cfk_{secrets.token_urlsafe(28)}"
+    kh = hash_token(raw_key)
+    enc = encrypt_api_key(raw_key)
     cur.execute(
         """
-        INSERT INTO account_tokens (token_hash, account_id, device_label)
-        VALUES (%s, %s, %s)
+        UPDATE accounts
+        SET api_key_hash = %s,
+            api_key_enc = %s,
+            api_key_updated_at = NOW(),
+            updated_at = NOW()
+        WHERE id = %s
         """,
-        (th, account_id, (device_label or "web")[:32]),
+        (kh, enc, account_id),
     )
-    return raw_token
+    return raw_key, int(time.time() * 1000)
+
+
+def issue_device_token(
+    cur,
+    account_id: str,
+    device_label: str = "web",
+    session_mode: str = "long",
+    ttl_days: int = 0,
+) -> Tuple[str, str, int, Optional[int]]:
+    mode, norm_days, ttl_sec = normalize_session_policy(session_mode, ttl_days)
+    raw_token = f"cfrec_{secrets.token_urlsafe(24)}"
+    th = hash_token(raw_token)
+    if ttl_sec is not None:
+        cur.execute(
+            """
+            INSERT INTO account_tokens (token_hash, account_id, device_label, session_mode, ttl_days, expires_at)
+            VALUES (%s, %s, %s, %s, %s, NOW() + (%s * INTERVAL '1 second'))
+            RETURNING EXTRACT(EPOCH FROM expires_at)::BIGINT
+            """,
+            (th, account_id, (device_label or "web")[:32], mode, norm_days, ttl_sec),
+        )
+        exp_row = cur.fetchone()
+        exp_ms = int(exp_row[0]) * 1000 if exp_row and exp_row[0] is not None else None
+    else:
+        cur.execute(
+            """
+            INSERT INTO account_tokens (token_hash, account_id, device_label, session_mode, ttl_days, expires_at)
+            VALUES (%s, %s, %s, %s, %s, NULL)
+            """,
+            (th, account_id, (device_label or "web")[:32], mode, 0),
+        )
+        exp_ms = None
+    return raw_token, mode, norm_days, exp_ms
+
+
+def issue_trusted_device(cur, account_id: str, device_label: str = "web") -> str:
+    raw_dev = f"cfdev_{secrets.token_urlsafe(28)}"
+    dh = hash_token(raw_dev)
+    cur.execute(
+        """
+        INSERT INTO trusted_devices (device_token_hash, account_id, device_label, expires_at)
+        VALUES (%s, %s, %s, NOW() + (%s * INTERVAL '1 day'))
+        """,
+        (dh, account_id, (device_label or "web")[:32], TRUSTED_DEVICE_DAYS),
+    )
+    return raw_dev
 
 
 def fetch_cf_api_json(endpoint: str, params: Dict[str, Any], timeout: int = 10) -> Dict[str, Any]:
@@ -412,6 +605,9 @@ class CfChallengeReq(BaseModel):
 class CfVerifyReq(BaseModel):
     challenge_id: str = Field(..., min_length=8, max_length=64)
     device_label: str = Field(default="web", max_length=32)
+    session_mode: str = Field(default="long", max_length=16)
+    ttl_days: int = Field(default=30, ge=0, le=365)
+    remember_device: bool = Field(default=True)
 
 
 class BookmarkUpsertReq(BaseModel):
@@ -627,30 +823,73 @@ def auth_init(req: AuthInitReq, authorization: Optional[str] = Header(default=No
 def auth_me(account: Dict[str, Any] = Depends(require_account)):
     with get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM account_tokens WHERE account_id = %s", (account["id"],))
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM account_tokens
+                WHERE account_id = %s AND (expires_at IS NULL OR expires_at > NOW())
+                """,
+                (account["id"],),
+            )
             device_count = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM trusted_devices
+                WHERE account_id = %s AND expires_at > NOW()
+                """,
+                (account["id"],),
+            )
+            trusted_device_count = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM bookmarks WHERE account_id = %s", (account["id"],))
             bookmark_count = int(cur.fetchone()[0])
+
+            api_key = ""
+            api_key_updated_at_ms = 0
+            if account["is_verified"]:
+                api_key, api_key_updated_at_ms = ensure_account_api_key(cur, account["id"], force_reset=False)
+
     return {
         "account_id": account["id"],
         "cf_handle": account["verified_handle"] or account["cf_handle"],
         "verified_handle": account["verified_handle"],
         "is_verified": account["is_verified"],
         "device_count": device_count,
+        "trusted_device_count": trusted_device_count,
         "bookmark_count": bookmark_count,
+        "api_key": api_key,
+        "api_key_updated_at_ms": api_key_updated_at_ms,
+        "session_mode": account.get("session_mode", "long"),
+        "ttl_days": account.get("ttl_days", 0),
+        "expires_at_ms": account.get("expires_at_ms"),
     }
 
 
 class AuthCloneReq(BaseModel):
     device_label: str = Field(default="web", max_length=32)
+    session_mode: str = Field(default="long", max_length=16)
+    ttl_days: int = Field(default=30, ge=0, le=365)
+    remember_device: bool = Field(default=False)
 
 
 @app.post("/api/v1/auth/clone")
 def auth_clone(req: AuthCloneReq, account: Dict[str, Any] = Depends(require_account)):
-    """导入密钥或跨端桥接时，为新设备签发独立 token，避免一端退登误注销另一端。"""
+    """导入密钥或跨端桥接时，为新设备签发独立会话 token，避免一端退登误注销另一端。"""
     with get_db() as conn:
         with conn.cursor() as cur:
-            new_token = issue_device_token(cur, account["id"], req.device_label or "web")
+            new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                cur,
+                account["id"],
+                req.device_label or "web",
+                req.session_mode,
+                req.ttl_days,
+            )
+            api_key = ""
+            trusted_device_token = ""
+            if account["is_verified"]:
+                api_key, _ = ensure_account_api_key(cur, account["id"], force_reset=False)
+                if norm_mode == "long" and req.remember_device:
+                    trusted_device_token = issue_trusted_device(cur, account["id"], req.device_label or "web")
     return {
         "ok": True,
         "account_id": account["id"],
@@ -658,14 +897,250 @@ def auth_clone(req: AuthCloneReq, account: Dict[str, Any] = Depends(require_acco
         "verified_handle": account["verified_handle"],
         "is_verified": account["is_verified"],
         "token": new_token,
+        "api_key": api_key,
+        "session_mode": norm_mode,
+        "ttl_days": norm_days,
+        "expires_at_ms": exp_ms,
+        "trusted_device_token": trusted_device_token,
     }
 
 
-@app.post("/api/v1/auth/logout")
-def auth_logout(account: Dict[str, Any] = Depends(require_account)):
+class AuthLoginKeyReq(BaseModel):
+    key: str = Field(..., min_length=16, max_length=256)
+    device_label: str = Field(default="web", max_length=32)
+    session_mode: str = Field(default="long", max_length=16)
+    ttl_days: int = Field(default=30, ge=0, le=365)
+    remember_device: bool = Field(default=True)
+
+
+@app.post("/api/v1/auth/login-key")
+def auth_login_key(req: AuthLoginKeyReq):
+    """使用账号专属 API Key (cfk_...) 或有效设备密钥登录，签发独立会话 Token。"""
+    raw_key = req.key.strip().strip('"').strip("'")
     with get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM account_tokens WHERE token_hash = %s", (account["token_hash"],))
+            acc = find_account_by_raw_token(cur, raw_key)
+            if not acc:
+                raise HTTPException(status_code=401, detail="密钥无效、已过期或已重置，请核对后重试")
+            if not acc["is_verified"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="该密钥尚未绑定 CF 账号（为临时匿名密钥），请直接使用 Codeforces CE 验证绑定",
+                )
+            new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                cur,
+                acc["id"],
+                req.device_label or "web",
+                req.session_mode,
+                req.ttl_days,
+            )
+            api_key, api_key_ts = ensure_account_api_key(cur, acc["id"], force_reset=False)
+            trusted_device_token = ""
+            if norm_mode == "long" and req.remember_device:
+                trusted_device_token = issue_trusted_device(cur, acc["id"], req.device_label or "web")
+
+    return {
+        "ok": True,
+        "account_id": acc["id"],
+        "cf_handle": acc["verified_handle"] or acc["cf_handle"],
+        "verified_handle": acc["verified_handle"],
+        "is_verified": True,
+        "token": new_token,
+        "api_key": api_key,
+        "api_key_updated_at_ms": api_key_ts,
+        "session_mode": norm_mode,
+        "ttl_days": norm_days,
+        "expires_at_ms": exp_ms,
+        "trusted_device_token": trusted_device_token,
+    }
+
+
+class ApiKeyResetReq(BaseModel):
+    revoke_other_sessions: bool = Field(default=True)
+    revoke_trusted_devices: bool = Field(default=False)
+    keep_trusted_device_token: str = Field(default="", max_length=256)
+
+
+@app.post("/api/v1/auth/api-key/reset")
+def auth_reset_api_key(req: ApiKeyResetReq, account: Dict[str, Any] = Depends(require_account)):
+    """重置账号唯一专属 API Key（防泄露），可选同时下线其他已登录设备。"""
+    if not account["is_verified"]:
+        raise HTTPException(status_code=403, detail="请先绑定 Codeforces 账号后再管理专属 API Key")
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            new_api_key, updated_ms = ensure_account_api_key(cur, account["id"], force_reset=True)
+            revoked_sessions = 0
+            revoked_devices = 0
+
+            if req.revoke_other_sessions:
+                if account.get("token_hash"):
+                    cur.execute(
+                        "DELETE FROM account_tokens WHERE account_id = %s AND token_hash <> %s",
+                        (account["id"], account["token_hash"]),
+                    )
+                else:
+                    cur.execute("DELETE FROM account_tokens WHERE account_id = %s", (account["id"],))
+                revoked_sessions = cur.rowcount or 0
+
+            if req.revoke_trusted_devices:
+                keep_raw = req.keep_trusted_device_token.strip()
+                if keep_raw:
+                    cur.execute(
+                        "DELETE FROM trusted_devices WHERE account_id = %s AND device_token_hash <> %s",
+                        (account["id"], hash_token(keep_raw)),
+                    )
+                else:
+                    cur.execute("DELETE FROM trusted_devices WHERE account_id = %s", (account["id"],))
+                revoked_devices = cur.rowcount or 0
+
+    return {
+        "ok": True,
+        "api_key": new_api_key,
+        "api_key_updated_at_ms": updated_ms,
+        "revoked_sessions": revoked_sessions,
+        "revoked_devices": revoked_devices,
+    }
+
+
+class RevokeOthersReq(BaseModel):
+    also_revoke_trusted_devices: bool = Field(default=False)
+    keep_trusted_device_token: str = Field(default="", max_length=256)
+
+
+@app.post("/api/v1/auth/sessions/revoke-others")
+def auth_revoke_other_sessions(req: RevokeOthersReq, account: Dict[str, Any] = Depends(require_account)):
+    """一键下线除当前设备外的其他所有会话（可选同时撤销其他已记住的设备）。"""
+    if not account["is_verified"]:
+        raise HTTPException(status_code=403, detail="请先绑定 Codeforces 账号")
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if account.get("token_hash"):
+                cur.execute(
+                    "DELETE FROM account_tokens WHERE account_id = %s AND token_hash <> %s",
+                    (account["id"], account["token_hash"]),
+                )
+            else:
+                cur.execute("DELETE FROM account_tokens WHERE account_id = %s", (account["id"],))
+            revoked_sessions = cur.rowcount or 0
+
+            revoked_devices = 0
+            if req.also_revoke_trusted_devices:
+                keep_raw = req.keep_trusted_device_token.strip()
+                if keep_raw:
+                    cur.execute(
+                        "DELETE FROM trusted_devices WHERE account_id = %s AND device_token_hash <> %s",
+                        (account["id"], hash_token(keep_raw)),
+                    )
+                else:
+                    cur.execute("DELETE FROM trusted_devices WHERE account_id = %s", (account["id"],))
+                revoked_devices = cur.rowcount or 0
+
+    return {
+        "ok": True,
+        "revoked_sessions": revoked_sessions,
+        "revoked_devices": revoked_devices,
+    }
+
+
+class TrustedLoginReq(BaseModel):
+    device_token: str = Field(..., min_length=16, max_length=256)
+    device_label: str = Field(default="web", max_length=32)
+    session_mode: str = Field(default="long", max_length=16)
+    ttl_days: int = Field(default=30, ge=0, le=365)
+
+
+@app.post("/api/v1/auth/trusted/login")
+def auth_trusted_login(req: TrustedLoginReq):
+    """已认证设备一键免验证重新登录。"""
+    raw_dev = req.device_token.strip()
+    dh = hash_token(raw_dev)
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT a.id, a.cf_handle, a.verified_handle,
+                       (d.expires_at <= NOW()) AS is_expired
+                FROM trusted_devices d
+                JOIN accounts a ON a.id = d.account_id
+                WHERE d.device_token_hash = %s
+                """,
+                (dh,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=401, detail="本机快捷登录记录已失效或已被移除，请重新验证")
+            if row[3] or not row[2]:
+                cur.execute("DELETE FROM trusted_devices WHERE device_token_hash = %s", (dh,))
+                raise HTTPException(status_code=401, detail="本机快捷登录记录已过期，请重新验证")
+
+            acc_id, cf_handle, verified_handle = row[0], row[1] or "", row[2] or ""
+            cur.execute(
+                """
+                UPDATE trusted_devices
+                SET last_used_at = NOW(),
+                    expires_at = NOW() + (%s * INTERVAL '1 day')
+                WHERE device_token_hash = %s
+                """,
+                (TRUSTED_DEVICE_DAYS, dh),
+            )
+            new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                cur,
+                acc_id,
+                req.device_label or "web",
+                req.session_mode,
+                req.ttl_days,
+            )
+            api_key, api_key_ts = ensure_account_api_key(cur, acc_id, force_reset=False)
+
+    return {
+        "ok": True,
+        "account_id": acc_id,
+        "cf_handle": verified_handle or cf_handle,
+        "verified_handle": verified_handle,
+        "is_verified": True,
+        "token": new_token,
+        "api_key": api_key,
+        "api_key_updated_at_ms": api_key_ts,
+        "session_mode": norm_mode,
+        "ttl_days": norm_days,
+        "expires_at_ms": exp_ms,
+    }
+
+
+class TrustedForgetReq(BaseModel):
+    device_token: str = Field(..., min_length=16, max_length=256)
+
+
+@app.post("/api/v1/auth/trusted/forget")
+def auth_trusted_forget(req: TrustedForgetReq):
+    """移除本机已记住的快捷登录凭证。"""
+    dh = hash_token(req.device_token.strip())
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM trusted_devices WHERE device_token_hash = %s", (dh,))
+    return {"ok": True}
+
+
+class LogoutReq(BaseModel):
+    forget_device_token: str = Field(default="", max_length=256)
+
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(
+    req: Optional[LogoutReq] = Body(default=None),
+    account: Dict[str, Any] = Depends(require_account),
+):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if account.get("token_hash"):
+                cur.execute("DELETE FROM account_tokens WHERE token_hash = %s", (account["token_hash"],))
+            if req and req.forget_device_token.strip():
+                cur.execute(
+                    "DELETE FROM trusted_devices WHERE device_token_hash = %s",
+                    (hash_token(req.forget_device_token.strip()),),
+                )
     return {"ok": True}
 
 
@@ -840,7 +1315,9 @@ def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(defau
                     )
                     merged_from_anon = True
 
-                new_token = issue_device_token(cur, target_account_id, req.device_label)
+                new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                    cur, target_account_id, req.device_label, req.session_mode, req.ttl_days
+                )
                 mode = "login"
             else:
                 if caller_acc and not caller_acc["is_verified"]:
@@ -858,24 +1335,31 @@ def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(defau
                         """,
                         (handle, handle, handle_lower, target_account_id),
                     )
-                    new_token = caller_raw or issue_device_token(cur, target_account_id, req.device_label)
+                    if caller_acc.get("token_hash"):
+                        cur.execute("DELETE FROM account_tokens WHERE token_hash = %s", (caller_acc["token_hash"],))
+                    new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                        cur, target_account_id, req.device_label, req.session_mode, req.ttl_days
+                    )
                     mode = "bound"
                 else:
                     target_account_id = f"acc_{secrets.token_hex(8)}"
-                    new_token = f"cfrec_{secrets.token_urlsafe(24)}"
-                    th = hash_token(new_token)
+                    placeholder_hash = hash_token(f"init_{secrets.token_urlsafe(16)}")
                     cur.execute(
                         """
                         INSERT INTO accounts (id, cf_handle, token_hash, verified_handle, verified_handle_lower, verified_at)
                         VALUES (%s, %s, %s, %s, %s, NOW())
                         """,
-                        (target_account_id, handle, th, handle, handle_lower),
+                        (target_account_id, handle, placeholder_hash, handle, handle_lower),
                     )
-                    cur.execute(
-                        "INSERT INTO account_tokens (token_hash, account_id, device_label) VALUES (%s, %s, %s)",
-                        (th, target_account_id, (req.device_label or "web")[:32]),
+                    new_token, norm_mode, norm_days, exp_ms = issue_device_token(
+                        cur, target_account_id, req.device_label, req.session_mode, req.ttl_days
                     )
                     mode = "created"
+
+            api_key, api_key_ts = ensure_account_api_key(cur, target_account_id, force_reset=False)
+            trusted_device_token = ""
+            if norm_mode == "long" and req.remember_device:
+                trusted_device_token = issue_trusted_device(cur, target_account_id, req.device_label or "web")
 
     return {
         "ok": True,
@@ -887,6 +1371,12 @@ def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(defau
         "is_verified": True,
         "submission_id": matched_sub_id,
         "token": new_token,
+        "api_key": api_key,
+        "api_key_updated_at_ms": api_key_ts,
+        "session_mode": norm_mode,
+        "ttl_days": norm_days,
+        "expires_at_ms": exp_ms,
+        "trusted_device_token": trusted_device_token,
     }
 
 

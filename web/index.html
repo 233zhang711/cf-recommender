@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=8.4.1">
+    <link rel="stylesheet" href="./styles.css?v=8.5.0">
 </head>
 <body>
     <div class="app-shell">
@@ -115,7 +115,7 @@
                     <span class="foot-ico">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </span>
-                    <span>安装油猴插件 v6.3.1</span>
+                    <span>安装油猴插件 v6.4.0</span>
                 </a>
                 <button class="foot-btn" id="btnOpenFeedback" type="button">
                     <span class="foot-ico">
@@ -464,13 +464,13 @@
         </div>
     </div>
 
-    <!-- CF CE 无密码认证弹窗 -->
+    <!-- CF 账号认证与会话管理弹窗 -->
     <div class="modal-backdrop" id="authModal" hidden>
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
             <div class="modal-head">
                 <div>
-                    <h2 id="authModalTitle">绑定 Codeforces 账号</h2>
-                    <p class="modal-sub">不需要密码，交一发编译错误（CE）确认账号是你的就行。</p>
+                    <h2 id="authModalTitle">Codeforces 账号与登录</h2>
+                    <p class="modal-sub" id="authModalSub">绑定一次 CF 后支持专属 API Key 登录与本机一键重登，可自选临时或长期有效。</p>
                 </div>
                 <button class="modal-close" id="btnCloseAuthModal" type="button" aria-label="关闭">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -478,62 +478,143 @@
             </div>
 
             <div class="modal-body">
+                <!-- 已登录视图 -->
                 <div id="authVerifiedBox" hidden>
                     <div class="verified-card">
-                        <div class="verified-eyebrow">✓ 已绑定该账号</div>
+                        <div class="verified-top-row">
+                            <div class="verified-eyebrow">✓ 已认证该账号</div>
+                            <span class="session-badge num" id="verifiedSessionBadge">长期登录</span>
+                        </div>
                         <div class="verified-name" id="verifiedHandleDisplay"></div>
                         <div class="verified-sub num" id="verifiedMetaDisplay"></div>
                     </div>
-                    <p class="modal-copy">你的补题本、笔记和跳过记录都会跟着这个账号走，换电脑或在油猴插件里重新验证一次就能同步回来。</p>
+
+                    <div class="apikey-card">
+                        <div class="apikey-head">
+                            <span class="apikey-title">专属 API Key</span>
+                            <span class="apikey-tag">退出登录不失效</span>
+                        </div>
+                        <div class="adv-sync-row" style="margin-top:8px">
+                            <div class="secret-field">
+                                <input id="verifiedApiKeyInput" type="password" class="sleek-input" readonly placeholder="加载中..." autocomplete="off" spellcheck="false">
+                                <button class="secret-eye-btn" id="btnToggleApiKeyVis" type="button" title="显示密钥" aria-label="显示或隐藏专属密钥"></button>
+                            </div>
+                            <button class="btn btn-glass btn-xs" id="btnCopyApiKey" type="button">复制</button>
+                            <button class="btn btn-glass btn-xs" id="btnOpenResetKey" type="button">重置</button>
+                        </div>
+                        <p class="apikey-hint">在其它电脑或油猴插件中粘贴此密钥即可直接登录；如怀疑泄露请立即重置。</p>
+
+                        <div class="reset-confirm-box" id="resetKeyConfirmBox" hidden>
+                            <p class="reset-warn">重置后旧 API Key 将<strong>立即作废</strong>，需要用新密钥登录新设备。</p>
+                            <label class="auth-check-row">
+                                <input id="chkResetRevokeOthers" type="checkbox" checked>
+                                <span>同时下线其他已登录设备（推荐）</span>
+                            </label>
+                            <label class="auth-check-row">
+                                <input id="chkResetRevokeTrusted" type="checkbox">
+                                <span>同时撤销其他设备的本机快捷登录</span>
+                            </label>
+                            <div class="modal-actions" style="margin-top:8px">
+                                <button class="btn btn-danger btn-xs" id="btnConfirmResetKey" type="button">确认重置密钥</button>
+                                <button class="btn btn-glass btn-xs" id="btnCancelResetKey" type="button">取消</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <label class="auth-check-row" id="logoutForgetWrap" hidden>
+                        <input id="chkLogoutForgetDevice" type="checkbox">
+                        <span>退出时同时清除本机免验证快捷登录记录</span>
+                    </label>
+
                     <div class="modal-actions">
                         <button class="btn btn-glass btn-sm" id="btnReverifyOther" type="button">切换账号</button>
+                        <button class="btn btn-glass btn-sm" id="btnRevokeOtherSessions" type="button">下线其他设备</button>
                         <button class="btn btn-danger btn-sm" id="btnLogoutDevice" type="button">退出当前设备</button>
                     </div>
                 </div>
 
-                <div id="authStep1">
-                    <p class="modal-copy">会优先挑一道你<strong>已经 AC 过的题</strong>让你交一发编译错误，不会加罚时，也不会影响未做题目的记录。</p>
-                    <div class="modal-input-row">
-                        <input id="ceHandleInput" type="text" class="sleek-input" placeholder="输入 Codeforces 用户名" autocomplete="off">
-                        <button class="btn btn-primary" id="btnStartChallenge" type="button">获取验证题</button>
-                    </div>
-                    <div class="modal-err" id="authErr1" hidden></div>
-                </div>
-
-                <div id="authStep2" hidden>
-                    <div class="kv-box">
-                        <div class="kv-line"><span>认证账号</span><strong id="chHandle"></strong></div>
-                        <div class="kv-line"><span>指定验证题</span><a id="chProblemLink" href="#" target="_blank" rel="noopener"></a></div>
-                        <div class="kv-line"><span>有效倒计时</span><strong id="chTimer" class="num">05:00</strong></div>
+                <!-- 未登录 / 切换账号视图 -->
+                <div id="authLoginPanel">
+                    <div class="trusted-box" id="trustedDevicesBox" hidden>
+                        <div class="auth-sec-title">本机已认证账号 · 免验证一键登录</div>
+                        <div class="trusted-list" id="trustedDevicesList"></div>
                     </div>
 
-                    <div class="ce-code-box">
-                        <div class="ce-code-head">
-                            <span>复制下面这段代码提交（会触发 CE）</span>
-                            <button class="link-quiet" id="btnCopyCeSnippet" type="button">复制代码</button>
+                    <div class="session-policy-box">
+                        <div class="policy-head">
+                            <span class="policy-label">登录类型</span>
+                            <div class="policy-pills" id="authModePills">
+                                <button class="policy-pill active" data-mode="long" type="button">长期登录</button>
+                                <button class="policy-pill" data-mode="temp" type="button">临时登录 (4h)</button>
+                            </div>
                         </div>
-                        <pre id="chSnippet"></pre>
-                    </div>
-
-                    <div class="modal-grid-2">
-                        <a class="btn btn-glass" id="chSubmitBtn" href="#" target="_blank" rel="noopener">去 CF 提交页</a>
-                        <button class="btn btn-primary" id="btnVerifyChallenge" type="button">我交好了，检查一下</button>
-                    </div>
-                    <div class="modal-err" id="authErr2" hidden></div>
-                    <button class="link-quiet" id="btnBackStep1" type="button">← 更换用户名</button>
-                </div>
-
-                <details class="adv-sync">
-                    <summary>高级：手动查看或导入 Sync Key</summary>
-                    <div class="adv-sync-row">
-                        <div class="secret-field">
-                            <input id="syncKeyInput" type="password" class="sleek-input" placeholder="当前密钥或粘贴目标 Sync Key" autocomplete="off" spellcheck="false">
-                            <button class="secret-eye-btn" id="btnToggleSyncKeyVis" type="button" title="显示密钥" aria-label="显示或隐藏密钥"></button>
+                        <div class="policy-sub" id="authLongTtlRow">
+                            <div class="policy-ttl-row">
+                                <span class="policy-label">有效期</span>
+                                <div class="policy-pills" id="authTtlPills">
+                                    <button class="policy-pill" data-ttl="7" type="button">7 天</button>
+                                    <button class="policy-pill active" data-ttl="30" type="button">30 天</button>
+                                    <button class="policy-pill" data-ttl="90" type="button">90 天</button>
+                                    <button class="policy-pill" data-ttl="0" type="button">长期有效</button>
+                                </div>
+                            </div>
+                            <label class="auth-check-row">
+                                <input id="chkRememberDevice" type="checkbox" checked>
+                                <span>记住本机，下次退出后无需重新验证即可一键重登</span>
+                            </label>
                         </div>
-                        <button class="btn btn-glass btn-xs" id="btnCopySyncKey" type="button">复制</button>
-                        <button class="btn btn-glass btn-xs" id="btnImportSyncKey" type="button">导入</button>
+                        <p class="policy-temp-hint" id="authTempHint" hidden>
+                            仅本次浏览器标签页有效（最长 4 小时），关闭页面自动退出，不留本机记录，不同步至油猴插件。
+                        </p>
                     </div>
-                </details>
+
+                    <div id="authStep1">
+                        <div class="auth-method-card">
+                            <div class="auth-sec-title">方式一 · Codeforces CE 归属验证</div>
+                            <p class="modal-copy" style="margin-bottom:8px">优先挑你<strong>已 AC 过的题</strong>交一发编译错误，零罚时，只需验证一次。</p>
+                            <div class="modal-input-row">
+                                <input id="ceHandleInput" type="text" class="sleek-input" placeholder="输入 Codeforces 用户名" autocomplete="off">
+                                <button class="btn btn-primary" id="btnStartChallenge" type="button">获取验证题</button>
+                            </div>
+                            <div class="modal-err" id="authErr1" hidden></div>
+                        </div>
+
+                        <div class="auth-method-card">
+                            <div class="auth-sec-title">方式二 · 专属 API Key 登录</div>
+                            <div class="adv-sync-row" style="margin-top:6px">
+                                <div class="secret-field">
+                                    <input id="syncKeyInput" type="password" class="sleek-input" placeholder="粘贴你的专属 API Key (cfk_...)" autocomplete="off" spellcheck="false">
+                                    <button class="secret-eye-btn" id="btnToggleSyncKeyVis" type="button" title="显示密钥" aria-label="显示或隐藏密钥"></button>
+                                </div>
+                                <button class="btn btn-primary btn-xs" id="btnImportSyncKey" type="button">密钥登录</button>
+                            </div>
+                            <div class="modal-err" id="authKeyErr" hidden style="margin-top:8px"></div>
+                        </div>
+                    </div>
+
+                    <div id="authStep2" hidden>
+                        <div class="kv-box">
+                            <div class="kv-line"><span>认证账号</span><strong id="chHandle"></strong></div>
+                            <div class="kv-line"><span>指定验证题</span><a id="chProblemLink" href="#" target="_blank" rel="noopener"></a></div>
+                            <div class="kv-line"><span>有效倒计时</span><strong id="chTimer" class="num">05:00</strong></div>
+                        </div>
+
+                        <div class="ce-code-box">
+                            <div class="ce-code-head">
+                                <span>复制下面这段代码提交（会触发 CE）</span>
+                                <button class="link-quiet" id="btnCopyCeSnippet" type="button">复制代码</button>
+                            </div>
+                            <pre id="chSnippet"></pre>
+                        </div>
+
+                        <div class="modal-grid-2">
+                            <a class="btn btn-glass" id="chSubmitBtn" href="#" target="_blank" rel="noopener">去 CF 提交页</a>
+                            <button class="btn btn-primary" id="btnVerifyChallenge" type="button">我交好了，检查一下</button>
+                        </div>
+                        <div class="modal-err" id="authErr2" hidden></div>
+                        <button class="link-quiet" id="btnBackStep1" type="button">← 更换用户名</button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -667,6 +748,6 @@
 
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=8.4.3" defer></script>
+    <script src="./app.js?v=8.5.0" defer></script>
 </body>
 </html>

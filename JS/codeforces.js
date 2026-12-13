@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.3.1
+// @version      6.4.0
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -37,8 +37,10 @@
         };
         const syncInitialBridge = () => {
             let explicitLogout = false;
+            let hasTempWeb = false;
             try { explicitLogout = localStorage.getItem(WEB_LOGOUT_KEY) === '1'; } catch (_) {}
-            if (explicitLogout) return;
+            try { hasTempWeb = Boolean(sessionStorage.getItem(WEB_TOKEN_KEY)); } catch (_) {}
+            if (explicitLogout || hasTempWeb) return;
             const gmToken = readGm(STORAGE_KEY_CLOUD_TOKEN).trim();
             const gmVerified = readGm(STORAGE_KEY_CLOUD_VERIFIED) === '1';
             let webToken = '';
@@ -54,14 +56,14 @@
         window.addEventListener('cfrec:web-token-changed', (e) => {
             const d = (e && e.detail) || {};
             const tok = String(d.token || '').trim();
-            // 仅在网页端有效登录/绑定时同步给油猴；网页主动退出不清空油猴会话
+            // 仅在网页端长期已验证登录时同步给油猴；网页主动退出或临时登录不覆盖油猴会话
             if (tok && d.isVerified) {
                 writeGm(STORAGE_KEY_CLOUD_TOKEN, tok);
                 writeGm(STORAGE_KEY_CLOUD_VERIFIED, '1');
             }
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.3.1' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '6.4.0' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
@@ -2300,9 +2302,20 @@
             requestCloudApi('GET', '/api/v1/skips'),
             requestCloudApi('GET', '/api/v1/workspace')
         ]);
+        if (meRes.status === 401 && state.cloudToken) {
+            state.cloudToken = '';
+            state.apiKey = '';
+            state.verifiedHandle = '';
+            state.isVerified = false;
+            writePersist(STORAGE_KEY_CLOUD_TOKEN, '');
+            writePersist(STORAGE_KEY_CLOUD_VERIFIED, '0');
+            renderAll();
+            return;
+        }
         if (meRes.ok && meRes.data) {
             state.verifiedHandle = meRes.data.verified_handle || '';
             state.isVerified = Boolean(meRes.data.is_verified);
+            state.apiKey = meRes.data.api_key || '';
             writePersist(STORAGE_KEY_CLOUD_VERIFIED, state.isVerified ? '1' : '0');
         }
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
@@ -2349,13 +2362,17 @@
         if (!state.ceChallenge || !state.ceChallenge.challenge_id) return;
         const res = await requestCloudApi('POST', '/api/v1/auth/cf/verify', {
             challenge_id: state.ceChallenge.challenge_id,
-            device_label: 'tampermonkey'
+            device_label: 'tampermonkey',
+            session_mode: 'long',
+            ttl_days: 0,
+            remember_device: false
         }, Boolean(state.cloudToken));
         if (!res.ok || !res.data || !res.data.ok) {
             showToast(res.error || '暂未检测到新的 CE 提交，请稍等 3 秒重试', 'error');
             return;
         }
         state.cloudToken = res.data.token;
+        state.apiKey = res.data.api_key || '';
         state.verifiedHandle = res.data.verified_handle || '';
         state.isVerified = true;
         state.ceChallenge = null;
@@ -4191,9 +4208,9 @@
                 </div>
                 <div class="cfrec-settings-row" id="cfrecCeAuthBox"></div>
                 <div class="cfrec-settings-row">
-                    <span><strong>云端同步密钥</strong>（高级备用，默认隐藏）：</span>
+                    <span><strong>专属 API Key</strong>（退出不失效，默认隐藏）：</span>
                     <div class="cfrec-secret-wrap">
-                        <input id="cfrecCloudTokenInput" type="password" value="${escapeHtml(state.cloudToken)}" placeholder="粘贴目标密钥或自动生成中..." autocomplete="off" spellcheck="false" />
+                        <input id="cfrecCloudTokenInput" type="password" value="${escapeHtml(state.apiKey || '')}" placeholder="绑定后显示专属密钥，或粘贴 cfk_... 导入登录" autocomplete="off" spellcheck="false" />
                         <button type="button" id="cfrecToggleTokenVis" class="cfrec-secret-eye" title="显示密钥">${ICONS.eye}</button>
                     </div>
                     <button type="button" id="cfrecCopyTokenBtn" class="cfrec-ghost-btn">${ICONS.copy} 复制密钥</button>
@@ -4527,49 +4544,56 @@
         }
 
         workspaceEl.querySelector('#cfrecCopyTokenBtn').addEventListener('click', () => {
-            const val = (tokenInputEl ? tokenInputEl.value : state.cloudToken || '').trim();
+            const val = (state.apiKey || (tokenInputEl ? tokenInputEl.value : '') || '').trim();
             if (!val) {
-                showToast('当前还没有同步密钥', 'info');
+                showToast('请先完成 CF 账号绑定后再复制专属 API Key', 'info');
                 return;
             }
-            copyTextReliable(val, '已复制同步密钥');
+            copyTextReliable(val, '已复制专属 API Key');
         });
 
         workspaceEl.querySelector('#cfrecImportTokenBtn').addEventListener('click', async () => {
             const rawVal = tokenInputEl ? tokenInputEl.value : '';
             const val = String(rawVal || '').trim().replace(/^["']|["']$/g, '');
             if (val.length < 16) {
-                showToast('请输入有效的同步密钥', 'error');
+                showToast('请输入有效的专属 API Key (cfk_...)', 'error');
                 return;
             }
             const importBtn = workspaceEl.querySelector('#cfrecImportTokenBtn');
             if (importBtn) {
                 importBtn.disabled = true;
-                importBtn.textContent = '校验中...';
+                importBtn.textContent = '登录中...';
             }
-            const meCheck = await requestCloudApi('GET', '/api/v1/auth/me', null, false, val);
+            const loginRes = await requestCloudApi('POST', '/api/v1/auth/login-key', {
+                key: val,
+                device_label: 'tampermonkey',
+                session_mode: 'long',
+                ttl_days: 0,
+                remember_device: false
+            }, false);
             if (importBtn) {
                 importBtn.disabled = false;
                 importBtn.textContent = '导入密钥并同步';
             }
-            if (!meCheck.ok || !meCheck.data || !meCheck.data.account_id) {
-                if (meCheck.status === 401) {
-                    showToast('密钥无效或已失效，请检查是否完整复制', 'error');
+            if (!loginRes.ok || !loginRes.data || !loginRes.data.token) {
+                if (loginRes.status === 401 || loginRes.status === 400) {
+                    showToast((loginRes.data && loginRes.data.detail) || '密钥无效或已重置，请核对后重试', 'error');
                 } else {
                     showToast(`连接云端失败（当前后端：${getBackendUrl()}），请确认后端地址为 ${DEFAULT_BACKEND_URL}`, 'error');
                 }
                 return;
             }
 
-            state.cloudToken = val;
-            state.verifiedHandle = meCheck.data.verified_handle || '';
-            state.isVerified = Boolean(meCheck.data.is_verified);
+            state.cloudToken = loginRes.data.token;
+            state.apiKey = loginRes.data.api_key || val;
+            state.verifiedHandle = loginRes.data.verified_handle || '';
+            state.isVerified = Boolean(loginRes.data.is_verified);
             state.workspaceUpdatedAt = 0;
             state.tokenInputDirty = false;
-            writePersist(STORAGE_KEY_CLOUD_TOKEN, val);
+            writePersist(STORAGE_KEY_CLOUD_TOKEN, state.cloudToken);
             writePersist(STORAGE_KEY_CLOUD_VERIFIED, state.isVerified ? '1' : '0');
             if (tokenInputEl) {
-                tokenInputEl.value = val;
+                tokenInputEl.value = state.apiKey;
                 tokenInputEl.type = 'password';
                 if (toggleTokenVisBtn) {
                     toggleTokenVisBtn.innerHTML = ICONS.eye;
@@ -4578,7 +4602,7 @@
             }
             await syncCloudUserData(true);
             const who = state.verifiedHandle ? `（${state.verifiedHandle}）` : '';
-            showToast(`已导入密钥${who}，同步 ${state.bookmarks.length} 道补题本与当前题单`, 'success');
+            showToast(`已通过专属密钥登录${who}，同步 ${state.bookmarks.length} 道补题本与当前题单`, 'success');
         });
 
         workspaceEl.querySelectorAll('#cfrecBmFilterSeg .cfrec-seg-btn').forEach((btn) => {
@@ -4772,7 +4796,7 @@
         });
         const tokenInput = workspaceEl.querySelector('#cfrecCloudTokenInput');
         if (tokenInput && !state.tokenInputDirty && document.activeElement !== tokenInput) {
-            tokenInput.value = state.cloudToken || '';
+            tokenInput.value = state.isVerified ? (state.apiKey || '') : '';
         }
 
         const guestInput = workspaceEl.querySelector('#cfrecGuestInput');

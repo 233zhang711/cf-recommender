@@ -16,6 +16,8 @@
         SESSION: 'cfrec_web_session_v1',
         BENCHMARKS: 'cfrec_tier_benchmarks_v1',
         EXPLICIT_LOGOUT: 'cfrec_web_explicit_logout_v1',
+        TRUSTED_DEVICES: 'cfrec_web_trusted_devices_v1',
+        LOGIN_PREFS: 'cfrec_web_login_prefs_v1',
     };
 
     const ICONS = {
@@ -99,17 +101,80 @@
         bookmarks: '补题本',
     };
 
+    function readActiveToken() {
+        try {
+            const st = sessionStorage.getItem(STORAGE.TOKEN);
+            if (st) return st;
+        } catch (_) {}
+        return localStorage.getItem(STORAGE.TOKEN) || '';
+    }
+
+    function readActiveSessionMode() {
+        try {
+            if (sessionStorage.getItem(STORAGE.TOKEN)) return 'temp';
+        } catch (_) {}
+        return 'long';
+    }
+
+    function persistActiveToken(token, sessionMode = 'long') {
+        const clean = String(token || '').trim();
+        state.token = clean;
+        state.sessionMode = sessionMode === 'temp' ? 'temp' : 'long';
+        if (!clean) {
+            try { sessionStorage.removeItem(STORAGE.TOKEN); } catch (_) {}
+            localStorage.removeItem(STORAGE.TOKEN);
+            return;
+        }
+        if (state.sessionMode === 'temp') {
+            try { sessionStorage.setItem(STORAGE.TOKEN, clean); } catch (_) {}
+            localStorage.removeItem(STORAGE.TOKEN);
+        } else {
+            localStorage.setItem(STORAGE.TOKEN, clean);
+            try { sessionStorage.removeItem(STORAGE.TOKEN); } catch (_) {}
+        }
+    }
+
+    function clearActiveToken() {
+        state.token = '';
+        state.sessionMode = 'long';
+        try { sessionStorage.removeItem(STORAGE.TOKEN); } catch (_) {}
+        localStorage.removeItem(STORAGE.TOKEN);
+    }
+
+    const _savedLoginPrefs = (() => {
+        try {
+            const raw = localStorage.getItem(STORAGE.LOGIN_PREFS);
+            const p = raw ? JSON.parse(raw) : {};
+            return {
+                mode: p.mode === 'temp' ? 'temp' : 'long',
+                ttlDays: [0, 7, 30, 90].includes(Number(p.ttlDays)) ? Number(p.ttlDays) : 30,
+                remember: p.remember !== false,
+            };
+        } catch (_) {
+            return { mode: 'long', ttlDays: 30, remember: true };
+        }
+    })();
+
     const state = {
         tab: 'home',
         theme: localStorage.getItem(STORAGE.THEME) || 'dark',
-        token: localStorage.getItem(STORAGE.TOKEN) || '',
+        token: readActiveToken(),
+        sessionMode: readActiveSessionMode(),
+        loginMode: _savedLoginPrefs.mode,
+        loginTtlDays: _savedLoginPrefs.ttlDays,
+        loginRemember: _savedLoginPrefs.remember,
         account: {
             account_id: '',
             cf_handle: '',
             verified_handle: '',
             is_verified: false,
             device_count: 1,
+            trusted_device_count: 0,
             bookmark_count: 0,
+            api_key: '',
+            session_mode: 'long',
+            ttl_days: 0,
+            expires_at_ms: null,
         },
         handleInput: localStorage.getItem(STORAGE.HANDLE) || '',
         diffMode: 'moderate',
@@ -737,9 +802,16 @@
     async function notifyBridgeToken() {
         try {
             if (!state.token || !(state.account && state.account.is_verified)) return;
+            // 临时登录模式（机房/公共电脑）不同步到油猴插件
+            if (state.sessionMode === 'temp' || (state.account && state.account.session_mode === 'temp')) return;
             let bridgeTok = state.token;
             if (window.__cfrecTampermonkeyBridge) {
-                const cloned = await apiCloud('POST', '/auth/clone', { device_label: 'tampermonkey-bridge' }, true);
+                const cloned = await apiCloud('POST', '/auth/clone', {
+                    device_label: 'tampermonkey-bridge',
+                    session_mode: 'long',
+                    ttl_days: 0,
+                    remember_device: false,
+                }, true);
                 if (cloned.ok && cloned.data && cloned.data.token) {
                     bridgeTok = cloned.data.token;
                 }
@@ -747,6 +819,7 @@
             window.dispatchEvent(new CustomEvent('cfrec:web-token-changed', {
                 detail: {
                     token: bridgeTok,
+                    apiKey: (state.account && state.account.api_key) || '',
                     isVerified: true,
                     verifiedHandle: (state.account && state.account.verified_handle) || '',
                 },
@@ -879,8 +952,7 @@
             device_label: 'web',
         }, Boolean(state.token));
         if (res.ok && res.data && res.data.token) {
-            state.token = res.data.token;
-            localStorage.setItem(STORAGE.TOKEN, state.token);
+            persistActiveToken(res.data.token, 'long');
             state.account = {
                 ...state.account,
                 account_id: res.data.account_id || '',
@@ -906,6 +978,11 @@
         state.lastCloudSyncMs = now;
 
         if (!state.token) {
+            if (localStorage.getItem(STORAGE.EXPLICIT_LOGOUT) === '1') {
+                renderAuthUI();
+                renderBookmarkCounts();
+                return;
+            }
             const ok = await ensureCloudSession();
             if (!ok) return;
         }
@@ -915,13 +992,37 @@
             apiCloud('GET', '/skips'),
             apiCloud('GET', '/workspace'),
         ]);
+        if (meRes.status === 401 && state.token) {
+            const wasVerified = Boolean(state.account && state.account.is_verified);
+            clearActiveToken();
+            state.account = {
+                account_id: '', cf_handle: '', verified_handle: '', is_verified: false,
+                device_count: 0, trusted_device_count: 0, bookmark_count: 0,
+                api_key: '', session_mode: 'long', ttl_days: 0, expires_at_ms: null,
+            };
+            renderAuthUI();
+            if (wasVerified) {
+                const hasTrusted = loadTrustedDevices().length > 0;
+                showToast(
+                    hasTrusted ? '当前登录已过期或已下线，点右上角可一键重新登录' : '当前登录已过期或已下线，请重新登录',
+                    'info'
+                );
+            }
+            return;
+        }
         if (meRes.ok && meRes.data) {
             state.account = meRes.data;
+            if (meRes.data.session_mode === 'temp' || meRes.data.session_mode === 'long') {
+                state.sessionMode = meRes.data.session_mode;
+            }
             notifyBridgeToken();
             if (state.account.verified_handle && !state.handleInput) {
                 state.handleInput = state.account.verified_handle;
                 localStorage.setItem(STORAGE.HANDLE, state.handleInput);
                 syncHandleInputs();
+            }
+            if ($('authModal') && !$('authModal').hidden && state.account.is_verified && !$('authVerifiedBox').hidden) {
+                syncVerifiedModalFields();
             }
         }
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
@@ -1029,10 +1130,13 @@
         const bellBtn = $('btnOpenInbox');
         if (state.account && state.account.is_verified && state.account.verified_handle) {
             const h = state.account.verified_handle;
+            const isTemp = state.account.session_mode === 'temp' || state.sessionMode === 'temp';
             topBtn.classList.add('verified');
-            topTxt.textContent = h;
+            topTxt.textContent = isTemp ? `${h} · 临时` : h;
             sideName.textContent = h;
-            sideSub.textContent = `已认证 · ${state.account.device_count || 1} 台设备`;
+            sideSub.textContent = isTemp
+                ? '临时登录 · 关闭页面退出'
+                : `已认证 · ${state.account.device_count || 1} 台设备`;
             sideDot.classList.add('verified');
             if (bellBtn) bellBtn.hidden = false;
             const info = await fetchCfUserInfo(h);
@@ -4513,34 +4617,261 @@
         }
     }
 
-    function setSyncKeyVisibility(visible) {
-        const inp = $('syncKeyInput');
-        const btn = $('btnToggleSyncKeyVis');
+    function setSecretInputVisibility(inputId, btnId, visible) {
+        const inp = $(inputId);
+        const btn = $(btnId);
         if (!inp || !btn) return;
         inp.type = visible ? 'text' : 'password';
         btn.innerHTML = visible ? ICONS.eyeOff : ICONS.eye;
         btn.title = visible ? '隐藏密钥' : '显示密钥';
     }
 
+    function saveLoginPrefs() {
+        try {
+            localStorage.setItem(STORAGE.LOGIN_PREFS, JSON.stringify({
+                mode: state.loginMode,
+                ttlDays: state.loginTtlDays,
+                remember: state.loginRemember,
+            }));
+        } catch (_) {}
+    }
+
+    function getSelectedLoginPolicy() {
+        const mode = state.loginMode === 'temp' ? 'temp' : 'long';
+        const ttlDays = mode === 'temp' ? 0 : (Number(state.loginTtlDays) || 0);
+        const remember = mode === 'long' && Boolean($('chkRememberDevice') ? $('chkRememberDevice').checked : state.loginRemember);
+        return { session_mode: mode, ttl_days: ttlDays, remember_device: remember };
+    }
+
+    function loadTrustedDevices() {
+        const arr = loadJson(STORAGE.TRUSTED_DEVICES, []);
+        return Array.isArray(arr) ? arr.filter((x) => x && x.device_token && x.handle) : [];
+    }
+
+    function saveTrustedDevice(entry) {
+        if (!entry || !entry.device_token || !entry.handle) return;
+        const list = loadTrustedDevices().filter(
+            (x) => x.handle.toLowerCase() !== entry.handle.toLowerCase() && x.account_id !== entry.account_id
+        );
+        list.unshift({
+            account_id: entry.account_id || '',
+            handle: entry.handle,
+            avatar: entry.avatar || '',
+            device_token: entry.device_token,
+            saved_at: Date.now(),
+        });
+        saveJson(STORAGE.TRUSTED_DEVICES, list.slice(0, 5));
+    }
+
+    function removeTrustedDeviceLocal(deviceToken) {
+        if (!deviceToken) return;
+        const list = loadTrustedDevices().filter((x) => x.device_token !== deviceToken);
+        saveJson(STORAGE.TRUSTED_DEVICES, list);
+    }
+
+    function findTrustedDeviceForAccount(accountId, handle) {
+        const list = loadTrustedDevices();
+        const hl = String(handle || '').toLowerCase();
+        return list.find((x) => (accountId && x.account_id === accountId) || (hl && x.handle.toLowerCase() === hl)) || null;
+    }
+
+    function formatSessionBadge(acc) {
+        const isTemp = (acc && acc.session_mode === 'temp') || state.sessionMode === 'temp';
+        const expMs = acc && acc.expires_at_ms ? Number(acc.expires_at_ms) : 0;
+        if (isTemp) {
+            if (expMs > Date.now()) {
+                const remMin = Math.max(1, Math.round((expMs - Date.now()) / 60000));
+                const h = Math.floor(remMin / 60);
+                const m = remMin % 60;
+                return { text: h > 0 ? `临时登录 · 剩 ${h} 小时 ${m} 分` : `临时登录 · 剩 ${m} 分钟`, isTemp: true };
+            }
+            return { text: '临时登录 · 关闭页面退出', isTemp: true };
+        }
+        if (!expMs || Number(acc && acc.ttl_days) === 0) {
+            return { text: '长期登录 · 永久有效', isTemp: false };
+        }
+        const remDays = Math.max(1, Math.ceil((expMs - Date.now()) / 86400000));
+        return { text: `长期登录 · 剩 ${remDays} 天`, isTemp: false };
+    }
+
+    function syncLoginPolicyUI() {
+        const isTemp = state.loginMode === 'temp';
+        document.querySelectorAll('#authModePills .policy-pill').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.mode === state.loginMode);
+        });
+        document.querySelectorAll('#authTtlPills .policy-pill').forEach((btn) => {
+            btn.classList.toggle('active', Number(btn.dataset.ttl) === Number(state.loginTtlDays));
+        });
+        if ($('authLongTtlRow')) $('authLongTtlRow').hidden = isTemp;
+        if ($('authTempHint')) $('authTempHint').hidden = !isTemp;
+        if ($('chkRememberDevice')) $('chkRememberDevice').checked = Boolean(state.loginRemember);
+    }
+
+    function syncVerifiedModalFields() {
+        const acc = state.account || {};
+        $('verifiedHandleDisplay').textContent = acc.verified_handle || '';
+        $('verifiedMetaDisplay').textContent = `${acc.device_count || 1} 台活跃设备 · ${state.bookmarks.length} 道补题本`;
+        const badge = formatSessionBadge(acc);
+        const badgeEl = $('verifiedSessionBadge');
+        if (badgeEl) {
+            badgeEl.textContent = badge.text;
+            badgeEl.classList.toggle('temp', badge.isTemp);
+        }
+        const apiInp = $('verifiedApiKeyInput');
+        if (apiInp) apiInp.value = acc.api_key || '';
+        const td = findTrustedDeviceForAccount(acc.account_id, acc.verified_handle);
+        if ($('logoutForgetWrap')) {
+            $('logoutForgetWrap').hidden = !td;
+        }
+    }
+
+    function renderTrustedDevicesList() {
+        const box = $('trustedDevicesBox');
+        const listEl = $('trustedDevicesList');
+        if (!box || !listEl) return;
+        const list = loadTrustedDevices();
+        if (!list.length) {
+            box.hidden = true;
+            listEl.innerHTML = '';
+            return;
+        }
+        box.hidden = false;
+        listEl.innerHTML = list.map((item, idx) => {
+            const av = item.avatar
+                ? `<img class="trusted-avatar" src="${escapeHtml(normalizeAvatar(item.avatar))}" alt="">`
+                : `<span class="trusted-avatar">${escapeHtml(item.handle.slice(0, 2).toUpperCase())}</span>`;
+            return `
+                <div class="trusted-item" data-td-idx="${idx}">
+                    <div class="trusted-left">
+                        ${av}
+                        <div class="trusted-meta">
+                            <div class="trusted-handle">${escapeHtml(item.handle)}</div>
+                            <div class="trusted-sub">本机已认证 · 免验证重登</div>
+                        </div>
+                    </div>
+                    <div class="trusted-actions">
+                        <button class="btn btn-primary btn-xs btn-td-login" type="button" data-td-idx="${idx}">一键登录</button>
+                        <button class="btn btn-glass btn-xs btn-td-forget" type="button" data-td-idx="${idx}" title="移除本机快捷登录">移除</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        listEl.querySelectorAll('.btn-td-login').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const entry = list[Number(btn.dataset.tdIdx)];
+                if (entry) loginWithTrustedDevice(entry, btn);
+            });
+        });
+        listEl.querySelectorAll('.btn-td-forget').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const entry = list[Number(btn.dataset.tdIdx)];
+                if (entry) forgetTrustedDevice(entry);
+            });
+        });
+    }
+
+    async function completeVerifiedLogin(data, toastText) {
+        const sessionMode = data.session_mode === 'temp' ? 'temp' : 'long';
+        persistActiveToken(data.token, sessionMode);
+        localStorage.removeItem(STORAGE.EXPLICIT_LOGOUT);
+        if (data.verified_handle) {
+            state.handleInput = data.verified_handle;
+            localStorage.setItem(STORAGE.HANDLE, state.handleInput);
+            syncHandleInputs();
+        }
+        if (data.trusted_device_token && data.verified_handle && sessionMode === 'long') {
+            const info = await fetchCfUserInfo(data.verified_handle);
+            saveTrustedDevice({
+                account_id: data.account_id || '',
+                handle: data.verified_handle,
+                avatar: info ? info.avatar : '',
+                device_token: data.trusted_device_token,
+            });
+        }
+        state.workspaceUpdatedAt = 0;
+        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
+        notifyBridgeToken();
+        closeAuthModal();
+        showToast(toastText, 'success');
+        if (state.orgPendingInviteCode && state.orgPendingInviteToken) {
+            const code = state.orgPendingInviteCode;
+            const tok = state.orgPendingInviteToken;
+            state.orgPendingInviteCode = '';
+            state.orgPendingInviteToken = '';
+            await joinOrgByInviteLink(code, tok);
+        } else if (state.tab === 'orgs') {
+            loadMyOrgs();
+        }
+    }
+
+    async function loginWithTrustedDevice(entry, btnEl) {
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = '登录中...';
+        }
+        const policy = getSelectedLoginPolicy();
+        const res = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/trusted/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                device_token: entry.device_token,
+                device_label: 'web',
+                session_mode: policy.session_mode,
+                ttl_days: policy.ttl_days,
+            }),
+        }, 10000);
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = '一键登录';
+        }
+        if (!res.ok || !res.data || !res.data.token) {
+            if (res.status === 401) {
+                removeTrustedDeviceLocal(entry.device_token);
+                renderTrustedDevicesList();
+            }
+            showToast((res.data && res.data.detail) || '快捷登录已失效，请重新验证或用 API Key 登录', 'error');
+            return;
+        }
+        const modeHint = res.data.session_mode === 'temp' ? '（临时登录 4 小时）' : '';
+        await completeVerifiedLogin(res.data, `欢迎回来，${res.data.verified_handle}${modeHint}`);
+    }
+
+    async function forgetTrustedDevice(entry) {
+        removeTrustedDeviceLocal(entry.device_token);
+        renderTrustedDevicesList();
+        await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/trusted/forget`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device_token: entry.device_token }),
+        }, 8000);
+        showToast(`已移除 ${entry.handle} 的本机快捷登录记录`, 'info');
+    }
+
     // ==================== CF CE 认证弹窗 ====================
     function openAuthModal(forceChallengeForm = false) {
         $('authModal').hidden = false;
-        $('syncKeyInput').value = state.token || '';
-        setSyncKeyVisibility(false);
+        $('syncKeyInput').value = '';
+        setSecretInputVisibility('syncKeyInput', 'btnToggleSyncKeyVis', false);
+        setSecretInputVisibility('verifiedApiKeyInput', 'btnToggleApiKeyVis', false);
         $('authErr1').hidden = true;
         $('authErr2').hidden = true;
+        if ($('authKeyErr')) $('authKeyErr').hidden = true;
+        if ($('resetKeyConfirmBox')) $('resetKeyConfirmBox').hidden = true;
+        if ($('chkLogoutForgetDevice')) $('chkLogoutForgetDevice').checked = false;
 
         const isVerified = state.account && state.account.is_verified && state.account.verified_handle;
         if (isVerified && !forceChallengeForm) {
             $('authVerifiedBox').hidden = false;
-            $('authStep1').hidden = true;
-            $('authStep2').hidden = true;
-            $('verifiedHandleDisplay').textContent = state.account.verified_handle;
-            $('verifiedMetaDisplay').textContent = `${state.account.account_id} · ${state.account.device_count || 1} 台设备 · ${state.bookmarks.length} 题`;
+            $('authLoginPanel').hidden = true;
+            syncVerifiedModalFields();
         } else {
             $('authVerifiedBox').hidden = true;
+            $('authLoginPanel').hidden = false;
             $('authStep1').hidden = false;
             $('authStep2').hidden = true;
+            syncLoginPolicyUI();
+            renderTrustedDevicesList();
             const { username } = parseHandleOrRating(state.handleInput);
             $('ceHandleInput').value = username || state.account.verified_handle || '';
         }
@@ -4601,9 +4932,13 @@
         btn.disabled = true;
         btn.textContent = '核验中...';
 
+        const policy = getSelectedLoginPolicy();
         const res = await apiCloud('POST', '/auth/cf/verify', {
             challenge_id: state.challenge.challenge_id,
             device_label: 'web',
+            session_mode: policy.session_mode,
+            ttl_days: policy.ttl_days,
+            remember_device: policy.remember_device,
         }, Boolean(state.token));
 
         btn.disabled = false;
@@ -4615,73 +4950,129 @@
             return;
         }
 
-        state.token = res.data.token;
-        localStorage.removeItem(STORAGE.EXPLICIT_LOGOUT);
-        localStorage.setItem(STORAGE.TOKEN, state.token);
-        state.handleInput = res.data.verified_handle;
-        localStorage.setItem(STORAGE.HANDLE, state.handleInput);
-        syncHandleInputs();
-
-        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
-        notifyBridgeToken();
-        closeAuthModal();
         const extra = res.data.merged_from_anon ? '（已合并本地临时补题本）' : '';
-        showToast(`认证成功：${res.data.verified_handle}${extra}`, 'success');
-        if (state.orgPendingInviteCode && state.orgPendingInviteToken) {
-            const code = state.orgPendingInviteCode;
-            const tok = state.orgPendingInviteToken;
-            state.orgPendingInviteCode = '';
-            state.orgPendingInviteToken = '';
-            await joinOrgByInviteLink(code, tok);
-        } else if (state.tab === 'orgs') {
-            loadMyOrgs();
+        const modeHint = res.data.session_mode === 'temp' ? ' · 临时登录' : '';
+        await completeVerifiedLogin(res.data, `认证成功：${res.data.verified_handle}${modeHint}${extra}`);
+    }
+
+    async function confirmResetApiKey() {
+        const btn = $('btnConfirmResetKey');
+        btn.disabled = true;
+        btn.textContent = '重置中...';
+        const revokeOthers = Boolean($('chkResetRevokeOthers') && $('chkResetRevokeOthers').checked);
+        const revokeTrusted = Boolean($('chkResetRevokeTrusted') && $('chkResetRevokeTrusted').checked);
+        const myTd = findTrustedDeviceForAccount(state.account.account_id, state.account.verified_handle);
+        const res = await apiCloud('POST', '/auth/api-key/reset', {
+            revoke_other_sessions: revokeOthers,
+            revoke_trusted_devices: revokeTrusted,
+            keep_trusted_device_token: myTd ? myTd.device_token : '',
+        }, true);
+        btn.disabled = false;
+        btn.textContent = '确认重置密钥';
+
+        if (!res.ok || !res.data || !res.data.api_key) {
+            showToast((res.data && res.data.detail) || '重置密钥失败，请稍后重试', 'error');
+            return;
         }
+        state.account.api_key = res.data.api_key;
+        $('verifiedApiKeyInput').value = res.data.api_key;
+        $('resetKeyConfirmBox').hidden = true;
+        await refreshCloudData(true);
+        const kicked = Number(res.data.revoked_sessions) || 0;
+        const extra = kicked > 0 ? `，已下线 ${kicked} 台其他设备` : '';
+        showToast(`专属 API Key 已重置，旧密钥立即失效${extra}`, 'success');
+    }
+
+    async function revokeOtherSessions() {
+        const btn = $('btnRevokeOtherSessions');
+        btn.disabled = true;
+        const myTd = findTrustedDeviceForAccount(state.account.account_id, state.account.verified_handle);
+        const res = await apiCloud('POST', '/auth/sessions/revoke-others', {
+            also_revoke_trusted_devices: false,
+            keep_trusted_device_token: myTd ? myTd.device_token : '',
+        }, true);
+        btn.disabled = false;
+        if (!res.ok || !res.data) {
+            showToast((res.data && res.data.detail) || '操作失败，请重试', 'error');
+            return;
+        }
+        const n = Number(res.data.revoked_sessions) || 0;
+        await refreshCloudData(true);
+        showToast(n > 0 ? `已下线 ${n} 台其他设备` : '当前没有其他在线设备', 'info');
     }
 
     async function logoutCurrentDevice() {
-        if (state.token) await apiCloud('POST', '/auth/logout', {});
-        state.token = '';
-        state.account = { account_id: '', cf_handle: '', verified_handle: '', is_verified: false, device_count: 0, bookmark_count: 0 };
+        const forgetChecked = Boolean($('chkLogoutForgetDevice') && $('chkLogoutForgetDevice').checked);
+        const myTd = findTrustedDeviceForAccount(state.account.account_id, state.account.verified_handle);
+        const forgetTok = (forgetChecked && myTd) ? myTd.device_token : '';
+
+        if (state.token) {
+            await apiCloud('POST', '/auth/logout', { forget_device_token: forgetTok });
+        }
+        if (forgetTok) {
+            removeTrustedDeviceLocal(forgetTok);
+        }
+        clearActiveToken();
+        state.account = {
+            account_id: '', cf_handle: '', verified_handle: '', is_verified: false,
+            device_count: 0, trusted_device_count: 0, bookmark_count: 0,
+            api_key: '', session_mode: 'long', ttl_days: 0, expires_at_ms: null,
+        };
         state.bookmarks = [];
         state.activeOrg = null;
-        localStorage.removeItem(STORAGE.TOKEN);
         localStorage.removeItem(STORAGE.BOOKMARKS);
         localStorage.setItem(STORAGE.EXPLICIT_LOGOUT, '1');
         renderAuthUI();
         renderBookmarkCounts();
         closeAuthModal();
-        showToast('已退出当前设备（不影响油猴插件及其他已登录设备）', 'info');
+
+        const keptQuick = !forgetChecked && Boolean(myTd);
+        showToast(
+            keptQuick
+                ? '已退出登录（已保留本机一键重登，不影响专属 API Key 与油猴插件）'
+                : '已退出当前设备并清除本机记录（专属 API Key 仍可随时登录）',
+            'info'
+        );
         if (state.tab === 'bookmarks') renderBookmarksView();
         if (state.tab === 'orgs') loadMyOrgs();
     }
 
     async function importManualSyncKey() {
         const key = $('syncKeyInput').value.trim().replace(/^["']|["']$/g, '');
-        if (key.length < 16) { showToast('请输入有效的 Sync Key', 'error'); return; }
-        const cloneRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/clone`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${key}`,
-            },
-            body: JSON.stringify({ device_label: 'web' }),
-        }, 10000);
-        if (!cloneRes.ok || !cloneRes.data || !cloneRes.data.account_id || !cloneRes.data.token) {
-            showToast(cloneRes.status === 401 ? '密钥无效或已失效（如果刚在另一端退出过，请用「绑定 CF」重新验证）' : '校验密钥失败，请稍后重试', 'error');
+        const errEl = $('authKeyErr');
+        if (errEl) errEl.hidden = true;
+        if (key.length < 16) {
+            if (errEl) { errEl.textContent = '请输入完整的专属 API Key (cfk_...)'; errEl.hidden = false; }
             return;
         }
-        state.token = cloneRes.data.token;
-        localStorage.removeItem(STORAGE.EXPLICIT_LOGOUT);
-        localStorage.setItem(STORAGE.TOKEN, state.token);
-        state.workspaceUpdatedAt = 0;
-        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
-        if (cloneRes.data.is_verified) {
-            notifyBridgeToken();
-            closeAuthModal();
-            showToast(`已导入密钥（${cloneRes.data.verified_handle}）并同步数据`, 'success');
-        } else {
-            showToast('该密钥尚未绑定 CF 账号（为临时匿名密钥），请直接使用上方「获取验证题」绑定你的 CF 账号', 'error');
+        const btn = $('btnImportSyncKey');
+        btn.disabled = true;
+        btn.textContent = '登录中...';
+
+        const policy = getSelectedLoginPolicy();
+        const res = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/login-key`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                key,
+                device_label: 'web',
+                session_mode: policy.session_mode,
+                ttl_days: policy.ttl_days,
+                remember_device: policy.remember_device,
+            }),
+        }, 10000);
+
+        btn.disabled = false;
+        btn.textContent = '密钥登录';
+
+        if (!res.ok || !res.data || !res.data.token) {
+            const msg = (res.data && res.data.detail) || '密钥无效或已重置，请核对后重试';
+            if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+            showToast(msg, 'error');
+            return;
         }
+        const modeHint = res.data.session_mode === 'temp' ? '（临时登录 4 小时）' : '';
+        await completeVerifiedLogin(res.data, `已通过专属密钥登录：${res.data.verified_handle}${modeHint}`);
     }
 
     function copyText(text, okMsg) {
@@ -5136,17 +5527,55 @@
         $('btnVerifyChallenge').addEventListener('click', verifyCfChallenge);
         $('btnBackStep1').addEventListener('click', () => { $('authStep2').hidden = true; $('authStep1').hidden = false; });
         $('btnReverifyOther').addEventListener('click', () => openAuthModal(true));
+        $('btnRevokeOtherSessions').addEventListener('click', revokeOtherSessions);
         $('btnLogoutDevice').addEventListener('click', logoutCurrentDevice);
+
+        document.querySelectorAll('#authModePills .policy-pill').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.loginMode = btn.dataset.mode === 'temp' ? 'temp' : 'long';
+                saveLoginPrefs();
+                syncLoginPolicyUI();
+            });
+        });
+        document.querySelectorAll('#authTtlPills .policy-pill').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const v = Number(btn.dataset.ttl);
+                state.loginTtlDays = [0, 7, 30, 90].includes(v) ? v : 30;
+                saveLoginPrefs();
+                syncLoginPolicyUI();
+            });
+        });
+        if ($('chkRememberDevice')) {
+            $('chkRememberDevice').addEventListener('change', (e) => {
+                state.loginRemember = Boolean(e.target.checked);
+                saveLoginPrefs();
+            });
+        }
+
+        $('btnToggleApiKeyVis').addEventListener('click', () => {
+            const inp = $('verifiedApiKeyInput');
+            setSecretInputVisibility('verifiedApiKeyInput', 'btnToggleApiKeyVis', inp && inp.type === 'password');
+        });
+        $('btnCopyApiKey').addEventListener('click', () => {
+            const val = ($('verifiedApiKeyInput').value || (state.account && state.account.api_key) || '').trim();
+            if (val) copyText(val, '已复制专属 API Key');
+            else showToast('密钥尚未加载，请稍候', 'info');
+        });
+        $('btnOpenResetKey').addEventListener('click', () => {
+            const box = $('resetKeyConfirmBox');
+            if (box) box.hidden = !box.hidden;
+        });
+        $('btnCancelResetKey').addEventListener('click', () => {
+            if ($('resetKeyConfirmBox')) $('resetKeyConfirmBox').hidden = true;
+        });
+        $('btnConfirmResetKey').addEventListener('click', confirmResetApiKey);
+
         $('btnToggleSyncKeyVis').addEventListener('click', () => {
             const inp = $('syncKeyInput');
-            setSyncKeyVisibility(inp && inp.type === 'password');
-        });
-        $('btnCopySyncKey').addEventListener('click', () => {
-            const val = ($('syncKeyInput').value || state.token || '').trim();
-            if (val) copyText(val, '已复制 Sync Key');
-            else showToast('当前还没有 Sync Key', 'info');
+            setSecretInputVisibility('syncKeyInput', 'btnToggleSyncKeyVis', inp && inp.type === 'password');
         });
         $('btnImportSyncKey').addEventListener('click', importManualSyncKey);
+        $('syncKeyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') importManualSyncKey(); });
     }
 
     async function init() {
@@ -5197,17 +5626,30 @@
 
         window.addEventListener('cfrec:bridge-token', async (e) => {
             if (localStorage.getItem(STORAGE.EXPLICIT_LOGOUT) === '1') return;
+            if (state.sessionMode === 'temp') return;
             const tok = e && e.detail && e.detail.token ? String(e.detail.token).trim() : '';
             if (!tok || tok === state.token) return;
             // 为网页端签发独立设备 token，避免网页退出时误注销油猴插件的 token
             const cloneRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/clone`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
-                body: JSON.stringify({ device_label: 'web-bridge' }),
+                body: JSON.stringify({
+                    device_label: 'web-bridge',
+                    session_mode: 'long',
+                    ttl_days: state.loginTtlDays || 30,
+                    remember_device: true,
+                }),
             }, 8000);
-            const finalTok = (cloneRes.ok && cloneRes.data && cloneRes.data.token) ? cloneRes.data.token : tok;
-            state.token = finalTok;
-            localStorage.setItem(STORAGE.TOKEN, finalTok);
+            if (!cloneRes.ok || !cloneRes.data || !cloneRes.data.token) return;
+            persistActiveToken(cloneRes.data.token, 'long');
+            if (cloneRes.data.trusted_device_token && cloneRes.data.verified_handle) {
+                saveTrustedDevice({
+                    account_id: cloneRes.data.account_id || '',
+                    handle: cloneRes.data.verified_handle,
+                    avatar: '',
+                    device_token: cloneRes.data.trusted_device_token,
+                });
+            }
             state.workspaceUpdatedAt = 0;
             refreshCloudData(true);
         });
