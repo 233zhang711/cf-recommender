@@ -2403,9 +2403,9 @@
 
         const donkAxes = extractDonkAxes(allTags, rating);
         const radar = buildDonkRadarSvg(donkAxes, tier, animate);
-        const topRank = Math.max(1, Math.round(100 - radar.avgPct));
-        const topWord = topRank <= 50 ? 'TOP' : '超越';
-        const topVal = topRank <= 50 ? `${topRank}%` : `${Math.round(radar.avgPct)}%`;
+        const avgPctRound = radar.avgPct >= 99 ? 99 : Math.max(1, Math.round(radar.avgPct));
+        const topWord = '超越';
+        const topVal = `${avgPctRound}%`;
 
         let shown = allTags.slice();
         if (state.diagFilter === 'core') shown = allTags.filter((t) => t.is_core);
@@ -3145,8 +3145,8 @@
                             <div class="vs-f-info">
                                 <div class="vs-f-handle cyan">${escapeHtml(dataB.username)}</div>
                                 <div class="vs-f-meta">
-                                    <span>AC ${Number(dataB.total_solved || 0).toLocaleString()}</span>
                                     <span class="vs-f-pill" style="color:${tierB.color};border:1px solid ${tierB.color}">${tierB.name} · ${ratingB}</span>
+                                    <span>AC ${Number(dataB.total_solved || 0).toLocaleString()}</span>
                                 </div>
                             </div>
                         </div>
