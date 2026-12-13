@@ -1,5 +1,5 @@
 [Unit]
-Description=CF-Recommender Empirical Tier Benchmark Sampler
+Description=CF-Recommender Monthly Empirical Tier Benchmark Sampler (300/tier, pure maxRating)
 After=network-online.target postgresql.service redis-server.service
 
 [Service]
@@ -7,6 +7,7 @@ Type=oneshot
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/cf-recommender
-ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/python /opt/cf-recommender/cloud_api/sample_tier_benchmarks.py --per-tier 40 --max-per-tier 300 --sleep 0.85
+TimeoutStartSec=14400
+ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/python /opt/cf-recommender/cloud_api/sample_tier_benchmarks.py --per-tier 300 --max-per-tier 300 --refresh-days 25 --sleep 0.60
 StandardOutput=journal
 StandardError=journal

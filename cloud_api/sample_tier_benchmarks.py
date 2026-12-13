@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Codeforces 同色段位真实抽样任务（离线/定时增量运行）
+Codeforces 同色段位真实抽样任务（支持每月定时全量刷新 + 严格 maxRating 纯度过滤）
 
-流程：
-1. 调用 Codeforces `user.ratedList?activeOnly=true` 拉取全站当前活跃选手列表，按 9 个官方颜色段位分桶；
-2. 每个段位按策略抽取未采样或最久未刷新的真实选手，拉取其完整提交记录 `user.status`；
-3. 用与网页端完全一致的时间衰减/去重逻辑构造 `client_profile`，请求本机 C++ bRPC `/HttpService/Profile` 算出完全同口径的各专题 `theta`；
-4. 写入 PostgreSQL `tier_samples`（支持断点续采、增量扩充，不丢失历史样本），并重算每个 `(tier_key, tag)` 的真实分位点 `P10 / P25 / P50 / P75 / P90 / P95 / P99 / mean` 写入 `tier_benchmarks`，同时清除 Redis 缓存。
+纯度规则：
+- 样本必须满足 `low <= rating < high` 且 `maxRating < high`（防止高分段掉分大佬或小号污染低分段分布）；
+- 优先从近 6 个月活跃选手（`activeOnly=true`）按分数段分层均匀抽样；
+- 若高分段（如 IM / GM / LGM）近 6 个月纯样本不足目标人数，自动从近 18 个月内上线过的非退役选手中补充；
+- 支持每月增量刷新：自动剔除历史样本中已升段/掉段/maxRating 超标的账号，优先补齐缺口并刷新超过 `--refresh-days` 天的旧样本。
 """
 
 import argparse
@@ -34,8 +34,10 @@ TIERS = [
     ("MS", 2100, 2300),
     ("IM", 2300, 2400),
     ("GM", 2400, 3000),
-    ("LGM", 3000, 5000),
+    ("LGM", 3000, 6000),
 ]
+
+TIER_BOUNDS = {k: (lo, hi) for k, lo, hi in TIERS}
 
 CORE_TAGS = [
     "dp",
@@ -73,6 +75,17 @@ def tier_of_rating(rating: int) -> str:
         if low <= rating < high:
             return key
     return "NB" if rating < 800 else "LGM"
+
+
+def is_pure_tier_member(tier_key: str, rating: int, max_rating: int) -> bool:
+    """严格要求当前 rating 与历史最高 maxRating 均不超过该段位上限，杜绝掉分干扰。"""
+    bounds = TIER_BOUNDS.get(tier_key)
+    if not bounds:
+        return False
+    low, high = bounds
+    if tier_key == "NB":
+        return 1 <= rating < high and 1 <= max_rating < high
+    return low <= rating < high and low <= max_rating < high
 
 
 def normalize_exact_title(title: str) -> str:
@@ -202,7 +215,7 @@ def fetch_json(url: str, timeout: int = 20, retries: int = 3) -> Optional[Dict[s
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "cf-recommender-sampler/1.1",
+                "User-Agent": "cf-recommender-sampler/1.2",
                 "Accept": "application/json",
                 "Accept-Encoding": "gzip",
             },
@@ -287,7 +300,6 @@ def rebuild_benchmarks(conn, redis_url: str, min_samples_per_tag: int = 8) -> in
         cur.execute("SELECT tier_key, tag_thetas_json FROM tier_samples")
         rows = cur.fetchall()
 
-    # tier_key -> tag -> list[float]
     buckets: Dict[str, Dict[str, List[float]]] = {}
     for tk, raw_json in rows:
         try:
@@ -357,13 +369,32 @@ def rebuild_benchmarks(conn, redis_url: str, min_samples_per_tag: int = 8) -> in
     return upserted
 
 
+def stratified_pick(pool: List[Tuple[str, int, int]], need: int) -> List[Tuple[str, int, int]]:
+    if need <= 0 or not pool:
+        return []
+    if len(pool) <= need:
+        out = list(pool)
+        random.shuffle(out)
+        return out
+    pool_sorted = sorted(pool, key=lambda x: x[1])
+    step = len(pool_sorted) / float(need)
+    picks: List[Tuple[str, int, int]] = []
+    for i in range(need):
+        lo = int(i * step)
+        hi = max(lo + 1, int((i + 1) * step))
+        picks.append(random.choice(pool_sorted[lo:hi]))
+    random.shuffle(picks)
+    return picks
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sample real Codeforces users per color tier and compute empirical tag theta percentiles")
+    parser = argparse.ArgumentParser(description="Sample pure Codeforces users per color tier (rating & maxRating in tier)")
     parser.add_argument("--env-file", default="/opt/cf-recommender/.env")
     parser.add_argument("--brpc-url", default="http://127.0.0.1/HttpService/Profile")
-    parser.add_argument("--per-tier", type=int, default=35, help="New users to sample per tier in this run")
-    parser.add_argument("--max-per-tier", type=int, default=300, help="Target cap of stored samples per tier")
-    parser.add_argument("--sleep", type=float, default=0.75, help="Seconds to sleep between CF user.status calls")
+    parser.add_argument("--per-tier", type=int, default=300, help="Max users to sample/refresh per tier in this run")
+    parser.add_argument("--max-per-tier", type=int, default=300, help="Target stored sample cap per tier")
+    parser.add_argument("--refresh-days", type=int, default=25, help="Refresh existing samples older than N days")
+    parser.add_argument("--sleep", type=float, default=0.60, help="Seconds to sleep between CF user.status calls")
     parser.add_argument("--seed", type=int, default=0, help="Optional random seed")
     parser.add_argument("--rebuild-only", action="store_true", help="Only recompute tier_benchmarks from existing tier_samples")
     args = parser.parse_args()
@@ -379,66 +410,154 @@ def main() -> int:
         random.seed(args.seed)
 
     with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE tier_samples ADD COLUMN IF NOT EXISTS max_rating INT NOT NULL DEFAULT 0")
+
         if args.rebuild_only:
             cnt = rebuild_benchmarks(conn, redis_url)
             print(f"[sampler] Rebuilt {cnt} benchmark rows from existing samples.")
             return 0
 
-        # 读取已有样本
-        with conn.cursor() as cur:
-            cur.execute("SELECT handle_lower, tier_key FROM tier_samples")
-            existing = {str(r[0]): str(r[1]) for r in cur.fetchall()}
-
-        tier_existing_counts: Dict[str, int] = {}
-        for tk in existing.values():
-            tier_existing_counts[tk] = tier_existing_counts.get(tk, 0) + 1
-
+        # 1. 拉取活跃 ratedList（6 个月活跃）
         print("[sampler] Fetching Codeforces active ratedList...", flush=True)
-        rl = fetch_json("https://codeforces.com/api/user.ratedList?activeOnly=true&includeRetired=false", timeout=45, retries=3)
-        if not rl or rl.get("status") != "OK" or not isinstance(rl.get("result"), list):
-            print("[sampler] ERROR: failed to fetch user.ratedList", file=sys.stderr)
+        rl_active = fetch_json(
+            "https://codeforces.com/api/user.ratedList?activeOnly=true&includeRetired=false",
+            timeout=45,
+            retries=3,
+        )
+        if not rl_active or rl_active.get("status") != "OK" or not isinstance(rl_active.get("result"), list):
+            print("[sampler] ERROR: failed to fetch active user.ratedList", file=sys.stderr)
             return 2
 
-        users_by_tier: Dict[str, List[Tuple[str, int]]] = {k: [] for k, _, _ in TIERS}
-        for u in rl["result"]:
+        live_user_map: Dict[str, Tuple[str, int, int]] = {}
+        active_by_tier: Dict[str, List[Tuple[str, int, int]]] = {k: [] for k, _, _ in TIERS}
+        active_handles_lower: set = set()
+
+        for u in rl_active["result"]:
             if not isinstance(u, dict):
                 continue
             handle = str(u.get("handle") or "").strip()
             rating = int(u.get("rating") or 0)
+            max_rating = int(u.get("maxRating") or rating)
             if not handle or rating <= 0:
                 continue
+            hl = handle.lower()
+            live_user_map[hl] = (handle, rating, max_rating)
             tk = tier_of_rating(rating)
-            if handle.lower() in existing:
-                continue
-            users_by_tier[tk].append((handle, rating))
+            if is_pure_tier_member(tk, rating, max_rating):
+                active_by_tier[tk].append((handle, rating, max_rating))
+                active_handles_lower.add(hl)
 
-        # 每个段位按分层均匀抽样（避免全扎在段位边界）
-        selected_queue: List[Tuple[str, str, int]] = []
+        # 若任意段位纯活跃人数不足 max_per_tier，再拉全量非退役 ratedList 补充（仅取近 18 个月内上线过的选手）
+        short_tiers = {tk for tk, lst in active_by_tier.items() if len(lst) < args.max_per_tier}
+        fallback_by_tier: Dict[str, List[Tuple[str, int, int]]] = {k: [] for k, _, _ in TIERS}
+        if short_tiers:
+            print(f"[sampler] High/sparse tiers {sorted(short_tiers)} need fallback pool; fetching extended ratedList...", flush=True)
+            rl_all = fetch_json(
+                "https://codeforces.com/api/user.ratedList?activeOnly=false&includeRetired=false",
+                timeout=90,
+                retries=2,
+            )
+            if rl_all and rl_all.get("status") == "OK" and isinstance(rl_all.get("result"), list):
+                cutoff_online = int(time.time()) - 18 * 30 * 86400
+                for u in rl_all["result"]:
+                    if not isinstance(u, dict):
+                        continue
+                    handle = str(u.get("handle") or "").strip()
+                    rating = int(u.get("rating") or 0)
+                    max_rating = int(u.get("maxRating") or rating)
+                    last_online = int(u.get("lastOnlineTimeSeconds") or 0)
+                    if not handle or rating <= 0:
+                        continue
+                    hl = handle.lower()
+                    if hl not in live_user_map:
+                        live_user_map[hl] = (handle, rating, max_rating)
+                    tk = tier_of_rating(rating)
+                    if tk in short_tiers and last_online >= cutoff_online and is_pure_tier_member(tk, rating, max_rating):
+                        if hl not in active_handles_lower:
+                            fallback_by_tier[tk].append((handle, rating, max_rating))
+
+        # 2. 清理历史样本中 maxRating 超标或已换段的污染样本，并回填合法样本的 max_rating
+        now_ts = int(time.time())
+        refresh_cutoff = now_ts - max(1, args.refresh_days) * 86400
+        with conn.cursor() as cur:
+            cur.execute("SELECT handle_lower, tier_key, rating, max_rating, EXTRACT(EPOCH FROM sampled_at)::BIGINT FROM tier_samples")
+            existing_rows = cur.fetchall()
+
+        purged = 0
+        kept_fresh: Dict[str, set] = {k: set() for k, _, _ in TIERS}
+        stale_queue_by_tier: Dict[str, List[Tuple[str, int, int]]] = {k: [] for k, _, _ in TIERS}
+
+        with conn.cursor() as cur:
+            for hl, tk, old_r, old_mr, sampled_ts in existing_rows:
+                hl = str(hl)
+                tk = str(tk)
+                live = live_user_map.get(hl)
+                if live:
+                    h_live, r_live, mr_live = live
+                    if not is_pure_tier_member(tk, r_live, mr_live):
+                        cur.execute("DELETE FROM tier_samples WHERE handle_lower = %s", (hl,))
+                        purged += 1
+                        continue
+                    if int(old_mr or 0) != mr_live or int(old_r or 0) != r_live:
+                        cur.execute(
+                            "UPDATE tier_samples SET rating = %s, max_rating = %s WHERE handle_lower = %s",
+                            (r_live, mr_live, hl),
+                        )
+                    if int(sampled_ts or 0) < refresh_cutoff:
+                        stale_queue_by_tier[tk].append((h_live, r_live, mr_live))
+                    else:
+                        kept_fresh[tk].add(hl)
+                else:
+                    # 未出现在当前非退役榜单中，若无 max_rating 记录则清理以保证纯度
+                    if int(old_mr or 0) <= 0 or not is_pure_tier_member(tk, int(old_r or 0), int(old_mr or 0)):
+                        cur.execute("DELETE FROM tier_samples WHERE handle_lower = %s", (hl,))
+                        purged += 1
+                    else:
+                        kept_fresh[tk].add(hl)
+
+        if purged > 0:
+            bm_after_purge = rebuild_benchmarks(conn, redis_url)
+            print(f"[sampler] Purged {purged} impure/tier-drifted samples (rebuilt {bm_after_purge} benchmarks).", flush=True)
+
+        # 3. 为每个段位规划采样队列：先补足缺口至 max_per_tier，再刷新过期样本
+        by_tk: Dict[str, List[Tuple[str, str, int, int]]] = {}
         for tk, _, _ in TIERS:
-            pool = users_by_tier[tk]
-            cur_cnt = tier_existing_counts.get(tk, 0)
-            need = min(args.per_tier, max(0, args.max_per_tier - cur_cnt), len(pool))
-            if need <= 0:
-                print(f"[sampler] Tier {tk}: already has {cur_cnt}/{args.max_per_tier} samples, skipping.", flush=True)
-                continue
-            pool.sort(key=lambda x: x[1])
-            # 按 rating 排序后分成 need 个等宽切片，每个切片随机取 1 人，保证覆盖段位低/中/高
-            step = len(pool) / float(need)
-            picks: List[Tuple[str, int]] = []
-            for i in range(need):
-                lo = int(i * step)
-                hi = max(lo + 1, int((i + 1) * step))
-                picks.append(random.choice(pool[lo:hi]))
-            random.shuffle(picks)
-            for h, r in picks:
-                selected_queue.append((tk, h, r))
-            print(f"[sampler] Tier {tk}: pool={len(pool)}, existing={cur_cnt}, queued={len(picks)}", flush=True)
+            fresh_set = kept_fresh[tk]
+            stale_list = stale_queue_by_tier[tk]
+            stale_set = {x[0].lower() for x in stale_list}
+            exclude_set = fresh_set | stale_set
 
-        # 交错各段位采样，这样即使中途提前看效果，所有 9 个段位也都同步增长！
-        by_tk: Dict[str, List[Tuple[str, str, int]]] = {}
-        for item in selected_queue:
-            by_tk.setdefault(item[0], []).append(item)
-        interleaved: List[Tuple[str, str, int]] = []
+            primary_candidates = [u for u in active_by_tier[tk] if u[0].lower() not in exclude_set]
+            extra_candidates = [u for u in fallback_by_tier[tk] if u[0].lower() not in exclude_set]
+
+            cur_total = len(fresh_set) + len(stale_list)
+            need_new = max(0, args.max_per_tier - cur_total)
+            picked: List[Tuple[str, int, int]] = []
+
+            if need_new > 0:
+                p1 = stratified_pick(primary_candidates, min(need_new, args.per_tier))
+                picked.extend(p1)
+                rem = min(need_new, args.per_tier) - len(picked)
+                if rem > 0 and extra_candidates:
+                    picked.extend(stratified_pick(extra_candidates, rem))
+
+            # 剩余额度用于刷新超过 refresh-days 天的旧样本
+            rem_budget = max(0, args.per_tier - len(picked))
+            if rem_budget > 0 and stale_list:
+                picked.extend(stale_list[:rem_budget])
+
+            if picked:
+                by_tk[tk] = [(tk, h, r, mr) for (h, r, mr) in picked]
+
+            print(
+                f"[sampler] Tier {tk}: pure_active={len(active_by_tier[tk])}, fallback={len(fallback_by_tier[tk])}, "
+                f"kept_fresh={len(fresh_set)}, stale={len(stale_list)}, queued={len(picked)}",
+                flush=True,
+            )
+
+        # 交错各段位采样，保证全 9 段位同步扩充
+        interleaved: List[Tuple[str, str, int, int]] = []
         max_len = max((len(v) for v in by_tk.values()), default=0)
         for i in range(max_len):
             for tk, _, _ in TIERS:
@@ -447,16 +566,16 @@ def main() -> int:
                     interleaved.append(lst[i])
 
         total_q = len(interleaved)
-        print(f"[sampler] Starting sampling {total_q} active CF users across {len(by_tk)} tiers...", flush=True)
+        print(f"[sampler] Starting pure sampling of {total_q} CF users across {len(by_tk)} tiers...", flush=True)
         sampled_ok = 0
         skipped_low = 0
         failed_api = 0
         t0 = time.time()
 
-        for idx, (tk, handle, rating) in enumerate(interleaved, 1):
+        for idx, (tk, handle, rating, max_rating) in enumerate(interleaved, 1):
             st = fetch_json(
                 f"https://codeforces.com/api/user.status?handle={urllib.parse.quote(handle)}&from=1&count=3000",
-                timeout=18,
+                timeout=20,
                 retries=2,
             )
             if not st or st.get("status") != "OK" or not isinstance(st.get("result"), list):
@@ -495,22 +614,22 @@ def main() -> int:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO tier_samples (handle_lower, handle, tier_key, rating, total_solved, tag_thetas_json, sampled_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                    INSERT INTO tier_samples (handle_lower, handle, tier_key, rating, max_rating, total_solved, tag_thetas_json, sampled_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
                     ON CONFLICT (handle_lower) DO UPDATE SET
                         handle = EXCLUDED.handle,
                         tier_key = EXCLUDED.tier_key,
                         rating = EXCLUDED.rating,
+                        max_rating = EXCLUDED.max_rating,
                         total_solved = EXCLUDED.total_solved,
                         tag_thetas_json = EXCLUDED.tag_thetas_json,
                         sampled_at = NOW()
                     """,
-                    (handle.lower(), handle, tk, rating, total_solved, json.dumps(tag_thetas, ensure_ascii=False)),
+                    (handle.lower(), handle, tk, rating, max_rating, total_solved, json.dumps(tag_thetas, ensure_ascii=False)),
                 )
             sampled_ok += 1
 
-            # 每 30 个样本增量刷新一次基准表，随时可见最新进度
-            if sampled_ok % 30 == 0:
+            if sampled_ok % 45 == 0:
                 bm_cnt = rebuild_benchmarks(conn, redis_url)
                 elapsed = int(time.time() - t0)
                 print(

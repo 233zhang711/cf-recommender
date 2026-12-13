@@ -1,9 +1,9 @@
 [Unit]
-Description=Weekly Codeforces Tier Benchmark Sampling Timer
+Description=Monthly Codeforces Tier Benchmark Sampling Timer (1st of every month)
 
 [Timer]
-OnCalendar=Sun *-*-* 03:30:00
-RandomizedDelaySec=600
+OnCalendar=*-*-01 03:30:00
+RandomizedDelaySec=1800
 Persistent=true
 
 [Install]

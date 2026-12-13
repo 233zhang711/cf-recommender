@@ -158,10 +158,13 @@ def init_schema() -> None:
                     handle TEXT NOT NULL,
                     tier_key TEXT NOT NULL,
                     rating INT NOT NULL,
+                    max_rating INT NOT NULL DEFAULT 0,
                     total_solved INT NOT NULL DEFAULT 0,
                     tag_thetas_json TEXT NOT NULL DEFAULT '{}',
                     sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE tier_samples ADD COLUMN IF NOT EXISTS max_rating INT NOT NULL DEFAULT 0;
 
                 CREATE INDEX IF NOT EXISTS idx_tier_samples_tier_key
                     ON tier_samples (tier_key, sampled_at DESC);
