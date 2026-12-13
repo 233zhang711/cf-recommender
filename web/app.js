@@ -5595,9 +5595,11 @@
                 const mr = data.my_rating;
                 const games = mr.wins + mr.losses + mr.draws;
                 const wr = games > 0 ? Math.round((mr.wins / games) * 100) : 0;
-                const avHtml = mr.avatar
-                    ? `<img class="duel-my-av" src="${escapeHtml(normalizeAvatar(mr.avatar))}" alt="">`
-                    : `<span class="duel-my-av">${escapeHtml((mr.handle || 'CF').slice(0, 2).toUpperCase())}</span>`;
+                const cachedInfo = mr.handle ? state.cfInfoCache.get(mr.handle.toLowerCase()) : null;
+                const resolvedAvatar = mr.avatar || (cachedInfo && cachedInfo.data && cachedInfo.data.avatar) || '';
+                const avHtml = resolvedAvatar
+                    ? `<img class="duel-my-av" id="duelMyAvEl" src="${escapeHtml(normalizeAvatar(resolvedAvatar))}" alt="">`
+                    : `<span class="duel-my-av" id="duelMyAvEl">${escapeHtml((mr.handle || 'CF').slice(0, 2).toUpperCase())}</span>`;
                 const streakTxt = mr.streak > 0 ? `🔥 ${mr.streak} 连胜` : (mr.streak < 0 ? `${Math.abs(mr.streak)} 连败` : '—');
                 const tierColor = (mr.tier && mr.tier.color) || '#2dd4bf';
                 const tierName = (mr.tier && mr.tier.name) || '青名 Specialist';
@@ -5628,6 +5630,20 @@
                         </div>
                     </div>
                 `;
+                if (!resolvedAvatar && mr.handle) {
+                    fetchCfUserInfo(mr.handle).then((info) => {
+                        if (!info || !info.avatar) return;
+                        const slot = $('duelMyAvEl');
+                        if (slot && slot.tagName !== 'IMG') {
+                            const img = document.createElement('img');
+                            img.className = 'duel-my-av';
+                            img.id = 'duelMyAvEl';
+                            img.src = normalizeAvatar(info.avatar);
+                            img.alt = '';
+                            slot.replaceWith(img);
+                        }
+                    });
+                }
             } else {
                 myCard.innerHTML = `
                     <div class="banner-strip" style="margin-bottom:14px">
