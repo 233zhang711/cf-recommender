@@ -10,6 +10,7 @@
         ACTIVE_ROOM: 'cfrec_web_active_room_v1',
         HIDE_TAGS: 'cfrec_web_hide_tags_v1',
         THEME: 'cfrec_web_theme_v7',
+        SESSION: 'cfrec_web_session_v1',
     };
 
     const ICONS = {
@@ -41,6 +42,7 @@
     ];
 
     const VIEW_TITLES = {
+        home: '主页',
         personal: '个人推题',
         upsolve: '赛后补题',
         team: '团队模拟赛',
@@ -50,7 +52,7 @@
     };
 
     const state = {
-        tab: 'personal',
+        tab: 'home',
         theme: localStorage.getItem(STORAGE.THEME) || 'dark',
         token: localStorage.getItem(STORAGE.TOKEN) || '',
         account: {
@@ -65,6 +67,7 @@
         diffMode: 'moderate',
         count: 6,
         teamCount: 6,
+        minContestId: '0',
         excludeInteractive: false,
         hideTags: localStorage.getItem(STORAGE.HIDE_TAGS) === '1',
         tagsDrawerOpen: false,
@@ -83,7 +86,10 @@
         upsolveItems: [],
         teamItems: [],
         similarItems: [],
+        similarPid: '',
         profileData: null,
+        profileHandle: '',
+        activeUserInfo: null,
         solvedSet: new Set(),
         attemptedSet: new Set(),
         cfInfoCache: new Map(),
@@ -101,6 +107,93 @@
 
     function saveJson(key, val) {
         try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+    }
+
+    function saveSessionState() {
+        const snapshot = {
+            tab: state.tab,
+            diffMode: state.diffMode,
+            count: state.count,
+            teamCount: state.teamCount,
+            minContestId: $('minContestSelect') ? String($('minContestSelect').value || '0') : state.minContestId,
+            excludeInteractive: state.excludeInteractive,
+            selectedTags: Array.from(state.selectedTags),
+            personalItems: Array.isArray(state.personalItems) ? state.personalItems : [],
+            personalRating: state.personalRating,
+            upsolveItems: Array.isArray(state.upsolveItems) ? state.upsolveItems : [],
+            teamItems: Array.isArray(state.teamItems) ? state.teamItems : [],
+            similarItems: Array.isArray(state.similarItems) ? state.similarItems : [],
+            similarPid: state.similarPid || '',
+            profileData: state.profileData || null,
+            profileHandle: state.profileHandle || '',
+            activeUserInfo: state.activeUserInfo || null,
+            solvedIds: Array.from(state.solvedSet).slice(0, 4000),
+            attemptedIds: Array.from(state.attemptedSet).slice(0, 1000),
+        };
+        saveJson(STORAGE.SESSION, snapshot);
+    }
+
+    function applySegmentedActive(containerId, val) {
+        const wrap = $(containerId);
+        if (!wrap) return;
+        const target = String(val);
+        const opts = Array.from(wrap.querySelectorAll('.seg-opt'));
+        if (!opts.some((b) => b.dataset.val === target)) return;
+        opts.forEach((b) => b.classList.toggle('active', b.dataset.val === target));
+        syncSegSlider(wrap);
+    }
+
+    function renderActiveUserPill() {
+        const pill = $('activeUserPill');
+        if (!pill) return;
+        const u = state.activeUserInfo;
+        if (u && u.handle) {
+            pill.hidden = false;
+            pill.innerHTML = `<img src="${escapeHtml(normalizeAvatar(u.avatar))}" alt="">${formatCfHandleHtml(u.handle, u.rating)}<span class="num" style="color:var(--ink-3)">${u.rating || '—'}</span>`;
+        } else {
+            pill.hidden = true;
+        }
+    }
+
+    function restoreSessionState() {
+        const saved = loadJson(STORAGE.SESSION, null);
+        if (!saved || typeof saved !== 'object') return;
+        if (saved.tab && VIEW_TITLES[saved.tab]) state.tab = saved.tab;
+        if (['easy', 'moderate', 'hard'].includes(saved.diffMode)) state.diffMode = saved.diffMode;
+        if ([4, 6, 8, 10].includes(Number(saved.count))) state.count = Number(saved.count);
+        if ([4, 6, 8, 10].includes(Number(saved.teamCount))) state.teamCount = Number(saved.teamCount);
+        if (saved.minContestId != null) {
+            state.minContestId = String(saved.minContestId);
+            if ($('minContestSelect')) $('minContestSelect').value = state.minContestId;
+        }
+        state.excludeInteractive = Boolean(saved.excludeInteractive);
+        if ($('btnToggleInteractive')) $('btnToggleInteractive').classList.toggle('active', state.excludeInteractive);
+        if (Array.isArray(saved.selectedTags)) {
+            state.selectedTags = new Set(saved.selectedTags);
+            saved.selectedTags.forEach((t) => { if (t && !POPULAR_TAGS.includes(t)) POPULAR_TAGS.push(t); });
+        }
+        if (Array.isArray(saved.personalItems)) state.personalItems = saved.personalItems;
+        if (Number(saved.personalRating) > 0) state.personalRating = Number(saved.personalRating);
+        if (Array.isArray(saved.upsolveItems)) state.upsolveItems = saved.upsolveItems;
+        if (Array.isArray(saved.teamItems)) state.teamItems = saved.teamItems;
+        if (Array.isArray(saved.similarItems)) state.similarItems = saved.similarItems;
+        if (typeof saved.similarPid === 'string') {
+            state.similarPid = saved.similarPid;
+            if ($('similarPidInput') && saved.similarPid) $('similarPidInput').value = saved.similarPid;
+        }
+        if (saved.profileData && Array.isArray(saved.profileData.tags)) state.profileData = saved.profileData;
+        if (typeof saved.profileHandle === 'string') {
+            state.profileHandle = saved.profileHandle;
+            if ($('profileHandleInput') && saved.profileHandle) $('profileHandleInput').value = saved.profileHandle;
+        }
+        if (saved.activeUserInfo && saved.activeUserInfo.handle) state.activeUserInfo = saved.activeUserInfo;
+        if (Array.isArray(saved.solvedIds)) state.solvedSet = new Set(saved.solvedIds);
+        if (Array.isArray(saved.attemptedIds)) state.attemptedSet = new Set(saved.attemptedIds);
+
+        applySegmentedActive('diffModeSeg', state.diffMode);
+        applySegmentedActive('countSeg', state.count);
+        applySegmentedActive('teamCountSeg', state.teamCount);
+        renderActiveUserPill();
     }
 
     function escapeHtml(str) {
@@ -555,7 +648,8 @@
         $('sidebarOverlay').hidden = true;
     }
 
-    function switchTab(tabName) {
+    function switchTab(tabName, opts = {}) {
+        if (!VIEW_TITLES[tabName]) tabName = 'home';
         state.tab = tabName;
         closeMobileSidebar();
 
@@ -563,9 +657,10 @@
             btn.classList.toggle('active', btn.dataset.tab === tabName);
         });
         syncNavSlider();
-        $('topViewTitle').textContent = VIEW_TITLES[tabName] || '个人推题';
+        $('topViewTitle').textContent = VIEW_TITLES[tabName] || '主页';
 
         const showPersonal = tabName === 'personal' || tabName === 'upsolve';
+        $('homeSection').hidden = tabName !== 'home';
         $('personalSection').hidden = !showPersonal;
         $('teamSection').hidden = tabName !== 'team';
         $('similarSection').hidden = tabName !== 'similar';
@@ -580,7 +675,9 @@
         }
         refreshAllSegSliders();
 
-        if (showPersonal) {
+        if (tabName === 'home') {
+            renderHomeView();
+        } else if (showPersonal) {
             $('personalHeading').textContent = tabName === 'upsolve' ? '赛后补题' : '个人推题';
             $('personalSub').textContent = tabName === 'upsolve'
                 ? '从你最近打过的比赛里，挑出还没过、最值得补的题。'
@@ -591,11 +688,15 @@
             renderTeamView();
         } else if (tabName === 'bookmarks') {
             renderBookmarksView();
-        } else if (tabName === 'profile' && !state.profileData) {
-            renderProfileEmpty();
-        } else if (tabName === 'similar' && !state.similarItems.length) {
-            renderSimilarEmpty();
+        } else if (tabName === 'profile') {
+            if (state.profileData) renderProfileData(state.profileData, false);
+            else renderProfileEmpty();
+        } else if (tabName === 'similar') {
+            if (state.similarItems.length) renderProblemSheet($('similarList'), state.similarItems, { forceShowTags: true });
+            else renderSimilarEmpty();
         }
+
+        if (!opts.skipSave) saveSessionState();
     }
 
     function syncHandleInputs() {
@@ -655,6 +756,7 @@
                 if (state.selectedTags.has(tag)) state.selectedTags.delete(tag);
                 else state.selectedTags.add(tag);
                 renderTagChips();
+                saveSessionState();
             });
         });
         const cnt = state.selectedTags.size;
@@ -815,9 +917,8 @@
             ]);
             if (uInfo) {
                 rating = uInfo.rating > 0 ? uInfo.rating : 1100;
-                const pill = $('activeUserPill');
-                pill.hidden = false;
-                pill.innerHTML = `<img src="${escapeHtml(uInfo.avatar)}" alt="">${formatCfHandleHtml(uInfo.handle, uInfo.rating)}<span class="num" style="color:var(--ink-3)">${uInfo.rating || '—'}</span>`;
+                state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
+                renderActiveUserPill();
             }
             if (cfProf) {
                 clientProfile = cfProf.profile;
@@ -825,7 +926,8 @@
                 state.attemptedSet = cfProf.attemptedSet;
             }
         } else {
-            $('activeUserPill').hidden = true;
+            state.activeUserInfo = null;
+            renderActiveUserPill();
             state.solvedSet = new Set();
             state.attemptedSet = new Set();
         }
@@ -853,7 +955,255 @@
         if (isUpsolve) state.upsolveItems = res.data.feedList;
         else state.personalItems = res.data.feedList;
         state.personalRating = res.data.rating || rating;
+        saveSessionState();
         renderPersonalList();
+    }
+
+    function renderHomeView() {
+        const root = $('homeBentoRoot');
+        if (!root) return;
+
+        const who = (state.account && state.account.verified_handle) || (state.activeUserInfo && state.activeUserInfo.handle) || '';
+        const greetEl = $('homeGreeting');
+        if (greetEl) greetEl.textContent = who ? `欢迎回来，${who}` : '今天想刷点什么？';
+
+        const resumeBtn = $('btnHomeResume');
+        if (resumeBtn) {
+            const hasSaved = state.personalItems.length > 0;
+            resumeBtn.hidden = !hasSaved;
+            if (hasSaved) $('homeResumeText').textContent = `继续上次题单（${state.personalItems.length} 题）`;
+        }
+
+        const cNewbie = getCfRatingColor(900);
+        const cPupil = getCfRatingColor(1200);
+        const cSpec = getCfRatingColor(1450);
+        const cExpert = getCfRatingColor(1600);
+        const cCm = getCfRatingColor(2000);
+        const cMaster = getCfRatingColor(2200);
+        const cIm = getCfRatingColor(2350);
+        const cLgm = getCfRatingColor(3600);
+
+        const specBins = [
+            { r: 800, h: 36, c: cNewbie },
+            { r: 1000, h: 48, c: cNewbie },
+            { r: 1200, h: 66, c: cPupil },
+            { r: 1300, h: 74, c: cPupil },
+            { r: 1400, h: 84, c: cSpec },
+            { r: 1500, h: 90, c: cSpec },
+            { r: 1600, h: 96, c: cExpert },
+            { r: 1700, h: 92, c: cExpert },
+            { r: 1800, h: 86, c: cExpert },
+            { r: 1900, h: 78, c: cCm },
+            { r: 2000, h: 72, c: cCm },
+            { r: 2100, h: 62, c: cMaster },
+            { r: 2300, h: 52, c: cIm },
+            { r: 2600, h: 44, c: cLgm },
+            { r: 3000, h: 36, c: cLgm },
+            { r: 3500, h: 28, c: cLgm },
+        ];
+
+        const tierRanges = {
+            '1200': { from: 2, to: 5, left: '12.5%', width: '25%', col: cPupil, label: '1100 – 1400 · Pupil 区间' },
+            '1600': { from: 5, to: 9, left: '31.25%', width: '31.25%', col: cExpert, label: '1500 – 1850 · Expert 区间' },
+            '2000': { from: 9, to: 12, left: '56.25%', width: '25%', col: cCm, label: '1900 – 2200 · CM 区间' },
+            'jiangly': { from: 13, to: 15, left: '81.25%', width: '18.75%', col: cLgm, label: '3000 – 3800+ · LGM 区间' },
+        };
+
+        const defRange = tierRanges['1600'];
+        const barsHtml = specBins.map((b, i) => {
+            const lit = i >= defRange.from && i <= defRange.to ? ' lit' : '';
+            return `<span class="spec-bar${lit}" data-idx="${i}" style="--h:${b.h}%;--c:${b.c}"></span>`;
+        }).join('');
+
+        const dark = state.theme === 'dark';
+        const miniGrid = dark ? 'rgba(255,255,255,0.1)' : 'rgba(29,29,31,0.1)';
+        const miniBase = dark ? 'rgba(255,255,255,0.3)' : 'rgba(29,29,31,0.28)';
+
+        root.innerHTML = `
+            <div class="bento-launchpad">
+                <div class="bento-card bento-featured" style="--bi:0">
+                    <div>
+                        <div class="bento-head-row">
+                            <span class="bento-ico-well" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 5.6L19.5 10.5l-4.9 3.6 1.8 5.9L12 16.5 7.6 20l1.8-5.9-4.9-3.6 5.7-1.9L12 3z"/></svg>
+                            </span>
+                            <span class="bento-tag">快速开始</span>
+                        </div>
+                        <h2 class="bento-title">选个分段直接开始刷</h2>
+                        <p class="bento-desc">不用登录就能先试一套题；填上你的 CF 用户名后，会自动跳过已经 AC 的题和同题的不同版本。</p>
+                    </div>
+
+                    <div class="spectrum-panel">
+                        <div class="spectrum-top">
+                            <span>CF 题库难度分布</span>
+                            <span class="spectrum-readout" id="spectrumReadout" style="color:${defRange.col}">${defRange.label}</span>
+                        </div>
+                        <div class="spectrum-bars" id="spectrumBars">${barsHtml}</div>
+                        <div class="spectrum-ruler">
+                            <span class="spectrum-focus" id="spectrumFocus" style="left:${defRange.left};width:${defRange.width};background:${defRange.col}"></span>
+                        </div>
+                        <div class="spectrum-ticks">
+                            <span>800</span><span>1200</span><span>1600</span><span>2000</span><span>2400</span><span>3500+</span>
+                        </div>
+                    </div>
+
+                    <div class="tier-grid">
+                        <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:${cPupil}" type="button">
+                            <span class="tier-tile-left">
+                                <span class="tier-dot"></span>
+                                <span><span class="tier-name">Pupil 夯实</span><span class="tier-sub">基础思维与实现</span></span>
+                            </span>
+                            <span class="tier-num">1200</span>
+                        </button>
+                        <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:${cExpert}" type="button">
+                            <span class="tier-tile-left">
+                                <span class="tier-dot"></span>
+                                <span><span class="tier-name">Expert 冲刺</span><span class="tier-sub">Div.2 C/D 进阶</span></span>
+                            </span>
+                            <span class="tier-num">1600</span>
+                        </button>
+                        <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:${cCm}" type="button">
+                            <span class="tier-tile-left">
+                                <span class="tier-dot"></span>
+                                <span><span class="tier-name">CM 紫名突破</span><span class="tier-sub">高频 DP / 图论</span></span>
+                            </span>
+                            <span class="tier-num">2000</span>
+                        </button>
+                        <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:${cLgm}" type="button">
+                            <span class="tier-tile-left">
+                                <span class="tier-dot"></span>
+                                <span><span class="tier-name">LGM 视角</span><span class="tier-sub">试看 jiangly</span></span>
+                            </span>
+                            <span class="tier-num">3600+</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bento-card clickable" style="--bi:1" id="bentoGotoProfile">
+                    <div>
+                        <div class="bento-head-row">
+                            <span class="bento-ico-well warm" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/></svg>
+                            </span>
+                            <span class="bento-tag">能力诊断</span>
+                        </div>
+                        <h3 class="bento-title">专题强弱分析</h3>
+                        <p class="bento-desc">看看哪些算法专题拖了后腿，点一下薄弱标签就能直接刷。</p>
+                    </div>
+                    <div class="mini-diag-stage" aria-hidden="true">
+                        <svg class="mini-radar-svg" width="74" height="74" viewBox="0 0 84 84">
+                            <polygon points="42,10 64.6,19.4 74,42 64.6,64.6 42,74 19.4,64.6 10,42 19.4,19.4" fill="none" stroke="${miniGrid}" stroke-width="1"/>
+                            <polygon points="42,22 56.1,27.9 62,42 56.1,56.1 42,62 27.9,56.1 22,42 27.9,27.9" fill="none" stroke="${miniBase}" stroke-dasharray="2.5 2.5" stroke-width="1"/>
+                            <polygon class="mini-radar-poly" points="42,14 58,26 67,42 54,59 42,67 25,57 18,42 29,24" fill="${cLgm}" fill-opacity="0.2" stroke="${cLgm}" stroke-width="1.6"/>
+                            <circle cx="42" cy="14" r="2" fill="${cLgm}"/>
+                            <circle cx="67" cy="42" r="2" fill="${cLgm}"/>
+                            <circle cx="42" cy="67" r="2" fill="${cLgm}"/>
+                            <circle cx="18" cy="42" r="2" fill="${cLgm}"/>
+                        </svg>
+                        <div class="mini-dv-list">
+                            <div class="mini-dv-item">
+                                <span class="mini-dv-name">dp</span>
+                                <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:42%;background:var(--ok)"></span></span>
+                                <span class="mini-dv-val" style="color:var(--ok)">+126</span>
+                            </div>
+                            <div class="mini-dv-item">
+                                <span class="mini-dv-name">math</span>
+                                <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:30%;background:var(--ok)"></span></span>
+                                <span class="mini-dv-val" style="color:var(--ok)">+87</span>
+                            </div>
+                            <div class="mini-dv-item">
+                                <span class="mini-dv-name">strings</span>
+                                <span class="mini-dv-track"><span class="mini-dv-bar" style="left:16%;width:34%;background:${cLgm}"></span></span>
+                                <span class="mini-dv-val" style="color:${cLgm}">-219</span>
+                            </div>
+                            <div class="mini-dv-item">
+                                <span class="mini-dv-name">sort</span>
+                                <span class="mini-dv-track"><span class="mini-dv-bar" style="left:8%;width:42%;background:${cLgm}"></span></span>
+                                <span class="mini-dv-val" style="color:${cLgm}">-337</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="bento-preview-bar">
+                        <span>拿 jiangly 试看一眼</span>
+                        <span class="go-ico">${ICONS.arrow}</span>
+                    </div>
+                </div>
+
+                <div class="bento-card clickable" style="--bi:2" id="bentoGotoTeam">
+                    <div>
+                        <div class="bento-head-row">
+                            <span class="bento-ico-well ok" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
+                            </span>
+                            <span class="bento-tag">团队模拟赛</span>
+                        </div>
+                        <h3 class="bento-title">和队友开场模拟赛</h3>
+                        <p class="bento-desc">按各自水平拼一套题，发个房间链接，队友不用装插件点开就能一起打。</p>
+                    </div>
+                    <div class="mini-team-stage" aria-hidden="true">
+                        <div class="mini-room-bar">
+                            <span class="mini-room-id"><span class="mini-live-dot"></span>ROOM #K8M4Q2</span>
+                            <span class="mini-room-clock">01:42:18</span>
+                        </div>
+                        <div class="mini-board-cells">
+                            <span class="mini-cell ac" style="--ci:0">A ✓</span>
+                            <span class="mini-cell ac" style="--ci:1">B ✓</span>
+                            <span class="mini-cell fb" style="--ci:2">C ★</span>
+                            <span class="mini-cell ac" style="--ci:3">D ✓</span>
+                            <span class="mini-cell att" style="--ci:4">E ·</span>
+                            <span class="mini-cell" style="--ci:5">F</span>
+                        </div>
+                    </div>
+                    <div class="bento-preview-bar">
+                        <span class="bento-mini-code">2H 模拟赛</span>
+                        <span class="go-ico">${ICONS.arrow}</span>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const updateSpectrum = (key) => {
+            const cfg = tierRanges[key];
+            if (!cfg) return;
+            const readout = $('spectrumReadout');
+            const focus = $('spectrumFocus');
+            if (readout) {
+                readout.textContent = cfg.label;
+                readout.style.color = cfg.col;
+            }
+            if (focus) {
+                focus.style.left = cfg.left;
+                focus.style.width = cfg.width;
+                focus.style.background = cfg.col;
+            }
+            const barsWrap = $('spectrumBars');
+            if (barsWrap) {
+                barsWrap.querySelectorAll('.spec-bar').forEach((bar) => {
+                    const i = Number(bar.dataset.idx);
+                    bar.classList.toggle('lit', i >= cfg.from && i <= cfg.to);
+                });
+            }
+        };
+
+        root.querySelectorAll('.preset-btn').forEach((btn) => {
+            btn.addEventListener('mouseenter', () => updateSpectrum(btn.dataset.preset));
+            btn.addEventListener('focus', () => updateSpectrum(btn.dataset.preset));
+            btn.addEventListener('click', () => {
+                $('personalHandleInput').value = btn.dataset.preset;
+                switchTab('personal');
+                fetchPersonalOrUpsolve();
+            });
+        });
+        const goProf = $('bentoGotoProfile');
+        if (goProf) {
+            goProf.addEventListener('click', () => {
+                switchTab('profile');
+                $('profileHandleInput').value = 'jiangly';
+                fetchProfileDiagnosis();
+            });
+        }
+        const goTeam = $('bentoGotoTeam');
+        if (goTeam) goTeam.addEventListener('click', () => switchTab('team'));
     }
 
     function renderPersonalList() {
@@ -880,236 +1230,20 @@
                 return;
             }
 
-            const cNewbie = getCfRatingColor(900);
-            const cPupil = getCfRatingColor(1200);
-            const cSpec = getCfRatingColor(1450);
-            const cExpert = getCfRatingColor(1600);
-            const cCm = getCfRatingColor(2000);
-            const cMaster = getCfRatingColor(2200);
-            const cIm = getCfRatingColor(2350);
-            const cLgm = getCfRatingColor(3600);
-
-            const specBins = [
-                { r: 800, h: 36, c: cNewbie },
-                { r: 1000, h: 48, c: cNewbie },
-                { r: 1200, h: 66, c: cPupil },
-                { r: 1300, h: 74, c: cPupil },
-                { r: 1400, h: 84, c: cSpec },
-                { r: 1500, h: 90, c: cSpec },
-                { r: 1600, h: 96, c: cExpert },
-                { r: 1700, h: 92, c: cExpert },
-                { r: 1800, h: 86, c: cExpert },
-                { r: 1900, h: 78, c: cCm },
-                { r: 2000, h: 72, c: cCm },
-                { r: 2100, h: 62, c: cMaster },
-                { r: 2300, h: 52, c: cIm },
-                { r: 2600, h: 44, c: cLgm },
-                { r: 3000, h: 36, c: cLgm },
-                { r: 3500, h: 28, c: cLgm },
-            ];
-
-            const tierRanges = {
-                '1200': { from: 2, to: 5, left: '12.5%', width: '25%', col: cPupil, label: '1100 – 1400 · Pupil 区间' },
-                '1600': { from: 5, to: 9, left: '31.25%', width: '31.25%', col: cExpert, label: '1500 – 1850 · Expert 区间' },
-                '2000': { from: 9, to: 12, left: '56.25%', width: '25%', col: cCm, label: '1900 – 2200 · CM 区间' },
-                'jiangly': { from: 13, to: 15, left: '81.25%', width: '18.75%', col: cLgm, label: '3000 – 3800+ · LGM 区间' },
-            };
-
-            const defaultKey = '1600';
-            const defRange = tierRanges[defaultKey];
-            const barsHtml = specBins.map((b, i) => {
-                const lit = i >= defRange.from && i <= defRange.to ? ' lit' : '';
-                return `<span class="spec-bar${lit}" data-idx="${i}" style="--h:${b.h}%;--c:${b.c}"></span>`;
-            }).join('');
-
-            const dark = state.theme === 'dark';
-            const miniGrid = dark ? 'rgba(255,255,255,0.1)' : 'rgba(29,29,31,0.1)';
-            const miniBase = dark ? 'rgba(255,255,255,0.3)' : 'rgba(29,29,31,0.28)';
-
             listEl.innerHTML = `
-                <div class="bento-launchpad">
-                    <div class="bento-card bento-featured" style="--bi:0">
-                        <div>
-                            <div class="bento-head-row">
-                                <span class="bento-ico-well" aria-hidden="true">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 5.6L19.5 10.5l-4.9 3.6 1.8 5.9L12 16.5 7.6 20l1.8-5.9-4.9-3.6 5.7-1.9L12 3z"/></svg>
-                                </span>
-                                <span class="bento-tag">快速开始</span>
-                            </div>
-                            <h2 class="bento-title">选个分段直接开始刷</h2>
-                            <p class="bento-desc">不用登录就能先试一套题；填上你的 CF 用户名后，会自动跳过已经 AC 的题和同题的不同版本。</p>
-                        </div>
-
-                        <div class="spectrum-panel">
-                            <div class="spectrum-top">
-                                <span>CF 题库难度分布</span>
-                                <span class="spectrum-readout" id="spectrumReadout" style="color:${defRange.col}">${defRange.label}</span>
-                            </div>
-                            <div class="spectrum-bars" id="spectrumBars">${barsHtml}</div>
-                            <div class="spectrum-ruler">
-                                <span class="spectrum-focus" id="spectrumFocus" style="left:${defRange.left};width:${defRange.width};background:${defRange.col}"></span>
-                            </div>
-                            <div class="spectrum-ticks">
-                                <span>800</span><span>1200</span><span>1600</span><span>2000</span><span>2400</span><span>3500+</span>
-                            </div>
-                        </div>
-
-                        <div class="tier-grid">
-                            <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:${cPupil}" type="button">
-                                <span class="tier-tile-left">
-                                    <span class="tier-dot"></span>
-                                    <span><span class="tier-name">Pupil 夯实</span><span class="tier-sub">基础思维与实现</span></span>
-                                </span>
-                                <span class="tier-num">1200</span>
-                            </button>
-                            <button class="tier-tile preset-btn" data-preset="1600" style="--tile-c:${cExpert}" type="button">
-                                <span class="tier-tile-left">
-                                    <span class="tier-dot"></span>
-                                    <span><span class="tier-name">Expert 冲刺</span><span class="tier-sub">Div.2 C/D 进阶</span></span>
-                                </span>
-                                <span class="tier-num">1600</span>
-                            </button>
-                            <button class="tier-tile preset-btn" data-preset="2000" style="--tile-c:${cCm}" type="button">
-                                <span class="tier-tile-left">
-                                    <span class="tier-dot"></span>
-                                    <span><span class="tier-name">CM 紫名突破</span><span class="tier-sub">高频 DP / 图论</span></span>
-                                </span>
-                                <span class="tier-num">2000</span>
-                            </button>
-                            <button class="tier-tile preset-btn" data-preset="jiangly" style="--tile-c:${cLgm}" type="button">
-                                <span class="tier-tile-left">
-                                    <span class="tier-dot"></span>
-                                    <span><span class="tier-name">LGM 视角</span><span class="tier-sub">试看 jiangly</span></span>
-                                </span>
-                                <span class="tier-num">3600+</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="bento-card clickable" style="--bi:1" id="bentoGotoProfile">
-                        <div>
-                            <div class="bento-head-row">
-                                <span class="bento-ico-well warm" aria-hidden="true">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/></svg>
-                                </span>
-                                <span class="bento-tag">能力诊断</span>
-                            </div>
-                            <h3 class="bento-title">专题强弱分析</h3>
-                            <p class="bento-desc">看看哪些算法专题拖了后腿，点一下薄弱标签就能直接刷。</p>
-                        </div>
-                        <div class="mini-diag-stage" aria-hidden="true">
-                            <svg class="mini-radar-svg" width="74" height="74" viewBox="0 0 84 84">
-                                <polygon points="42,10 64.6,19.4 74,42 64.6,64.6 42,74 19.4,64.6 10,42 19.4,19.4" fill="none" stroke="${miniGrid}" stroke-width="1"/>
-                                <polygon points="42,22 56.1,27.9 62,42 56.1,56.1 42,62 27.9,56.1 22,42 27.9,27.9" fill="none" stroke="${miniBase}" stroke-dasharray="2.5 2.5" stroke-width="1"/>
-                                <polygon class="mini-radar-poly" points="42,14 58,26 67,42 54,59 42,67 25,57 18,42 29,24" fill="${cLgm}" fill-opacity="0.2" stroke="${cLgm}" stroke-width="1.6"/>
-                                <circle cx="42" cy="14" r="2" fill="${cLgm}"/>
-                                <circle cx="67" cy="42" r="2" fill="${cLgm}"/>
-                                <circle cx="42" cy="67" r="2" fill="${cLgm}"/>
-                                <circle cx="18" cy="42" r="2" fill="${cLgm}"/>
-                            </svg>
-                            <div class="mini-dv-list">
-                                <div class="mini-dv-item">
-                                    <span class="mini-dv-name">dp</span>
-                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:42%;background:var(--ok)"></span></span>
-                                    <span class="mini-dv-val" style="color:var(--ok)">+126</span>
-                                </div>
-                                <div class="mini-dv-item">
-                                    <span class="mini-dv-name">math</span>
-                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:30%;background:var(--ok)"></span></span>
-                                    <span class="mini-dv-val" style="color:var(--ok)">+87</span>
-                                </div>
-                                <div class="mini-dv-item">
-                                    <span class="mini-dv-name">strings</span>
-                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:16%;width:34%;background:${cLgm}"></span></span>
-                                    <span class="mini-dv-val" style="color:${cLgm}">-219</span>
-                                </div>
-                                <div class="mini-dv-item">
-                                    <span class="mini-dv-name">sort</span>
-                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:8%;width:42%;background:${cLgm}"></span></span>
-                                    <span class="mini-dv-val" style="color:${cLgm}">-337</span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="bento-preview-bar">
-                            <span>拿 jiangly 试看一眼</span>
-                            <span class="go-ico">${ICONS.arrow}</span>
-                        </div>
-                    </div>
-
-                    <div class="bento-card clickable" style="--bi:2" id="bentoGotoTeam">
-                        <div>
-                            <div class="bento-head-row">
-                                <span class="bento-ico-well ok" aria-hidden="true">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
-                                </span>
-                                <span class="bento-tag">团队模拟赛</span>
-                            </div>
-                            <h3 class="bento-title">和队友开场模拟赛</h3>
-                            <p class="bento-desc">按各自水平拼一套题，发个房间链接，队友不用装插件点开就能一起打。</p>
-                        </div>
-                        <div class="mini-team-stage" aria-hidden="true">
-                            <div class="mini-room-bar">
-                                <span class="mini-room-id"><span class="mini-live-dot"></span>ROOM #K8M4Q2</span>
-                                <span class="mini-room-clock">01:42:18</span>
-                            </div>
-                            <div class="mini-board-cells">
-                                <span class="mini-cell ac" style="--ci:0">A ✓</span>
-                                <span class="mini-cell ac" style="--ci:1">B ✓</span>
-                                <span class="mini-cell fb" style="--ci:2">C ★</span>
-                                <span class="mini-cell ac" style="--ci:3">D ✓</span>
-                                <span class="mini-cell att" style="--ci:4">E ·</span>
-                                <span class="mini-cell" style="--ci:5">F</span>
-                            </div>
-                        </div>
-                        <div class="bento-preview-bar">
-                            <span class="bento-mini-code">2H 模拟赛</span>
-                            <span class="go-ico">${ICONS.arrow}</span>
-                        </div>
+                <div class="empty-card">
+                    <h3>还没有生成题单</h3>
+                    <p>在上面输入你的 Codeforces 用户名或目标分数，点「生成题单」就能开始刷题，生成后会自动保存在本地。</p>
+                    <div class="preset-strip">
+                        <button class="btn btn-glass btn-sm" id="btnQuickPersonal1600" type="button">试试 1600 分段</button>
+                        <button class="btn btn-glass btn-sm" id="btnBackHomeLaunch" type="button">回主页选分段</button>
                     </div>
                 </div>
             `;
-
-            const updateSpectrum = (key) => {
-                const cfg = tierRanges[key];
-                if (!cfg) return;
-                const readout = $('spectrumReadout');
-                const focus = $('spectrumFocus');
-                if (readout) {
-                    readout.textContent = cfg.label;
-                    readout.style.color = cfg.col;
-                }
-                if (focus) {
-                    focus.style.left = cfg.left;
-                    focus.style.width = cfg.width;
-                    focus.style.background = cfg.col;
-                }
-                const barsWrap = $('spectrumBars');
-                if (barsWrap) {
-                    barsWrap.querySelectorAll('.spec-bar').forEach((bar) => {
-                        const i = Number(bar.dataset.idx);
-                        bar.classList.toggle('lit', i >= cfg.from && i <= cfg.to);
-                    });
-                }
-            };
-
-            listEl.querySelectorAll('.preset-btn').forEach((btn) => {
-                btn.addEventListener('mouseenter', () => updateSpectrum(btn.dataset.preset));
-                btn.addEventListener('focus', () => updateSpectrum(btn.dataset.preset));
-                btn.addEventListener('click', () => {
-                    $('personalHandleInput').value = btn.dataset.preset;
-                    fetchPersonalOrUpsolve();
-                });
-            });
-            const goProf = $('bentoGotoProfile');
-            if (goProf) {
-                goProf.addEventListener('click', () => {
-                    switchTab('profile');
-                    $('profileHandleInput').value = 'jiangly';
-                    fetchProfileDiagnosis();
-                });
-            }
-            const goTeam = $('bentoGotoTeam');
-            if (goTeam) goTeam.addEventListener('click', () => switchTab('team'));
+            const q16 = $('btnQuickPersonal1600');
+            if (q16) q16.addEventListener('click', () => { $('personalHandleInput').value = '1600'; fetchPersonalOrUpsolve(); });
+            const bh = $('btnBackHomeLaunch');
+            if (bh) bh.addEventListener('click', () => switchTab('home'));
             return;
         }
 
@@ -1124,6 +1258,7 @@
         if (!cfProf) { showToast('同步 CF 提交失败，请稍后重试', 'error'); return; }
         state.solvedSet = cfProf.solvedSet;
         state.attemptedSet = cfProf.attemptedSet;
+        saveSessionState();
         renderPersonalList();
         if (state.tab === 'bookmarks') renderBookmarksView();
         showToast(`同步完成：累计 AC ${state.solvedSet.size} 题`, 'success');
@@ -1181,6 +1316,7 @@
             return;
         }
         state.teamItems = res.data.feedList;
+        saveSessionState();
         renderTeamView();
     }
 
@@ -1453,7 +1589,9 @@
             $('similarList').innerHTML = `<div class="empty-card"><h3>未找到与 ${escapeHtml(pid)} 匹配的相似题</h3><p>请确认题号格式如 1994C，且该题在 Codeforces 题库中带有 Rating。</p></div>`;
             return;
         }
+        state.similarPid = pid;
         state.similarItems = res.data.feedList;
+        saveSessionState();
         renderProblemSheet($('similarList'), state.similarItems, { forceShowTags: true });
     }
 
@@ -1686,18 +1824,19 @@
             $('profileContent').innerHTML = `<div class="empty-card"><h3>诊断失败</h3><p>请检查 Codeforces 用户名是否正确。</p></div>`;
             return;
         }
+        state.profileHandle = (uInfo && uInfo.handle) || res.data.username || handle;
         state.profileData = {
             ...res.data,
-            username: (uInfo && uInfo.handle) || res.data.username || handle,
+            username: state.profileHandle,
             avatar: (uInfo && uInfo.avatar) || '',
             rank: (uInfo && uInfo.rank) || '',
             rating: rating,
         };
         if (uInfo) {
-            const pill = $('activeUserPill');
-            pill.hidden = false;
-            pill.innerHTML = `<img src="${escapeHtml(uInfo.avatar)}" alt="">${formatCfHandleHtml(uInfo.handle, uInfo.rating)}<span class="num" style="color:var(--ink-3)">${uInfo.rating || '—'}</span>`;
+            state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
+            renderActiveUserPill();
         }
+        saveSessionState();
         renderProfileData(state.profileData, true);
     }
 
@@ -1773,6 +1912,7 @@
         }
         state.personalItems = state.personalItems.filter((p) => String(p.id) !== pid);
         state.upsolveItems = state.upsolveItems.filter((p) => String(p.id) !== pid);
+        saveSessionState();
         renderPersonalList();
         if (state.token) apiCloud('POST', '/skips', { problem_ids: [pid] });
         showToast(`已跳过 ${pid}`, 'info');
@@ -1820,7 +1960,8 @@
     }
 
     function rerenderActiveList() {
-        if (state.tab === 'personal' || state.tab === 'upsolve') renderPersonalList();
+        if (state.tab === 'home') renderHomeView();
+        else if (state.tab === 'personal' || state.tab === 'upsolve') renderPersonalList();
         else if (state.tab === 'team') renderTeamView();
         else if (state.tab === 'bookmarks') renderBookmarksView();
         else if (state.tab === 'similar' && state.similarItems.length) {
@@ -1980,6 +2121,11 @@
     }
 
     function bindEvents() {
+        $('brandHomeLink').addEventListener('click', (e) => {
+            e.preventDefault();
+            switchTab('home');
+        });
+        $('btnHomeResume').addEventListener('click', () => switchTab('personal'));
         document.querySelectorAll('#mainNav .nav-item').forEach((btn) => {
             btn.addEventListener('click', () => switchTab(btn.dataset.tab));
         });
@@ -1995,14 +2141,20 @@
         $('btnFetchPersonal').addEventListener('click', fetchPersonalOrUpsolve);
         $('personalHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchPersonalOrUpsolve(); });
 
-        bindSegmented('diffModeSeg', (val) => { state.diffMode = val; });
-        bindSegmented('countSeg', (val) => { state.count = Number(val) || 6; });
-        bindSegmented('teamCountSeg', (val) => { state.teamCount = Number(val) || 6; });
+        bindSegmented('diffModeSeg', (val) => { state.diffMode = val; saveSessionState(); });
+        bindSegmented('countSeg', (val) => { state.count = Number(val) || 6; saveSessionState(); });
+        bindSegmented('teamCountSeg', (val) => { state.teamCount = Number(val) || 6; saveSessionState(); });
         bindSegmented('bmFilterSeg', (val) => { state.bmFilter = val; renderBookmarksView(); });
+
+        $('minContestSelect').addEventListener('change', (e) => {
+            state.minContestId = String(e.target.value || '0');
+            saveSessionState();
+        });
 
         $('btnToggleInteractive').addEventListener('click', () => {
             state.excludeInteractive = !state.excludeInteractive;
             $('btnToggleInteractive').classList.toggle('active', state.excludeInteractive);
+            saveSessionState();
         });
 
         $('btnToggleHideTags').classList.toggle('active', state.hideTags);
@@ -2022,6 +2174,7 @@
         $('btnClearTags').addEventListener('click', () => {
             state.selectedTags.clear();
             renderTagChips();
+            saveSessionState();
         });
 
         $('btnSyncAc').addEventListener('click', syncLiveAc);
@@ -2071,23 +2224,26 @@
 
     async function init() {
         initLayoutListeners();
+        restoreSessionState();
         applyTheme(state.theme);
         renderTagChips();
         syncHandleInputs();
         renderAuthUI();
         renderBookmarkCounts();
-        renderPersonalList();
         bindEvents();
-        requestAnimationFrame(syncNavSlider);
 
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get('room');
         if (roomParam) {
             switchTab('team');
             joinTeamRoom(roomParam);
-        } else if (state.activeRoom && state.activeRoom.code) {
-            startRoomTimerLoop();
+        } else {
+            switchTab(state.tab || 'home', { skipSave: true });
+            if (state.activeRoom && state.activeRoom.code) {
+                startRoomTimerLoop();
+            }
         }
+        requestAnimationFrame(syncNavSlider);
 
         if (state.token) {
             await refreshCloudData();
