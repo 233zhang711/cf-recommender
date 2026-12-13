@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import os
+import random
 import re
 import secrets
 import string
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -339,6 +341,72 @@ def init_schema() -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_user_notifications_target
                     ON user_notifications (target_handle_lower, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS duels (
+                    id TEXT PRIMARY KEY,
+                    code TEXT UNIQUE NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    creator_account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    creator_handle TEXT NOT NULL,
+                    creator_handle_lower TEXT NOT NULL,
+                    creator_avatar TEXT NOT NULL DEFAULT '',
+                    creator_cf_rating INT NOT NULL DEFAULT 0,
+                    opponent_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+                    opponent_handle TEXT NOT NULL DEFAULT '',
+                    opponent_handle_lower TEXT NOT NULL DEFAULT '',
+                    opponent_avatar TEXT NOT NULL DEFAULT '',
+                    opponent_cf_rating INT NOT NULL DEFAULT 0,
+                    is_open_invite BOOLEAN NOT NULL DEFAULT FALSE,
+                    problem_count INT NOT NULL DEFAULT 4,
+                    duration_min INT NOT NULL DEFAULT 45,
+                    rating_min INT NOT NULL DEFAULT 1400,
+                    rating_max INT NOT NULL DEFAULT 2000,
+                    tag_filter TEXT NOT NULL DEFAULT '',
+                    min_contest_id INT NOT NULL DEFAULT 1200,
+                    problems_json TEXT NOT NULL DEFAULT '[]',
+                    standings_json TEXT NOT NULL DEFAULT '{}',
+                    winner_side TEXT NOT NULL DEFAULT '',
+                    finish_reason TEXT NOT NULL DEFAULT '',
+                    creator_solved INT NOT NULL DEFAULT 0,
+                    creator_penalty INT NOT NULL DEFAULT 0,
+                    opponent_solved INT NOT NULL DEFAULT 0,
+                    opponent_penalty INT NOT NULL DEFAULT 0,
+                    creator_elo_before INT NOT NULL DEFAULT 1500,
+                    creator_elo_after INT NOT NULL DEFAULT 1500,
+                    opponent_elo_before INT NOT NULL DEFAULT 1500,
+                    opponent_elo_after INT NOT NULL DEFAULT 1500,
+                    elo_settled BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    started_at TIMESTAMPTZ,
+                    ended_at TIMESTAMPTZ,
+                    last_polled_at TIMESTAMPTZ
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_duels_creator_lower
+                    ON duels (creator_handle_lower, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_duels_opponent_lower
+                    ON duels (opponent_handle_lower, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_duels_status
+                    ON duels (status, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS duel_ratings (
+                    handle_lower TEXT PRIMARY KEY,
+                    handle TEXT NOT NULL,
+                    avatar TEXT NOT NULL DEFAULT '',
+                    cf_rating INT NOT NULL DEFAULT 0,
+                    elo INT NOT NULL DEFAULT 1500,
+                    peak_elo INT NOT NULL DEFAULT 1500,
+                    wins INT NOT NULL DEFAULT 0,
+                    losses INT NOT NULL DEFAULT 0,
+                    draws INT NOT NULL DEFAULT 0,
+                    streak INT NOT NULL DEFAULT 0,
+                    best_streak INT NOT NULL DEFAULT 0,
+                    total_solved INT NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_duel_ratings_elo
+                    ON duel_ratings (elo DESC, wins DESC);
                 """
             )
 
@@ -2402,6 +2470,34 @@ def get_inbox(account: Dict[str, Any] = Depends(require_verified_account)):
             ]
             cur.execute(
                 """
+                SELECT id, code, creator_handle, creator_avatar, creator_cf_rating,
+                       problem_count, duration_min, rating_min, rating_max, tag_filter,
+                       EXTRACT(EPOCH FROM created_at)::BIGINT
+                FROM duels
+                WHERE opponent_handle_lower = %s AND status = 'pending'
+                ORDER BY created_at DESC
+                LIMIT 20
+                """,
+                (hl,),
+            )
+            pending_duels = [
+                {
+                    "id": r[0],
+                    "code": r[1],
+                    "creator_handle": r[2],
+                    "creator_avatar": r[3] or "",
+                    "creator_cf_rating": int(r[4] or 0),
+                    "problem_count": int(r[5] or 4),
+                    "duration_min": int(r[6] or 45),
+                    "rating_min": int(r[7] or 1400),
+                    "rating_max": int(r[8] or 2000),
+                    "tag_filter": r[9] or "",
+                    "created_at": int(r[10] or 0) * 1000,
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                """
                 SELECT id, kind, title, body, meta_json, is_read,
                        EXTRACT(EPOCH FROM created_at)::BIGINT
                 FROM user_notifications
@@ -2434,8 +2530,9 @@ def get_inbox(account: Dict[str, Any] = Depends(require_verified_account)):
                 )
     return {
         "pending_invites": invites,
+        "pending_duels": pending_duels,
         "notifications": notices,
-        "unread_count": len(invites) + unread_notices,
+        "unread_count": len(invites) + len(pending_duels) + unread_notices,
     }
 
 
@@ -3156,3 +3253,1304 @@ def refresh_org_stats(
             )
 
     return {"ok": True, "cached": False, "stats": payload, "refreshed_at": now_ms}
+
+
+# ==================== 1v1 好友竞速对战 & Duel ELO 体系 ====================
+DUEL_PROBLEMSET_CACHE_KEY = "cf:problemset:slim:v1"
+DUEL_PROBLEMSET_TTL_SEC = 6 * 3600
+DUEL_DEFAULT_ELO = 1500
+
+
+class DuelCreateReq(BaseModel):
+    opponent_handle: str = Field(default="", max_length=64)
+    problem_count: int = Field(default=4, ge=2, le=6)
+    duration_min: int = Field(default=45, ge=15, le=180)
+    rating_mode: str = Field(default="auto", max_length=16)
+    rating_min: int = Field(default=1400, ge=800, le=3500)
+    rating_max: int = Field(default=2000, ge=800, le=3500)
+    tag_filter: str = Field(default="", max_length=48)
+    min_contest_id: int = Field(default=1200, ge=0, le=3000)
+
+
+def _duel_tier(elo: int) -> Dict[str, str]:
+    e = int(elo or DUEL_DEFAULT_ELO)
+    if e >= 2000:
+        return {"key": "apex", "name": "黑金战神", "color": "#f59e0b"}
+    if e >= 1850:
+        return {"key": "diamond", "name": "钻石宗师", "color": "#38bdf8"}
+    if e >= 1700:
+        return {"key": "platinum", "name": "铂金猎手", "color": "#a78bfa"}
+    if e >= 1550:
+        return {"key": "gold", "name": "黄金剑客", "color": "#fbbf24"}
+    if e >= 1400:
+        return {"key": "silver", "name": "白银决斗者", "color": "#94a3b8"}
+    return {"key": "bronze", "name": "青铜挑战者", "color": "#cd7f32"}
+
+
+def _gen_duel_code(cur) -> str:
+    for _ in range(16):
+        code = "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(6))
+        cur.execute("SELECT 1 FROM duels WHERE code = %s", (code,))
+        if not cur.fetchone():
+            return code
+    return "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(8))
+
+
+def _push_user_notice(cur, target_handle_lower: str, kind: str, title: str, body: str, meta: Dict[str, Any]) -> None:
+    if not target_handle_lower:
+        return
+    nid = f"ntf_{secrets.token_hex(6)}"
+    cur.execute(
+        """
+        INSERT INTO user_notifications (id, target_handle_lower, kind, title, body, meta_json, is_read)
+        VALUES (%s, %s, %s, %s, %s, %s, FALSE)
+        """,
+        (nid, target_handle_lower, kind, title[:160], body[:400], json.dumps(meta, ensure_ascii=False)),
+    )
+
+
+def _norm_base_title(title: str) -> str:
+    s = re.sub(r"\s+", " ", str(title or "").strip().lower())
+    if s.endswith(")"):
+        idx = s.rfind("(")
+        if idx > 0:
+            inside = s[idx + 1 : -1]
+            if (
+                "version" in inside
+                or inside in ("easy", "medium", "hard", "extreme", "simplified")
+                or "div." in inside
+                or "part " in inside
+            ):
+                s = re.sub(r"[\s:-]+$", "", s[:idx])
+    return s
+
+
+def _get_cached_cf_problemset() -> List[Dict[str, Any]]:
+    try:
+        cached = redis_client.get(DUEL_PROBLEMSET_CACHE_KEY)
+        if cached:
+            parsed = json.loads(cached)
+            if isinstance(parsed, list) and len(parsed) > 500:
+                return parsed
+    except Exception:
+        pass
+
+    data = _fetch_cf_json_gzip("problemset.problems", {}, timeout=22)
+    slim: List[Dict[str, Any]] = []
+    if data and isinstance(data.get("result"), dict):
+        probs = data["result"].get("problems") or []
+        stats = data["result"].get("problemStatistics") or []
+        solved_map: Dict[str, int] = {}
+        for st in stats:
+            if isinstance(st, dict) and st.get("contestId") and st.get("index"):
+                solved_map[f"{st['contestId']}{st['index']}"] = int(st.get("solvedCount") or 0)
+        for p in probs:
+            if not isinstance(p, dict):
+                continue
+            cid = p.get("contestId")
+            idx = str(p.get("index") or "").strip()
+            rating = int(p.get("rating") or 0)
+            tags = [str(t) for t in (p.get("tags") or []) if isinstance(t, str)]
+            if not isinstance(cid, int) or cid <= 0 or cid >= 100000 or not idx:
+                continue
+            if rating < 800 or rating > 3500:
+                continue
+            if "*special" in tags:
+                continue
+            pid = f"{cid}{idx}"
+            slim.append(
+                {
+                    "id": pid,
+                    "c": cid,
+                    "i": idx,
+                    "n": str(p.get("name") or pid),
+                    "r": rating,
+                    "t": tags[:10],
+                    "s": solved_map.get(pid, 0),
+                }
+            )
+    if slim:
+        try:
+            redis_client.setex(DUEL_PROBLEMSET_CACHE_KEY, DUEL_PROBLEMSET_TTL_SEC, json.dumps(slim, ensure_ascii=False))
+        except Exception:
+            pass
+        return slim
+
+    # 本地兜底缓存（若 CF problemset 接口短暂波动）
+    for path in (
+        "/opt/cf-recommender/current/cf_problems_cache.json",
+        "/opt/cf-recommender/cf_problems_cache.json",
+    ):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                items = raw if isinstance(raw, list) else (raw.get("problems") or [])
+                for p in items:
+                    cid = p.get("contestId") or p.get("contest_id")
+                    idx = str(p.get("index") or "").strip()
+                    rating = int(p.get("rating") or 0)
+                    if isinstance(cid, int) and 0 < cid < 100000 and idx and 800 <= rating <= 3500:
+                        slim.append(
+                            {
+                                "id": f"{cid}{idx}",
+                                "c": cid,
+                                "i": idx,
+                                "n": str(p.get("name") or f"{cid}{idx}"),
+                                "r": rating,
+                                "t": list(p.get("tags") or [])[:10],
+                                "s": int(p.get("solvedCount") or p.get("solved") or 0),
+                            }
+                        )
+                if slim:
+                    return slim
+            except Exception:
+                pass
+    return []
+
+
+def _fetch_player_excluded_sets(handle: str) -> Tuple[set, set]:
+    ids = set()
+    titles = set()
+    if not handle:
+        return ids, titles
+    st = _fetch_cf_json_gzip("user.status", {"handle": handle, "from": 1, "count": 5000}, timeout=16)
+    subs = st.get("result") if (st and isinstance(st.get("result"), list)) else []
+    for sub in subs:
+        if not isinstance(sub, dict):
+            continue
+        prob = sub.get("problem") or {}
+        cid = prob.get("contestId")
+        idx = str(prob.get("index") or "").strip()
+        if isinstance(cid, int) and cid > 0 and idx:
+            ids.add(f"{cid}{idx}")
+        if prob.get("name"):
+            titles.add(_norm_base_title(str(prob["name"])))
+    return ids, titles
+
+
+def _compute_auto_rating_range(r_a: int, r_b: int, count: int) -> Tuple[int, int]:
+    vals = [r for r in (int(r_a or 0), int(r_b or 0)) if r > 0]
+    avg = (sum(vals) / len(vals)) if vals else 1400.0
+    center = max(900, min(3000, int(round(avg / 100.0) * 100)))
+    half = 200 if count <= 3 else (300 if count <= 5 else 400)
+    rmin = max(800, center - half)
+    rmax = min(3400, center + half)
+    return rmin, rmax
+
+
+def _pick_duel_problems(
+    handle_a: str,
+    handle_b: str,
+    problem_count: int,
+    rating_min: int,
+    rating_max: int,
+    tag_filter: str = "",
+    min_contest_id: int = 1200,
+) -> List[Dict[str, Any]]:
+    problemset = _get_cached_cf_problemset()
+    if not problemset:
+        raise HTTPException(status_code=503, detail="暂时无法加载 Codeforces 题库，请稍后重试")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(_fetch_player_excluded_sets, handle_a)
+        fb = pool.submit(_fetch_player_excluded_sets, handle_b)
+        ids_a, titles_a = fa.result()
+        ids_b, titles_b = fb.result()
+
+    excluded_ids = ids_a | ids_b
+    excluded_titles = titles_a | titles_b
+    tag_clean = tag_filter.strip().lower()
+    rmin = max(800, min(3500, int(rating_min)))
+    rmax = max(rmin, min(3500, int(rating_max)))
+    n = max(2, min(6, int(problem_count)))
+
+    # 梯度目标难度序列（取整百）
+    targets: List[int] = []
+    for k in range(n):
+        frac = (k / (n - 1)) if n > 1 else 0.5
+        t_val = int(round((rmin + (rmax - rmin) * frac) / 100.0) * 100)
+        targets.append(max(800, min(3500, t_val)))
+
+    chosen: List[Dict[str, Any]] = []
+    used_ids = set(excluded_ids)
+    used_titles = set(excluded_titles)
+    used_contests = set()
+
+    for target_r in targets:
+        picked = None
+        for tol, min_cid in ((0, min_contest_id), (100, min_contest_id), (200, min_contest_id), (300, 0), (500, 0)):
+            cands = []
+            for p in problemset:
+                if p["id"] in used_ids or p["c"] in used_contests:
+                    continue
+                if p["c"] < min_cid:
+                    continue
+                if abs(p["r"] - target_r) > tol:
+                    continue
+                if tag_clean and tag_clean not in [t.lower() for t in p["t"]]:
+                    continue
+                if tag_clean != "interactive" and "interactive" in [t.lower() for t in p["t"]]:
+                    continue
+                nt = _norm_base_title(p["n"])
+                if nt in used_titles:
+                    continue
+                cands.append(p)
+            if cands:
+                # 偏爱做过人数较健康、题面质量好的题
+                cands.sort(key=lambda x: x["s"], reverse=True)
+                pool_top = cands[: min(len(cands), 45)]
+                picked = random.choice(pool_top)
+                break
+        if picked:
+            used_ids.add(picked["id"])
+            used_titles.add(_norm_base_title(picked["n"]))
+            used_contests.add(picked["c"])
+            chosen.append(picked)
+
+    if len(chosen) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="当前难度/专题条件下找不到足够多双方都未做过的题，请放宽难度区间或取消专题筛选",
+        )
+
+    chosen.sort(key=lambda x: (x["r"], x["c"]))
+    letters = "ABCDEFGH"
+    out: List[Dict[str, Any]] = []
+    for idx, p in enumerate(chosen):
+        out.append(
+            {
+                "letter": letters[idx],
+                "id": p["id"],
+                "contest_id": p["c"],
+                "index": p["i"],
+                "title": p["n"],
+                "rating": p["r"],
+                "tags": p["t"],
+                "solved": p["s"],
+                "url": f"https://codeforces.com/problemset/problem/{p['c']}/{p['i']}",
+            }
+        )
+    return out
+
+
+def _ensure_duel_rating_row(cur, handle: str, avatar: str = "", cf_rating: int = 0) -> Dict[str, Any]:
+    hl = handle.lower()
+    cur.execute(
+        """
+        INSERT INTO duel_ratings (handle_lower, handle, avatar, cf_rating)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (handle_lower) DO UPDATE SET
+            handle = EXCLUDED.handle,
+            avatar = CASE WHEN EXCLUDED.avatar <> '' THEN EXCLUDED.avatar ELSE duel_ratings.avatar END,
+            cf_rating = CASE WHEN EXCLUDED.cf_rating > 0 THEN EXCLUDED.cf_rating ELSE duel_ratings.cf_rating END
+        RETURNING handle, avatar, cf_rating, elo, peak_elo, wins, losses, draws, streak, best_streak, total_solved
+        """,
+        (hl, handle, avatar or "", int(cf_rating or 0)),
+    )
+    r = cur.fetchone()
+    elo = int(r[3])
+    return {
+        "handle": r[0],
+        "avatar": r[1] or "",
+        "cf_rating": int(r[2] or 0),
+        "elo": elo,
+        "peak_elo": int(r[4] or elo),
+        "wins": int(r[5] or 0),
+        "losses": int(r[6] or 0),
+        "draws": int(r[7] or 0),
+        "streak": int(r[8] or 0),
+        "best_streak": int(r[9] or 0),
+        "total_solved": int(r[10] or 0),
+        "tier": _duel_tier(elo),
+    }
+
+
+def _settle_duel_elo_locked(
+    cur,
+    duel_id: str,
+    creator_handle: str,
+    creator_avatar: str,
+    creator_cf_rating: int,
+    opponent_handle: str,
+    opponent_avatar: str,
+    opponent_cf_rating: int,
+    winner_side: str,
+    finish_reason: str,
+    c_solved: int,
+    o_solved: int,
+) -> Dict[str, int]:
+    """原子结算 Duel ELO；若已结算过直接返回已有记录。"""
+    c_row = _ensure_duel_rating_row(cur, creator_handle, creator_avatar, creator_cf_rating)
+    o_row = _ensure_duel_rating_row(cur, opponent_handle, opponent_avatar, opponent_cf_rating)
+
+    c_before = c_row["elo"]
+    o_before = o_row["elo"]
+
+    # 双方均 0 题且超时/流局，不扣不加 ELO（防止挂机空房刷分）
+    if c_solved == 0 and o_solved == 0 and finish_reason in ("time_up", "no_contest"):
+        cur.execute(
+            """
+            UPDATE duels
+            SET status = 'finished',
+                winner_side = 'draw',
+                finish_reason = 'no_contest',
+                creator_elo_before = %s,
+                creator_elo_after = %s,
+                opponent_elo_before = %s,
+                opponent_elo_after = %s,
+                elo_settled = TRUE,
+                ended_at = COALESCE(ended_at, NOW())
+            WHERE id = %s AND elo_settled = FALSE
+            """,
+            (c_before, c_before, o_before, o_before, duel_id),
+        )
+        return {
+            "creator_elo_before": c_before,
+            "creator_elo_after": c_before,
+            "opponent_elo_before": o_before,
+            "opponent_elo_after": o_before,
+        }
+
+    c_games = c_row["wins"] + c_row["losses"] + c_row["draws"]
+    o_games = o_row["wins"] + o_row["losses"] + o_row["draws"]
+    k_c = 32 if c_games < 10 else 24
+    k_o = 32 if o_games < 10 else 24
+
+    exp_c = 1.0 / (1.0 + (10.0 ** ((o_before - c_before) / 400.0)))
+    exp_o = 1.0 - exp_c
+    score_c = 1.0 if winner_side == "creator" else (0.5 if winner_side == "draw" else 0.0)
+    score_o = 1.0 - score_c
+
+    delta_c = int(round(k_c * (score_c - exp_c)))
+    delta_o = int(round(k_o * (score_o - exp_o)))
+    if winner_side == "creator":
+        delta_c = max(1, delta_c)
+        delta_o = min(-1, delta_o)
+    elif winner_side == "opponent":
+        delta_o = max(1, delta_o)
+        delta_c = min(-1, delta_c)
+
+    c_after = max(800, c_before + delta_c)
+    o_after = max(800, o_before + delta_o)
+
+    # 先用 CAS 锁定 duels.elo_settled，防止并发重复结算
+    cur.execute(
+        """
+        UPDATE duels
+        SET status = 'finished',
+            winner_side = %s,
+            finish_reason = %s,
+            creator_elo_before = %s,
+            creator_elo_after = %s,
+            opponent_elo_before = %s,
+            opponent_elo_after = %s,
+            elo_settled = TRUE,
+            ended_at = COALESCE(ended_at, NOW())
+        WHERE id = %s AND elo_settled = FALSE
+        """,
+        (winner_side, finish_reason, c_before, c_after, o_before, o_after, duel_id),
+    )
+    if (cur.rowcount or 0) == 0:
+        return {
+            "creator_elo_before": c_before,
+            "creator_elo_after": c_before,
+            "opponent_elo_before": o_before,
+            "opponent_elo_after": o_before,
+        }
+
+    def _update_player(hl: str, row: Dict[str, Any], new_elo: int, outcome: str, solved_add: int):
+        w = row["wins"] + (1 if outcome == "win" else 0)
+        l = row["losses"] + (1 if outcome == "loss" else 0)
+        d = row["draws"] + (1 if outcome == "draw" else 0)
+        if outcome == "win":
+            st = (row["streak"] + 1) if row["streak"] > 0 else 1
+        elif outcome == "loss":
+            st = (row["streak"] - 1) if row["streak"] < 0 else -1
+        else:
+            st = 0
+        best_st = max(row["best_streak"], st)
+        peak = max(row["peak_elo"], new_elo)
+        cur.execute(
+            """
+            UPDATE duel_ratings
+            SET elo = %s, peak_elo = %s, wins = %s, losses = %s, draws = %s,
+                streak = %s, best_streak = %s, total_solved = total_solved + %s, updated_at = NOW()
+            WHERE handle_lower = %s
+            """,
+            (new_elo, peak, w, l, d, st, best_st, int(solved_add), hl),
+        )
+
+    c_out = "win" if winner_side == "creator" else ("loss" if winner_side == "opponent" else "draw")
+    o_out = "win" if winner_side == "opponent" else ("loss" if winner_side == "creator" else "draw")
+    _update_player(creator_handle.lower(), c_row, c_after, c_out, c_solved)
+    _update_player(opponent_handle.lower(), o_row, o_after, o_out, o_solved)
+
+    return {
+        "creator_elo_before": c_before,
+        "creator_elo_after": c_after,
+        "opponent_elo_before": o_before,
+        "opponent_elo_after": o_after,
+    }
+
+
+def _serialize_duel_row(row, h2h: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    try:
+        problems = json.loads(row[19] or "[]")
+    except Exception:
+        problems = []
+    try:
+        standings = json.loads(row[20] or "{}")
+    except Exception:
+        standings = {}
+    started_ms = int(row[33]) * 1000 if row[33] is not None else 0
+    ended_ms = int(row[34]) * 1000 if row[34] is not None else 0
+    dur_min = int(row[14] or 45)
+    deadline_ms = (started_ms + dur_min * 60 * 1000) if started_ms else 0
+
+    return {
+        "id": row[0],
+        "code": row[1],
+        "status": row[2],
+        "creator": {
+            "account_id": row[3],
+            "handle": row[4],
+            "avatar": row[6] or "",
+            "cf_rating": int(row[7] or 0),
+            "solved": int(row[23] or 0),
+            "penalty": int(row[24] or 0),
+            "elo_before": int(row[27] or DUEL_DEFAULT_ELO),
+            "elo_after": int(row[28] or DUEL_DEFAULT_ELO),
+            "elo_delta": int(row[28] or DUEL_DEFAULT_ELO) - int(row[27] or DUEL_DEFAULT_ELO),
+            "tier": _duel_tier(int(row[28] or DUEL_DEFAULT_ELO)),
+        },
+        "opponent": {
+            "account_id": row[8] or "",
+            "handle": row[9] or "",
+            "avatar": row[11] or "",
+            "cf_rating": int(row[12] or 0),
+            "solved": int(row[25] or 0),
+            "penalty": int(row[26] or 0),
+            "elo_before": int(row[29] or DUEL_DEFAULT_ELO),
+            "elo_after": int(row[30] or DUEL_DEFAULT_ELO),
+            "elo_delta": int(row[30] or DUEL_DEFAULT_ELO) - int(row[29] or DUEL_DEFAULT_ELO),
+            "tier": _duel_tier(int(row[30] or DUEL_DEFAULT_ELO)),
+        },
+        "is_open_invite": bool(row[13]),
+        "problem_count": int(row[13 + 1] if False else row[14 - 1]),
+        "duration_min": dur_min,
+        "rating_min": int(row[16] or 1400),
+        "rating_max": int(row[17] or 2000),
+        "tag_filter": row[18] or "",
+        "problems": problems,
+        "standings": standings,
+        "winner_side": row[21] or "",
+        "finish_reason": row[22] or "",
+        "elo_settled": bool(row[31]),
+        "created_at": int(row[32] or 0) * 1000,
+        "started_at": started_ms,
+        "deadline_at": deadline_ms,
+        "ended_at": ended_ms,
+        "last_polled_at": int(row[35]) * 1000 if row[35] is not None else 0,
+        "h2h": h2h,
+    }
+
+
+DUEL_SELECT_SQL = """
+    SELECT id, code, status,
+           creator_account_id, creator_handle, creator_handle_lower, creator_avatar, creator_cf_rating,
+           opponent_account_id, opponent_handle, opponent_handle_lower, opponent_avatar, opponent_cf_rating,
+           is_open_invite, duration_min, problem_count, rating_min, rating_max, tag_filter,
+           problems_json, standings_json, winner_side, finish_reason,
+           creator_solved, creator_penalty, opponent_solved, opponent_penalty,
+           creator_elo_before, creator_elo_after, opponent_elo_before, opponent_elo_after,
+           elo_settled,
+           EXTRACT(EPOCH FROM created_at)::BIGINT,
+           EXTRACT(EPOCH FROM started_at)::BIGINT,
+           EXTRACT(EPOCH FROM ended_at)::BIGINT,
+           EXTRACT(EPOCH FROM last_polled_at)::BIGINT
+    FROM duels
+"""
+
+
+def _fix_serialize_duel(row, h2h: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    out = _serialize_duel_row(row, h2h)
+    # 显式修正 row[15]=problem_count, row[14]=duration_min
+    out["problem_count"] = int(row[15] or 4)
+    out["duration_min"] = int(row[14] or 45)
+    return out
+
+
+def _compute_h2h(cur, handle_a: str, handle_b: str) -> Dict[str, Any]:
+    al = handle_a.strip().lower()
+    bl = handle_b.strip().lower()
+    if not al or not bl or al == bl:
+        return {"a_wins": 0, "b_wins": 0, "draws": 0, "total": 0, "recent": []}
+    cur.execute(
+        """
+        SELECT code, creator_handle, opponent_handle, winner_side, finish_reason,
+               creator_solved, creator_penalty, opponent_solved, opponent_penalty,
+               EXTRACT(EPOCH FROM ended_at)::BIGINT
+        FROM duels
+        WHERE status = 'finished'
+          AND finish_reason <> 'no_contest'
+          AND (
+              (creator_handle_lower = %s AND opponent_handle_lower = %s)
+              OR (creator_handle_lower = %s AND opponent_handle_lower = %s)
+          )
+        ORDER BY ended_at DESC NULLS LAST
+        LIMIT 20
+        """,
+        (al, bl, bl, al),
+    )
+    a_wins = 0
+    b_wins = 0
+    draws = 0
+    recent = []
+    for r in cur.fetchall():
+        c_is_a = (r[1] or "").lower() == al
+        ws = r[3] or "draw"
+        if ws == "draw":
+            draws += 1
+            winner_handle = ""
+        elif (ws == "creator" and c_is_a) or (ws == "opponent" and not c_is_a):
+            a_wins += 1
+            winner_handle = handle_a
+        else:
+            b_wins += 1
+            winner_handle = handle_b
+        recent.append(
+            {
+                "code": r[0],
+                "creator_handle": r[1],
+                "opponent_handle": r[2],
+                "winner_handle": winner_handle,
+                "winner_side": ws,
+                "creator_solved": int(r[5] or 0),
+                "creator_penalty": int(r[6] or 0),
+                "opponent_solved": int(r[7] or 0),
+                "opponent_penalty": int(r[8] or 0),
+                "ended_at": int(r[9] or 0) * 1000,
+            }
+        )
+    return {
+        "handle_a": handle_a,
+        "handle_b": handle_b,
+        "a_wins": a_wins,
+        "b_wins": b_wins,
+        "draws": draws,
+        "total": a_wins + b_wins + draws,
+        "recent": recent[:8],
+    }
+
+
+def _poll_and_update_duel(code: str, force: bool = False) -> Dict[str, Any]:
+    clean = code.strip().upper()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s", (clean,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="对战房间不存在")
+
+            duel_id = row[0]
+            status = row[2]
+            c_handle = row[4]
+            o_handle = row[9]
+            started_sec = int(row[33] or 0)
+            dur_min = int(row[14] or 45)
+            last_polled_sec = int(row[35] or 0)
+            now_sec = int(time.time())
+            deadline_sec = started_sec + dur_min * 60 if started_sec else 0
+
+            if status != "running" or not started_sec or not o_handle:
+                h2h = _compute_h2h(cur, c_handle, o_handle) if o_handle else None
+                return _fix_serialize_duel(row, h2h)
+
+            min_gap = 3 if force else 6
+            if now_sec < deadline_sec and (now_sec - last_polled_sec) < min_gap:
+                h2h = _compute_h2h(cur, c_handle, o_handle)
+                return _fix_serialize_duel(row, h2h)
+
+            try:
+                problems = json.loads(row[19] or "[]")
+            except Exception:
+                problems = []
+
+    prob_by_id = {str(p["id"]): p for p in problems if isinstance(p, dict) and p.get("id")}
+
+    # 并行拉取双方近期提交（gzip，极快）
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fc = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": c_handle, "from": 1, "count": 50}, 12)
+        fo = pool.submit(_fetch_cf_json_gzip, "user.status", {"handle": o_handle, "from": 1, "count": 50}, 12)
+        res_c = fc.result()
+        res_o = fo.result()
+
+    def _eval_side(subs_resp, side_name: str, handle: str):
+        subs = subs_resp.get("result") if (subs_resp and isinstance(subs_resp.get("result"), list)) else []
+        # 按提交 id 升序重放
+        valid_subs = []
+        for s in subs:
+            if not isinstance(s, dict):
+                continue
+            ts = int(s.get("creationTimeSeconds") or 0)
+            if ts < started_sec - 5 or ts > deadline_sec + 10:
+                continue
+            prob = s.get("problem") or {}
+            pid = f"{prob.get('contestId')}{prob.get('index')}"
+            if pid not in prob_by_id:
+                continue
+            valid_subs.append((int(s.get("id") or 0), ts, pid, str(s.get("verdict") or "")))
+        valid_subs.sort(key=lambda x: x[0])
+
+        per_prob: Dict[str, Dict[str, Any]] = {}
+        for pid in prob_by_id:
+            per_prob[pid] = {
+                "solved": False,
+                "ac_sec": None,
+                "wrong": 0,
+                "penalty": 0,
+                "testing": False,
+                "last_verdict": "",
+            }
+
+        events: List[Dict[str, Any]] = []
+        for sub_id, ts, pid, verdict in valid_subs:
+            st_p = per_prob[pid]
+            if st_p["solved"]:
+                continue
+            elapsed = max(0, ts - started_sec)
+            letter = prob_by_id[pid].get("letter", "")
+            if verdict in ("", "TESTING"):
+                st_p["testing"] = True
+                st_p["last_verdict"] = "TESTING"
+                continue
+            if verdict == "COMPILATION_ERROR":
+                st_p["last_verdict"] = "CE"
+                continue
+            if verdict == "OK":
+                st_p["solved"] = True
+                st_p["testing"] = False
+                st_p["ac_sec"] = elapsed
+                st_p["penalty"] = (elapsed // 60) + 20 * st_p["wrong"]
+                st_p["last_verdict"] = "OK"
+                events.append(
+                    {
+                        "sub_id": sub_id,
+                        "ts_sec": elapsed,
+                        "side": side_name,
+                        "handle": handle,
+                        "letter": letter,
+                        "problem_id": pid,
+                        "verdict": "OK",
+                        "wrong": st_p["wrong"],
+                        "penalty_add": st_p["penalty"],
+                    }
+                )
+            else:
+                st_p["wrong"] += 1
+                st_p["testing"] = False
+                st_p["last_verdict"] = verdict
+                events.append(
+                    {
+                        "sub_id": sub_id,
+                        "ts_sec": elapsed,
+                        "side": side_name,
+                        "handle": handle,
+                        "letter": letter,
+                        "problem_id": pid,
+                        "verdict": verdict,
+                        "wrong": st_p["wrong"],
+                        "penalty_add": 0,
+                    }
+                )
+
+        solved_cnt = sum(1 for v in per_prob.values() if v["solved"])
+        total_pen = sum(v["penalty"] for v in per_prob.values() if v["solved"])
+        last_ac = max([v["ac_sec"] for v in per_prob.values() if v["solved"] and v["ac_sec"] is not None] or [0])
+        return per_prob, solved_cnt, total_pen, last_ac, events
+
+    c_probs, c_solved, c_pen, c_last_ac, c_events = _eval_side(res_c, "creator", c_handle)
+    o_probs, o_solved, o_pen, o_last_ac, o_events = _eval_side(res_o, "opponent", o_handle)
+
+    all_events = sorted(c_events + o_events, key=lambda x: (x["ts_sec"], x["sub_id"]), reverse=True)[:40]
+    standings_obj = {
+        "creator": c_probs,
+        "opponent": o_probs,
+        "creator_last_ac": c_last_ac,
+        "opponent_last_ac": o_last_ac,
+        "events": all_events,
+        "polled_at": int(time.time() * 1000),
+    }
+
+    p_count = len(problems) or int(row[15] or 4)
+    both_ak = c_solved >= p_count and o_solved >= p_count
+    time_up = now_sec >= deadline_sec
+    should_finish = both_ak or time_up
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE duels
+                SET standings_json = %s,
+                    creator_solved = %s,
+                    creator_penalty = %s,
+                    opponent_solved = %s,
+                    opponent_penalty = %s,
+                    last_polled_at = NOW()
+                WHERE id = %s AND status = 'running'
+                """,
+                (json.dumps(standings_obj, ensure_ascii=False), c_solved, c_pen, o_solved, o_pen, duel_id),
+            )
+
+            if should_finish:
+                if c_solved != o_solved:
+                    winner = "creator" if c_solved > o_solved else "opponent"
+                elif c_pen != o_pen:
+                    winner = "creator" if c_pen < o_pen else "opponent"
+                elif c_last_ac != o_last_ac:
+                    winner = "creator" if c_last_ac < o_last_ac else "opponent"
+                else:
+                    winner = "draw"
+                reason = "completed" if both_ak else "time_up"
+                elo_res = _settle_duel_elo_locked(
+                    cur,
+                    duel_id,
+                    c_handle,
+                    row[6] or "",
+                    int(row[7] or 0),
+                    o_handle,
+                    row[11] or "",
+                    int(row[12] or 0),
+                    winner,
+                    reason,
+                    c_solved,
+                    o_solved,
+                )
+                # 推送战报通知给双方
+                score_txt = f"{c_handle} {c_solved}题({c_pen}分) vs {o_handle} {o_solved}题({o_pen}分)"
+                win_label = "平局" if winner == "draw" else f"{c_handle if winner == 'creator' else o_handle} 获胜"
+                for target_hl, d_elo in (
+                    (c_handle.lower(), elo_res["creator_elo_after"] - elo_res["creator_elo_before"]),
+                    (o_handle.lower(), elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"]),
+                ):
+                    sign = f"+{d_elo}" if d_elo > 0 else str(d_elo)
+                    _push_user_notice(
+                        cur,
+                        target_hl,
+                        "duel_finished",
+                        f"⚔️ 对战结算：{win_label}",
+                        f"{score_txt} · Duel ELO {sign}",
+                        {"duel_code": clean},
+                    )
+
+            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+            updated = cur.fetchone()
+            h2h = _compute_h2h(cur, c_handle, o_handle)
+            return _fix_serialize_duel(updated, h2h)
+
+
+@app.get("/api/v1/duels/overview")
+def duels_overview(authorization: Optional[str] = Header(default=None)):
+    raw = extract_bearer_token(authorization)
+    acc = None
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if raw:
+                acc = find_account_by_raw_token(cur, raw)
+
+            # 全局 Duel ELO 排行榜（前 30 名）
+            cur.execute(
+                """
+                SELECT handle, avatar, cf_rating, elo, peak_elo, wins, losses, draws, streak, best_streak, total_solved
+                FROM duel_ratings
+                WHERE (wins + losses + draws) > 0
+                ORDER BY elo DESC, wins DESC, total_solved DESC
+                LIMIT 30
+                """
+            )
+            leaderboard = []
+            for idx, r in enumerate(cur.fetchall(), start=1):
+                elo = int(r[3] or DUEL_DEFAULT_ELO)
+                leaderboard.append(
+                    {
+                        "rank": idx,
+                        "handle": r[0],
+                        "avatar": r[1] or "",
+                        "cf_rating": int(r[2] or 0),
+                        "elo": elo,
+                        "peak_elo": int(r[4] or elo),
+                        "wins": int(r[5] or 0),
+                        "losses": int(r[6] or 0),
+                        "draws": int(r[7] or 0),
+                        "streak": int(r[8] or 0),
+                        "best_streak": int(r[9] or 0),
+                        "total_solved": int(r[10] or 0),
+                        "tier": _duel_tier(elo),
+                    }
+                )
+
+            my_rating = None
+            active_duels = []
+            history_duels = []
+            if acc and acc["is_verified"] and acc["verified_handle"]:
+                hl = acc["verified_handle"].lower()
+                cur.execute(
+                    """
+                    SELECT handle, avatar, cf_rating, elo, peak_elo, wins, losses, draws, streak, best_streak, total_solved
+                    FROM duel_ratings
+                    WHERE handle_lower = %s
+                    """,
+                    (hl,),
+                )
+                mr = cur.fetchone()
+                if mr:
+                    elo = int(mr[3] or DUEL_DEFAULT_ELO)
+                    my_rating = {
+                        "handle": mr[0],
+                        "avatar": mr[1] or "",
+                        "cf_rating": int(mr[2] or 0),
+                        "elo": elo,
+                        "peak_elo": int(mr[4] or elo),
+                        "wins": int(mr[5] or 0),
+                        "losses": int(mr[6] or 0),
+                        "draws": int(mr[7] or 0),
+                        "streak": int(mr[8] or 0),
+                        "best_streak": int(mr[9] or 0),
+                        "total_solved": int(mr[10] or 0),
+                        "tier": _duel_tier(elo),
+                    }
+                else:
+                    my_rating = {
+                        "handle": acc["verified_handle"],
+                        "avatar": "",
+                        "cf_rating": 0,
+                        "elo": DUEL_DEFAULT_ELO,
+                        "peak_elo": DUEL_DEFAULT_ELO,
+                        "wins": 0,
+                        "losses": 0,
+                        "draws": 0,
+                        "streak": 0,
+                        "best_streak": 0,
+                        "total_solved": 0,
+                        "tier": _duel_tier(DUEL_DEFAULT_ELO),
+                    }
+
+                cur.execute(
+                    DUEL_SELECT_SQL
+                    + """
+                    WHERE (creator_handle_lower = %s OR opponent_handle_lower = %s)
+                      AND status IN ('pending', 'running')
+                    ORDER BY created_at DESC
+                    LIMIT 20
+                    """,
+                    (hl, hl),
+                )
+                active_duels = [_fix_serialize_duel(r) for r in cur.fetchall()]
+
+                cur.execute(
+                    DUEL_SELECT_SQL
+                    + """
+                    WHERE (creator_handle_lower = %s OR opponent_handle_lower = %s)
+                      AND status IN ('finished', 'declined', 'cancelled')
+                    ORDER BY COALESCE(ended_at, created_at) DESC
+                    LIMIT 25
+                    """,
+                    (hl, hl),
+                )
+                history_duels = [_fix_serialize_duel(r) for r in cur.fetchall()]
+
+            # 全站最近完成的 10 场公开对战（观战/热闹氛围）
+            cur.execute(
+                DUEL_SELECT_SQL
+                + """
+                WHERE status IN ('running', 'finished')
+                ORDER BY COALESCE(started_at, created_at) DESC
+                LIMIT 10
+                """
+            )
+            recent_public = [_fix_serialize_duel(r) for r in cur.fetchall()]
+
+    return {
+        "my_rating": my_rating,
+        "active_duels": active_duels,
+        "history_duels": history_duels,
+        "leaderboard": leaderboard,
+        "recent_public": recent_public,
+    }
+
+
+@app.get("/api/v1/duels/h2h/{handle_a}/{handle_b}")
+def duel_h2h(handle_a: str, handle_b: str):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            h2h = _compute_h2h(cur, handle_a, handle_b)
+            cur.execute(
+                "SELECT handle_lower, elo, wins, losses, draws FROM duel_ratings WHERE handle_lower IN (%s, %s)",
+                (handle_a.lower(), handle_b.lower()),
+            )
+            elo_map = {r[0]: {"elo": int(r[1]), "wins": int(r[2]), "losses": int(r[3]), "draws": int(r[4]), "tier": _duel_tier(int(r[1]))} for r in cur.fetchall()}
+    return {
+        "h2h": h2h,
+        "elo_a": elo_map.get(handle_a.lower(), {"elo": DUEL_DEFAULT_ELO, "wins": 0, "losses": 0, "draws": 0, "tier": _duel_tier(DUEL_DEFAULT_ELO)}),
+        "elo_b": elo_map.get(handle_b.lower(), {"elo": DUEL_DEFAULT_ELO, "wins": 0, "losses": 0, "draws": 0, "tier": _duel_tier(DUEL_DEFAULT_ELO)}),
+    }
+
+
+@app.post("/api/v1/duels")
+def create_duel(req: DuelCreateReq, account: Dict[str, Any] = Depends(require_verified_account)):
+    c_handle = account["verified_handle"]
+    c_hl = c_handle.lower()
+    raw_opp = req.opponent_handle.strip()
+    is_open = not bool(raw_opp)
+
+    if raw_opp:
+        if not HANDLE_RE.match(raw_opp):
+            raise HTTPException(status_code=400, detail="对手 CF 用户名格式不正确")
+        if raw_opp.lower() == c_hl:
+            raise HTTPException(status_code=400, detail="不能向自己发起好友对战")
+
+    # 拉取发起者（及指定对手）CF 信息
+    handles_q = f"{c_handle};{raw_opp}" if raw_opp else c_handle
+    info_data = fetch_cf_api_json("user.info", {"handles": handles_q}, timeout=10)
+    users = info_data.get("result") or []
+    info_map = {str(u.get("handle") or "").lower(): u for u in users if isinstance(u, dict)}
+
+    c_info = info_map.get(c_hl) or {}
+    c_avatar = str(c_info.get("titlePhoto") or c_info.get("avatar") or "")
+    c_cf_rating = int(c_info.get("rating") or 0)
+
+    o_handle = ""
+    o_hl = ""
+    o_avatar = ""
+    o_cf_rating = 0
+    if raw_opp:
+        o_info = info_map.get(raw_opp.lower())
+        if not o_info:
+            raise HTTPException(status_code=404, detail=f"未找到 Codeforces 用户：{raw_opp}")
+        o_handle = str(o_info.get("handle") or raw_opp)
+        o_hl = o_handle.lower()
+        o_avatar = str(o_info.get("titlePhoto") or o_info.get("avatar") or "")
+        o_cf_rating = int(o_info.get("rating") or 0)
+
+    if req.rating_mode.strip().lower() == "auto":
+        rmin, rmax = _compute_auto_rating_range(c_cf_rating, o_cf_rating, req.problem_count)
+    else:
+        rmin = max(800, min(3500, req.rating_min))
+        rmax = max(rmin, min(3500, req.rating_max))
+
+    duel_id = f"duel_{secrets.token_hex(8)}"
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            code = _gen_duel_code(cur)
+            c_elo_row = _ensure_duel_rating_row(cur, c_handle, c_avatar, c_cf_rating)
+            o_elo_val = DUEL_DEFAULT_ELO
+            if o_handle:
+                o_elo_row = _ensure_duel_rating_row(cur, o_handle, o_avatar, o_cf_rating)
+                o_elo_val = o_elo_row["elo"]
+
+            cur.execute(
+                """
+                INSERT INTO duels (
+                    id, code, status,
+                    creator_account_id, creator_handle, creator_handle_lower, creator_avatar, creator_cf_rating,
+                    opponent_handle, opponent_handle_lower, opponent_avatar, opponent_cf_rating,
+                    is_open_invite, problem_count, duration_min, rating_min, rating_max, tag_filter, min_contest_id,
+                    creator_elo_before, creator_elo_after, opponent_elo_before, opponent_elo_after
+                )
+                VALUES (
+                    %s, %s, 'pending',
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s
+                )
+                """,
+                (
+                    duel_id, code,
+                    account["id"], c_handle, c_hl, c_avatar, c_cf_rating,
+                    o_handle, o_hl, o_avatar, o_cf_rating,
+                    is_open, req.problem_count, req.duration_min, rmin, rmax, req.tag_filter.strip(), req.min_contest_id,
+                    c_elo_row["elo"], c_elo_row["elo"], o_elo_val, o_elo_val,
+                ),
+            )
+
+            if o_hl:
+                tag_txt = f" · 专题 {req.tag_filter.strip()}" if req.tag_filter.strip() else ""
+                _push_user_notice(
+                    cur,
+                    o_hl,
+                    "duel_invite",
+                    f"⚔️ {c_handle} 向你发起 1v1 竞速对战",
+                    f"{req.problem_count} 题 · {req.duration_min} 分钟 · 难度 {rmin}-{rmax}{tag_txt}",
+                    {"duel_code": code, "creator_handle": c_handle},
+                )
+
+            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+            row = cur.fetchone()
+            h2h = _compute_h2h(cur, c_handle, o_handle) if o_handle else None
+    return _fix_serialize_duel(row, h2h)
+
+
+@app.get("/api/v1/duels/{code}")
+def get_duel_detail(code: str):
+    return _poll_and_update_duel(code, force=False)
+
+
+@app.post("/api/v1/duels/{code}/refresh")
+def refresh_duel_detail(code: str):
+    return _poll_and_update_duel(code, force=True)
+
+
+@app.post("/api/v1/duels/{code}/accept")
+def accept_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
+    clean = code.strip().upper()
+    o_handle = account["verified_handle"]
+    o_hl = o_handle.lower()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s", (clean,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="对战房间不存在")
+            if row[2] != "pending":
+                raise HTTPException(status_code=400, detail="该对战已开始或已结束")
+            if row[5] == o_hl:
+                raise HTTPException(status_code=400, detail="不能自己接受自己发起的对战")
+            if not row[13] and row[10] and row[10] != o_hl:
+                raise HTTPException(status_code=403, detail=f"该约战仅限 {row[9]} 接受")
+
+            duel_id = row[0]
+            c_handle = row[4]
+            c_cf_rating = int(row[7] or 0)
+            p_count = int(row[15] or 4)
+            rmin = int(row[16] or 1400)
+            rmax = int(row[17] or 2000)
+            tag_filter = row[18] or ""
+            is_open = bool(row[13])
+            cur.execute("SELECT min_contest_id FROM duels WHERE id = %s", (duel_id,))
+            mc_row = cur.fetchone()
+            min_cid = int(mc_row[0] or 1200) if mc_row else 1200
+
+    # 拉取应战者 CF 信息（开放链接约战时重算自动难度）
+    o_avatar = row[11] or ""
+    o_cf_rating = int(row[12] or 0)
+    if not o_avatar or o_cf_rating == 0:
+        oi = _fetch_cf_json_gzip("user.info", {"handles": o_handle}, timeout=10)
+        if oi and isinstance(oi.get("result"), list) and oi["result"]:
+            u = oi["result"][0]
+            o_avatar = str(u.get("titlePhoto") or u.get("avatar") or "")
+            o_cf_rating = int(u.get("rating") or 0)
+
+    if is_open and rmin == _compute_auto_rating_range(c_cf_rating, 0, p_count)[0]:
+        rmin, rmax = _compute_auto_rating_range(c_cf_rating, o_cf_rating, p_count)
+
+    # 抽取双方均未做过的梯度好题
+    problems = _pick_duel_problems(c_handle, o_handle, p_count, rmin, rmax, tag_filter, min_cid)
+
+    init_standings = {
+        "creator": {p["id"]: {"solved": False, "ac_sec": None, "wrong": 0, "penalty": 0, "testing": False, "last_verdict": ""} for p in problems},
+        "opponent": {p["id"]: {"solved": False, "ac_sec": None, "wrong": 0, "penalty": 0, "testing": False, "last_verdict": ""} for p in problems},
+        "creator_last_ac": 0,
+        "opponent_last_ac": 0,
+        "events": [],
+        "polled_at": int(time.time() * 1000),
+    }
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            c_elo_row = _ensure_duel_rating_row(cur, c_handle, row[6] or "", c_cf_rating)
+            o_elo_row = _ensure_duel_rating_row(cur, o_handle, o_avatar, o_cf_rating)
+
+            cur.execute(
+                """
+                UPDATE duels
+                SET status = 'running',
+                    opponent_account_id = %s,
+                    opponent_handle = %s,
+                    opponent_handle_lower = %s,
+                    opponent_avatar = %s,
+                    opponent_cf_rating = %s,
+                    rating_min = %s,
+                    rating_max = %s,
+                    problem_count = %s,
+                    problems_json = %s,
+                    standings_json = %s,
+                    creator_elo_before = %s,
+                    creator_elo_after = %s,
+                    opponent_elo_before = %s,
+                    opponent_elo_after = %s,
+                    started_at = NOW(),
+                    last_polled_at = NOW()
+                WHERE id = %s AND status = 'pending'
+                """,
+                (
+                    account["id"], o_handle, o_hl, o_avatar, o_cf_rating,
+                    rmin, rmax, len(problems),
+                    json.dumps(problems, ensure_ascii=False),
+                    json.dumps(init_standings, ensure_ascii=False),
+                    c_elo_row["elo"], c_elo_row["elo"],
+                    o_elo_row["elo"], o_elo_row["elo"],
+                    duel_id,
+                ),
+            )
+            if (cur.rowcount or 0) == 0:
+                raise HTTPException(status_code=409, detail="该对战已被接受或已取消")
+
+            _push_user_notice(
+                cur,
+                c_handle.lower(),
+                "duel_started",
+                f"🔥 {o_handle} 已应战，对战正式开打！",
+                f"房间 {clean} 已抽题并开始倒计时，快去抢占先机！",
+                {"duel_code": clean},
+            )
+
+            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+            updated = cur.fetchone()
+            h2h = _compute_h2h(cur, c_handle, o_handle)
+            return _fix_serialize_duel(updated, h2h)
+
+
+@app.post("/api/v1/duels/{code}/decline")
+def decline_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
+    clean = code.strip().upper()
+    hl = account["verified_handle"].lower()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, status, creator_handle_lower, opponent_handle_lower FROM duels WHERE UPPER(code) = %s",
+                (clean,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="对战不存在")
+            if row[1] != "pending":
+                raise HTTPException(status_code=400, detail="该约战已不在等待状态")
+            if row[3] != hl:
+                raise HTTPException(status_code=403, detail="只有被邀请方可婉拒此约战")
+            cur.execute(
+                "UPDATE duels SET status = 'declined', finish_reason = 'declined', ended_at = NOW() WHERE id = %s",
+                (row[0],),
+            )
+            _push_user_notice(
+                cur,
+                row[2],
+                "duel_declined",
+                f"{account['verified_handle']} 婉拒了你的约战",
+                f"房间 {clean} 已关闭，可以稍后再约。",
+                {"duel_code": clean},
+            )
+    return {"ok": True}
+
+
+@app.post("/api/v1/duels/{code}/cancel")
+def cancel_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
+    clean = code.strip().upper()
+    hl = account["verified_handle"].lower()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, status, creator_handle_lower, opponent_handle_lower,
+                       creator_solved, opponent_solved,
+                       EXTRACT(EPOCH FROM started_at)::BIGINT
+                FROM duels WHERE UPPER(code) = %s
+                """,
+                (clean,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="对战不存在")
+            duel_id, status, c_hl, o_hl, cs, os_, started_sec = row
+            if status == "pending":
+                if c_hl != hl:
+                    raise HTTPException(status_code=403, detail="只有发起者可以取消等待中的约战")
+            elif status == "running":
+                if hl not in (c_hl, o_hl):
+                    raise HTTPException(status_code=403, detail="你不是本场对战参与者")
+                elapsed = int(time.time()) - int(started_sec or 0)
+                if (int(cs or 0) + int(os_ or 0)) > 0 or elapsed > 120:
+                    raise HTTPException(status_code=400, detail="开赛超过 2 分钟或已有过题时不能无责取消，请使用「认输」")
+            else:
+                raise HTTPException(status_code=400, detail="对战已结束")
+
+            cur.execute(
+                "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
+                (duel_id,),
+            )
+    return {"ok": True}
+
+
+@app.post("/api/v1/duels/{code}/resign")
+def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
+    clean = code.strip().upper()
+    hl = account["verified_handle"].lower()
+
+    # 认输前先强制同步一次最新提交，避免刚交 AC 误判
+    _poll_and_update_duel(clean, force=True)
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s", (clean,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="对战不存在")
+            if row[2] != "running":
+                return _fix_serialize_duel(row, _compute_h2h(cur, row[4], row[9]) if row[9] else None)
+
+            c_hl, o_hl = row[5], row[10]
+            if hl not in (c_hl, o_hl):
+                raise HTTPException(status_code=403, detail="只有对战双方可以认输")
+
+            is_creator = hl == c_hl
+            winner_side = "opponent" if is_creator else "creator"
+            reason = "resign_creator" if is_creator else "resign_opponent"
+            c_solved = int(row[23] or 0)
+            o_solved = int(row[25] or 0)
+            started_sec = int(row[33] or 0)
+            elapsed = int(time.time()) - started_sec
+
+            # 若开赛不足 60 秒且双方都还没过题，视为流局取消不计 ELO
+            if elapsed < 60 and c_solved == 0 and o_solved == 0:
+                cur.execute(
+                    "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
+                    (row[0],),
+                )
+            else:
+                elo_res = _settle_duel_elo_locked(
+                    cur,
+                    row[0],
+                    row[4],
+                    row[6] or "",
+                    int(row[7] or 0),
+                    row[9],
+                    row[11] or "",
+                    int(row[12] or 0),
+                    winner_side,
+                    reason,
+                    c_solved,
+                    o_solved,
+                )
+                other_hl = o_hl if is_creator else c_hl
+                other_delta = (
+                    elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"]
+                    if is_creator
+                    else elo_res["creator_elo_after"] - elo_res["creator_elo_before"]
+                )
+                sign = f"+{other_delta}" if other_delta >= 0 else str(other_delta)
+                _push_user_notice(
+                    cur,
+                    other_hl,
+                    "duel_finished",
+                    f"🏆 对手 {account['verified_handle']} 认输，你赢得本场对战！",
+                    f"房间 {clean} 已结算 · Duel ELO {sign}",
+                    {"duel_code": clean},
+                )
+
+            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (row[0],))
+            updated = cur.fetchone()
+            h2h = _compute_h2h(cur, updated[4], updated[9])
+            return _fix_serialize_duel(updated, h2h)

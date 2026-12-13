@@ -94,6 +94,7 @@
         personal: '个人推题',
         upsolve: '赛后补题',
         team: '团队模拟赛',
+        duel: '好友对战',
         orgs: '集训队 / 组织',
         profile: '能力诊断',
         compare: '实力对比',
@@ -214,6 +215,17 @@
         orgVolWindow: '7d',
         orgQualWindow: '7d',
         digestWindow: '1d',
+        duelHubTab: 'history',
+        duelOverview: null,
+        activeDuel: null,
+        duelPollTimer: null,
+        duelClockTimer: null,
+        duelPendingAcceptCode: '',
+        duelCreateCount: 4,
+        duelCreateDur: 45,
+        duelCreateDiffMode: 'auto',
+        duelOppPreviewTimer: null,
+        duelResignArmed: false,
         activeUserInfo: null,
         workspaceUpdatedAt: 0,
         workspacePushTimer: null,
@@ -482,6 +494,10 @@
         if (state.profileData && state.tab === 'profile') renderProfileData(state.profileData, false);
         if (state.compareData && state.tab === 'compare') renderCompareData(state.compareData, false);
         if (state.tab === 'orgs') renderOrgsView();
+        if (state.tab === 'duel') {
+            if (state.activeDuel) renderDuelRoom();
+            else renderDuelHub();
+        }
         refreshAllSegSliders();
         syncNavSlider();
     }
@@ -1067,11 +1083,14 @@
         $('homeSection').hidden = tabName !== 'home';
         $('personalSection').hidden = !showPersonal;
         $('teamSection').hidden = tabName !== 'team';
+        $('duelSection').hidden = tabName !== 'duel';
         $('orgsSection').hidden = tabName !== 'orgs';
         $('similarSection').hidden = tabName !== 'similar';
         $('profileSection').hidden = tabName !== 'profile';
         $('compareSection').hidden = tabName !== 'compare';
         $('bookmarksSection').hidden = tabName !== 'bookmarks';
+
+        if (tabName !== 'duel') stopDuelTimers();
 
         const activeSec = showPersonal ? $('personalSection') : $(`${tabName}Section`);
         if (activeSec) {
@@ -1092,6 +1111,13 @@
             renderPersonalList();
         } else if (tabName === 'team') {
             renderTeamView();
+        } else if (tabName === 'duel') {
+            if (state.activeDuel) {
+                renderDuelRoom();
+                startDuelTimers();
+            } else {
+                loadDuelHub();
+            }
         } else if (tabName === 'orgs') {
             if (state.activeOrg) renderOrgsView();
             else loadMyOrgs();
@@ -3345,6 +3371,10 @@
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
                                     <span>复制踩头链接</span>
                                 </button>
+                                <button class="donk-share-btn" id="btnDuelFromCompare" type="button">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                                    <span>约战一局</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -3399,6 +3429,15 @@
             copyBtn.addEventListener('click', () => {
                 const url = `${window.location.origin}${BASE_PREFIX}/?compare=${encodeURIComponent(dataA.username)},${encodeURIComponent(dataB.username)}`;
                 copyText(url, '踩头链接已复制，丢群里点开就能看');
+            });
+        }
+
+        const duelFromCmpBtn = $('btnDuelFromCompare');
+        if (duelFromCmpBtn) {
+            duelFromCmpBtn.addEventListener('click', () => {
+                const myH = ((state.account && state.account.verified_handle) || '').toLowerCase();
+                const opp = (myH && dataB.username.toLowerCase() === myH) ? dataA.username : dataB.username;
+                openCreateDuelModal(opp);
             });
         }
 
@@ -3485,6 +3524,7 @@
     function renderInboxBadges() {
         const unread = Number(state.inbox && state.inbox.unread_count) || 0;
         const pendingCnt = (state.inbox && Array.isArray(state.inbox.pending_invites)) ? state.inbox.pending_invites.length : 0;
+        const pendingDuels = (state.inbox && Array.isArray(state.inbox.pending_duels)) ? state.inbox.pending_duels.length : 0;
         const bellBadge = $('inboxUnreadBadge');
         if (bellBadge) {
             bellBadge.hidden = unread <= 0;
@@ -3494,6 +3534,11 @@
         if (navBadge) {
             navBadge.hidden = pendingCnt <= 0;
             navBadge.textContent = String(pendingCnt);
+        }
+        const duelBadge = $('navDuelBadge');
+        if (duelBadge) {
+            duelBadge.hidden = pendingDuels <= 0;
+            duelBadge.textContent = String(pendingDuels);
         }
     }
 
@@ -3511,7 +3556,28 @@
         const body = $('inboxModalBody');
         if (!body) return;
         const invites = (state.inbox && state.inbox.pending_invites) || [];
+        const pendingDuels = (state.inbox && state.inbox.pending_duels) || [];
         const notices = (state.inbox && state.inbox.notifications) || [];
+
+        const duelInvHtml = pendingDuels.length ? `
+            <div>
+                <div class="inbox-section-label">⚔️ 待应战的好友对战（${pendingDuels.length}）</div>
+                <div class="inbox-list">${pendingDuels.map((d) => `
+                    <div class="inbox-item invite">
+                        <div class="inbox-item-top">
+                            <div>
+                                <div class="inbox-item-title"><strong>${escapeHtml(d.creator_handle)}</strong> 向你发起 1v1 竞速对战</div>
+                                <div class="inbox-item-sub">${d.problem_count} 题 · ${d.duration_min} 分钟 · 难度 ${d.rating_min}-${d.rating_max}${d.tag_filter ? ` · ${escapeHtml(d.tag_filter)}` : ''} · ${formatShortTime(d.created_at)}</div>
+                            </div>
+                        </div>
+                        <div class="inbox-item-acts">
+                            <button class="btn btn-glass btn-xs btn-duel-inv-decline" data-code="${escapeHtml(d.code)}" type="button">婉拒</button>
+                            <button class="btn btn-primary btn-xs btn-duel-inv-accept" data-code="${escapeHtml(d.code)}" type="button">立即应战</button>
+                        </div>
+                    </div>
+                `).join('')}</div>
+            </div>
+        ` : '';
 
         const invHtml = invites.length ? invites.map((inv) => `
             <div class="inbox-item invite">
@@ -3528,19 +3594,23 @@
             </div>
         `).join('') : `<div style="font-size:12.5px;color:var(--ink-3);padding:8px 2px">暂无待处理的组织邀请</div>`;
 
-        const ntfHtml = notices.length ? notices.map((n) => `
-            <div class="inbox-item">
-                <div class="inbox-item-top">
-                    <div>
-                        <div class="inbox-item-title">${escapeHtml(n.title)}</div>
-                        ${n.body ? `<div class="inbox-item-sub">${escapeHtml(n.body)}</div>` : ''}
+        const ntfHtml = notices.length ? notices.map((n) => {
+            const duelCode = n.meta && n.meta.duel_code ? String(n.meta.duel_code) : '';
+            return `
+                <div class="inbox-item${duelCode ? ' clickable' : ''}" ${duelCode ? `data-open-duel="${escapeHtml(duelCode)}" style="cursor:pointer"` : ''}>
+                    <div class="inbox-item-top">
+                        <div>
+                            <div class="inbox-item-title">${escapeHtml(n.title)}</div>
+                            ${n.body ? `<div class="inbox-item-sub">${escapeHtml(n.body)}</div>` : ''}
+                        </div>
+                        <span class="inbox-item-sub num" style="flex-shrink:0">${formatShortTime(n.created_at)}</span>
                     </div>
-                    <span class="inbox-item-sub num" style="flex-shrink:0">${formatShortTime(n.created_at)}</span>
                 </div>
-            </div>
-        `).join('') : `<div style="font-size:12.5px;color:var(--ink-3);padding:8px 2px">暂无历史通知</div>`;
+            `;
+        }).join('') : `<div style="font-size:12.5px;color:var(--ink-3);padding:8px 2px">暂无历史通知</div>`;
 
         body.innerHTML = `
+            ${duelInvHtml}
             <div>
                 <div class="inbox-section-label">待处理的组织邀请（${invites.length}）</div>
                 <div class="inbox-list">${invHtml}</div>
@@ -3550,6 +3620,37 @@
                 <div class="inbox-list">${ntfHtml}</div>
             </div>
         `;
+
+        body.querySelectorAll('.btn-duel-inv-accept').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const code = btn.dataset.code;
+                btn.disabled = true;
+                btn.textContent = '抽题开赛中...';
+                const ok = await acceptActiveDuel(code);
+                if (ok) closeInboxModal();
+                else {
+                    btn.disabled = false;
+                    btn.textContent = '立即应战';
+                }
+            });
+        });
+        body.querySelectorAll('.btn-duel-inv-decline').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const code = btn.dataset.code;
+                btn.disabled = true;
+                await declineDuelInvite(code);
+                await loadInbox();
+            });
+        });
+        body.querySelectorAll('[data-open-duel]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const code = el.dataset.openDuel;
+                if (!code) return;
+                closeInboxModal();
+                switchTab('duel');
+                openDuelRoom(code);
+            });
+        });
 
         body.querySelectorAll('.btn-inv-respond').forEach((btn) => {
             btn.addEventListener('click', async () => {
@@ -3582,7 +3683,7 @@
         await apiCloud('POST', '/inbox/read', {});
         if (state.inbox) {
             state.inbox.notifications = (state.inbox.notifications || []).map((n) => ({ ...n, is_read: true }));
-            state.inbox.unread_count = (state.inbox.pending_invites || []).length;
+            state.inbox.unread_count = (state.inbox.pending_invites || []).length + (state.inbox.pending_duels || []).length;
             renderInboxBadges();
         }
     }
@@ -4032,8 +4133,11 @@
                         ${c3Html}
                         ${c4Html}
                         ${c5Html}
-                        <div style="text-align:right">
-                            ${cmpDisabled ? `<button class="btn btn-glass btn-xs btn-org-diag" data-h="${escapeHtml(m.handle)}" type="button">诊断</button>` : `<button class="btn btn-glass btn-xs btn-org-vs" data-h="${escapeHtml(m.handle)}" type="button">踩头</button>`}
+                        <div style="text-align:right;display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap">
+                            ${cmpDisabled
+                                ? `<button class="btn btn-glass btn-xs btn-org-diag" data-h="${escapeHtml(m.handle)}" type="button">诊断</button>`
+                                : `<button class="btn btn-glass btn-xs btn-org-vs" data-h="${escapeHtml(m.handle)}" type="button">踩头</button><button class="btn btn-glass btn-xs btn-org-duel" data-h="${escapeHtml(m.handle)}" type="button">约战</button>`
+                            }
                         </div>
                     </div>
                 `;
@@ -4135,6 +4239,12 @@
                 $('profileHandleInput').value = btn.dataset.h || '';
                 switchTab('profile');
                 fetchProfileDiagnosis();
+            });
+        });
+        root.querySelectorAll('.btn-org-duel').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const target = btn.dataset.h || '';
+                if (target) openCreateDuelModal(target);
             });
         });
 
@@ -4794,7 +4904,11 @@
         notifyBridgeToken();
         closeAuthModal();
         showToast(toastText, 'success');
-        if (state.orgPendingInviteCode && state.orgPendingInviteToken) {
+        if (state.duelPendingAcceptCode) {
+            const dcode = state.duelPendingAcceptCode;
+            state.duelPendingAcceptCode = '';
+            await acceptActiveDuel(dcode);
+        } else if (state.orgPendingInviteCode && state.orgPendingInviteToken) {
             const code = state.orgPendingInviteCode;
             const tok = state.orgPendingInviteToken;
             state.orgPendingInviteCode = '';
@@ -4802,6 +4916,9 @@
             await joinOrgByInviteLink(code, tok);
         } else if (state.tab === 'orgs') {
             loadMyOrgs();
+        } else if (state.tab === 'duel') {
+            if (state.activeDuel) openDuelRoom(state.activeDuel.code);
+            else loadDuelHub();
         }
     }
 
@@ -5316,6 +5433,1016 @@
         showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}${attHint}）`, 'success');
     }
 
+    // ==================== 1v1 好友竞速对战 & Duel ELO ====================
+    function stopDuelTimers() {
+        if (state.duelPollTimer) { clearInterval(state.duelPollTimer); state.duelPollTimer = null; }
+        if (state.duelClockTimer) { clearInterval(state.duelClockTimer); state.duelClockTimer = null; }
+    }
+
+    function formatElapsedMMSS(sec) {
+        const s = Math.max(0, Math.floor(Number(sec) || 0));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    }
+
+    function formatCountdownHMS(ms) {
+        const total = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function startDuelTimers() {
+        stopDuelTimers();
+        const d = state.activeDuel;
+        if (!d) return;
+        if (d.status === 'running') {
+            const updateClock = () => {
+                const el = $('duelLiveClock');
+                if (!el || !state.activeDuel || state.activeDuel.status !== 'running') return;
+                const rem = (state.activeDuel.deadline_at || 0) - Date.now();
+                el.textContent = formatCountdownHMS(rem);
+                el.classList.toggle('urgent', rem > 0 && rem <= 5 * 60 * 1000);
+                if (rem <= 0) {
+                    refreshActiveDuel(true);
+                }
+            };
+            updateClock();
+            state.duelClockTimer = setInterval(updateClock, 1000);
+            state.duelPollTimer = setInterval(() => {
+                if (state.tab === 'duel' && state.activeDuel && state.activeDuel.status === 'running') {
+                    refreshActiveDuel(false);
+                }
+            }, 8500);
+        } else if (d.status === 'pending') {
+            // 等待对方接受时每 5 秒检查一次状态，对方一应战立刻开打！
+            state.duelPollTimer = setInterval(async () => {
+                if (state.tab !== 'duel' || !state.activeDuel || state.activeDuel.status !== 'pending') return;
+                const res = await apiCloud('GET', `/duels/${encodeURIComponent(state.activeDuel.code)}`, null, false);
+                if (res.ok && res.data && res.data.code) {
+                    const prev = state.activeDuel.status;
+                    state.activeDuel = res.data;
+                    if (res.data.status !== prev) {
+                        renderDuelRoom();
+                        startDuelTimers();
+                        if (res.data.status === 'running') {
+                            showToast(`🔥 ${res.data.opponent.handle} 已应战，比赛开始！`, 'success');
+                        }
+                    }
+                }
+            }, 5000);
+        }
+    }
+
+    async function loadDuelHub() {
+        stopDuelTimers();
+        state.activeDuel = null;
+        $('duelHubView').hidden = false;
+        $('duelRoomView').hidden = true;
+        const listEl = $('duelHubList');
+        if (listEl && !state.duelOverview) renderSkeleton(listEl, 4);
+
+        const res = await apiCloud('GET', '/duels/overview', null, Boolean(state.token));
+        if (!res.ok || !res.data) {
+            if (listEl) listEl.innerHTML = `<div class="empty-card"><h3>加载对战大厅失败</h3><p>${escapeHtml((res.data && res.data.detail) || '请稍后重试')}</p></div>`;
+            return;
+        }
+        state.duelOverview = res.data;
+        renderDuelHub();
+    }
+
+    function renderDuelHub() {
+        const data = state.duelOverview;
+        if (!data) return;
+        const myCard = $('duelMyCard');
+        const activeWrap = $('duelActiveWrap');
+        const listEl = $('duelHubList');
+        const myH = ((state.account && state.account.verified_handle) || '').toLowerCase();
+
+        if (myCard) {
+            if (data.my_rating) {
+                const mr = data.my_rating;
+                const games = mr.wins + mr.losses + mr.draws;
+                const wr = games > 0 ? Math.round((mr.wins / games) * 100) : 0;
+                const avHtml = mr.avatar
+                    ? `<img class="duel-my-av" src="${escapeHtml(normalizeAvatar(mr.avatar))}" alt="">`
+                    : `<span class="duel-my-av">${escapeHtml((mr.handle || 'CF').slice(0, 2).toUpperCase())}</span>`;
+                const streakTxt = mr.streak > 0 ? `🔥 ${mr.streak} 连胜` : (mr.streak < 0 ? `${Math.abs(mr.streak)} 连败` : '—');
+                myCard.innerHTML = `
+                    <div class="duel-my-card">
+                        <div class="duel-my-id">
+                            ${avHtml}
+                            <div style="min-width:0">
+                                <div class="duel-my-name">${escapeHtml(mr.handle)}</div>
+                                <span class="duel-tier-pill" style="color:${escapeHtml((mr.tier && mr.tier.color) || '#94a3b8')}">${escapeHtml((mr.tier && mr.tier.name) || '白银决斗者')}</span>
+                            </div>
+                        </div>
+                        <div class="duel-stat-box">
+                            <span class="duel-stat-lbl">Duel ELO</span>
+                            <span class="duel-stat-val elo num">${mr.elo}</span>
+                        </div>
+                        <div class="duel-stat-box">
+                            <span class="duel-stat-lbl">历史巅峰</span>
+                            <span class="duel-stat-val num">${mr.peak_elo}</span>
+                        </div>
+                        <div class="duel-stat-box">
+                            <span class="duel-stat-lbl">胜 / 负 / 平</span>
+                            <span class="duel-stat-val num" style="font-size:16px">${mr.wins}W · ${mr.losses}L · ${mr.draws}D</span>
+                        </div>
+                        <div class="duel-stat-box">
+                            <span class="duel-stat-lbl">胜率 · 状态</span>
+                            <span class="duel-stat-val num" style="font-size:15px">${games ? `${wr}%` : '未定级'} · ${streakTxt}</span>
+                        </div>
+                    </div>
+                `;
+            } else {
+                myCard.innerHTML = `
+                    <div class="banner-strip" style="margin-bottom:14px">
+                        <span>绑定 Codeforces 账号后即可发起 1v1 好友竞速、收发站内战书并计入 Duel ELO 积分榜。</span>
+                        <button class="btn btn-primary btn-xs" id="btnBindFromDuel" type="button">立即绑定</button>
+                    </div>
+                `;
+                const b = $('btnBindFromDuel');
+                if (b) b.addEventListener('click', () => openAuthModal(true));
+            }
+        }
+
+        if (activeWrap) {
+            const actives = data.active_duels || [];
+            if (!actives.length) {
+                activeWrap.innerHTML = '';
+            } else {
+                activeWrap.innerHTML = `<div class="duel-active-stack">${actives.map((d) => {
+                    const isLive = d.status === 'running';
+                    const isIncoming = d.status === 'pending' && myH && d.opponent.handle.toLowerCase() === myH;
+                    const oppLabel = d.opponent.handle || '公开链接等待对手';
+                    const title = isLive
+                        ? `🔥 进行中：${escapeHtml(d.creator.handle)} (${d.creator.solved}题) vs ${escapeHtml(oppLabel)} (${d.opponent.solved}题)`
+                        : (isIncoming
+                            ? `⚔️ ${escapeHtml(d.creator.handle)} 向你发起 1v1 竞速约战`
+                            : `⏳ 等待应战：${escapeHtml(d.creator.handle)} vs ${escapeHtml(oppLabel)}`);
+                    const meta = `房间 ${escapeHtml(d.code)} · ${d.problem_count} 题 · ${d.duration_min} 分钟 · 难度 ${d.rating_min}-${d.rating_max}${d.tag_filter ? ` · ${escapeHtml(d.tag_filter)}` : ''}`;
+                    const acts = isIncoming
+                        ? `<button class="btn btn-glass btn-xs btn-hub-duel-decline" data-code="${escapeHtml(d.code)}" type="button">婉拒</button>
+                           <button class="btn btn-primary btn-xs btn-hub-duel-accept" data-code="${escapeHtml(d.code)}" type="button">立即应战</button>`
+                        : `<button class="btn ${isLive ? 'btn-primary' : 'btn-glass'} btn-xs btn-hub-duel-open" data-code="${escapeHtml(d.code)}" type="button">${isLive ? '进入战场' : '查看房间'}</button>`;
+                    return `
+                        <div class="duel-active-card ${isLive ? 'live' : (isIncoming ? 'incoming' : '')}">
+                            <div class="duel-active-left">
+                                ${isLive ? '<span class="duel-live-dot"></span>' : ''}
+                                <div>
+                                    <div class="duel-active-title">${title}</div>
+                                    <div class="duel-active-meta">${meta}</div>
+                                </div>
+                            </div>
+                            <div class="duel-active-acts">${acts}</div>
+                        </div>
+                    `;
+                }).join('')}</div>`;
+
+                activeWrap.querySelectorAll('.btn-hub-duel-open').forEach((btn) => {
+                    btn.addEventListener('click', () => openDuelRoom(btn.dataset.code));
+                });
+                activeWrap.querySelectorAll('.btn-hub-duel-accept').forEach((btn) => {
+                    btn.addEventListener('click', async () => {
+                        btn.disabled = true;
+                        btn.textContent = '抽题开赛中...';
+                        const ok = await acceptActiveDuel(btn.dataset.code);
+                        if (!ok) { btn.disabled = false; btn.textContent = '立即应战'; }
+                    });
+                });
+                activeWrap.querySelectorAll('.btn-hub-duel-decline').forEach((btn) => {
+                    btn.addEventListener('click', async () => {
+                        btn.disabled = true;
+                        await declineDuelInvite(btn.dataset.code);
+                        await loadDuelHub();
+                    });
+                });
+            }
+        }
+
+        if (!listEl) return;
+        const tab = state.duelHubTab || 'history';
+        if (tab === 'leaderboard') {
+            const lb = data.leaderboard || [];
+            if (!lb.length) {
+                listEl.innerHTML = `<div class="empty-card"><h3>Duel ELO 榜还是空的</h3><p>打完第一场 1v1 好友竞速后，双方就会登上全站对战积分榜！</p></div>`;
+                return;
+            }
+            listEl.innerHTML = `
+                <div class="duel-list-card">
+                    <div class="duel-lb-row head">
+                        <span>排名</span>
+                        <span>选手</span>
+                        <span>Duel ELO</span>
+                        <span class="hide-sm">段位</span>
+                        <span>胜 / 负 / 平</span>
+                        <span class="hide-sm">历史峰值</span>
+                        <span style="text-align:right">操作</span>
+                    </div>
+                    ${lb.map((p) => {
+                        const isMe = myH && p.handle.toLowerCase() === myH;
+                        const av = p.avatar
+                            ? `<img class="trusted-avatar" src="${escapeHtml(normalizeAvatar(p.avatar))}" alt="">`
+                            : `<span class="trusted-avatar">${escapeHtml(p.handle.slice(0, 2).toUpperCase())}</span>`;
+                        const stBadge = p.streak >= 2 ? `<span style="margin-left:6px;font-size:11px;color:#f59e0b">🔥${p.streak}连胜</span>` : '';
+                        return `
+                            <div class="duel-lb-row">
+                                <span class="num" style="font-weight:700;color:${p.rank <= 3 ? '#f5d38a' : 'var(--ink-3)'}">#${p.rank}</span>
+                                <div class="trusted-left">
+                                    ${av}
+                                    <div class="trusted-meta">
+                                        <div class="trusted-handle">${escapeHtml(p.handle)}${stBadge}</div>
+                                        <div class="trusted-sub num">CF ${p.cf_rating || 'unrated'} · 累计 ${p.total_solved} 题</div>
+                                    </div>
+                                </div>
+                                <span class="num" style="font-size:16px;font-weight:800;color:${escapeHtml(p.tier.color)}">${p.elo}</span>
+                                <span class="hide-sm" style="font-size:12px;color:${escapeHtml(p.tier.color)};font-weight:600">${escapeHtml(p.tier.name)}</span>
+                                <span class="num" style="font-size:12.5px;color:var(--ink-2)">${p.wins}W ${p.losses}L ${p.draws}D</span>
+                                <span class="num hide-sm" style="font-size:12.5px;color:var(--ink-3)">${p.peak_elo}</span>
+                                <div style="text-align:right">
+                                    ${isMe ? '<span style="font-size:11.5px;color:var(--ink-3)">我自己</span>' : `<button class="btn btn-glass btn-xs btn-lb-duel" data-h="${escapeHtml(p.handle)}" type="button">约战</button>`}
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+            listEl.querySelectorAll('.btn-lb-duel').forEach((btn) => {
+                btn.addEventListener('click', () => openCreateDuelModal(btn.dataset.h));
+            });
+            return;
+        }
+
+        const items = tab === 'public' ? (data.recent_public || []) : (data.history_duels || []);
+        if (!items.length) {
+            listEl.innerHTML = `<div class="empty-card"><h3>${tab === 'public' ? '暂无全站近期对局' : '还没有对战记录'}</h3><p>点右上角「发起对战」，向好友或集训队队友下战书吧！</p></div>`;
+            return;
+        }
+
+        listEl.innerHTML = `
+            <div class="duel-list-card">
+                <div class="duel-row head">
+                    <span>结果</span>
+                    <span>对阵双方</span>
+                    <span class="hide-sm">比分（题数 / 罚时）</span>
+                    <span class="hide-sm">ELO 变化</span>
+                    <span style="text-align:right">操作</span>
+                </div>
+                ${items.map((d) => {
+                    const isCreator = myH && d.creator.handle.toLowerCase() === myH;
+                    const isOpp = myH && d.opponent.handle.toLowerCase() === myH;
+                    let pillCls = 'draw';
+                    let pillTxt = '平局';
+                    let deltaHtml = '<span class="duel-elo-delta zero num">0</span>';
+                    if (d.status === 'running') {
+                        pillCls = 'live';
+                        pillTxt = 'LIVE';
+                        deltaHtml = '<span class="duel-elo-delta zero">进行中</span>';
+                    } else if (d.status === 'declined') {
+                        pillCls = 'draw';
+                        pillTxt = '已婉拒';
+                    } else if (d.status === 'cancelled' || d.finish_reason === 'no_contest') {
+                        pillCls = 'draw';
+                        pillTxt = d.finish_reason === 'no_contest' ? '流局' : '已取消';
+                    } else if (tab === 'history' && (isCreator || isOpp)) {
+                        const myWin = (isCreator && d.winner_side === 'creator') || (isOpp && d.winner_side === 'opponent');
+                        const myLoss = (isCreator && d.winner_side === 'opponent') || (isOpp && d.winner_side === 'creator');
+                        pillCls = myWin ? 'win' : (myLoss ? 'loss' : 'draw');
+                        pillTxt = myWin ? '胜利' : (myLoss ? '落败' : '平局');
+                        const delta = isCreator ? d.creator.elo_delta : d.opponent.elo_delta;
+                        const dCls = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'zero');
+                        deltaHtml = `<span class="duel-elo-delta ${dCls} num">${delta > 0 ? `+${delta}` : delta}</span>`;
+                    } else {
+                        const w = d.winner_side === 'creator' ? d.creator.handle : (d.winner_side === 'opponent' ? d.opponent.handle : '');
+                        pillCls = w ? 'win' : 'draw';
+                        pillTxt = w ? '已决胜' : '平局';
+                        const dc = d.creator.elo_delta;
+                        deltaHtml = `<span class="duel-elo-delta ${dc > 0 ? 'pos' : (dc < 0 ? 'neg' : 'zero')} num">${dc > 0 ? `+${dc}` : dc}</span>`;
+                    }
+                    const scoreStr = `${d.creator.solved} (${d.creator.penalty}) : ${d.opponent.solved} (${d.opponent.penalty})`;
+                    return `
+                        <div class="duel-row">
+                            <span class="duel-res-pill ${pillCls}">${pillTxt}</span>
+                            <div style="min-width:0">
+                                <div style="font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                    ${escapeHtml(d.creator.handle)} <span style="color:var(--ink-3);font-weight:500">vs</span> ${escapeHtml(d.opponent.handle || '未应战')}
+                                </div>
+                                <div style="font-size:11.5px;color:var(--ink-3)">
+                                    ${escapeHtml(d.code)} · ${d.problem_count} 题 · ${d.rating_min}-${d.rating_max} · ${formatShortTime(d.ended_at || d.started_at || d.created_at)}
+                                </div>
+                            </div>
+                            <span class="num hide-sm" style="font-weight:600;color:var(--ink-2)">${scoreStr}</span>
+                            <div class="hide-sm">${deltaHtml}</div>
+                            <div style="text-align:right">
+                                <button class="btn btn-glass btn-xs btn-hist-duel-open" data-code="${escapeHtml(d.code)}" type="button">${d.status === 'running' ? '观战' : '战报'}</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        `;
+        listEl.querySelectorAll('.btn-hist-duel-open').forEach((btn) => {
+            btn.addEventListener('click', () => openDuelRoom(btn.dataset.code));
+        });
+    }
+
+    async function openDuelRoom(code) {
+        const clean = String(code || '').trim().toUpperCase();
+        if (!clean) return;
+        stopDuelTimers();
+        state.duelResignArmed = false;
+        $('duelHubView').hidden = true;
+        $('duelRoomView').hidden = false;
+        renderSkeleton($('duelRoomView'), 4);
+
+        const res = await apiCloud('GET', `/duels/${encodeURIComponent(clean)}`, null, false);
+        if (!res.ok || !res.data || !res.data.code) {
+            $('duelRoomView').innerHTML = `
+                <div class="empty-card">
+                    <h3>未找到对战房间 ${escapeHtml(clean)}</h3>
+                    <p>${escapeHtml((res.data && res.data.detail) || '请检查对战码是否正确')}</p>
+                    <button class="btn btn-glass btn-sm" id="btnDuelErrBack" type="button" style="margin-top:12px">返回对战大厅</button>
+                </div>
+            `;
+            const b = $('btnDuelErrBack');
+            if (b) b.addEventListener('click', loadDuelHub);
+            return;
+        }
+        state.activeDuel = res.data;
+        renderDuelRoom();
+        startDuelTimers();
+    }
+
+    async function refreshActiveDuel(force = true) {
+        if (!state.activeDuel || !state.activeDuel.code) return;
+        const code = state.activeDuel.code;
+        const prevStatus = state.activeDuel.status;
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/refresh`, {}, false);
+        if (res.ok && res.data && res.data.code) {
+            state.activeDuel = res.data;
+            renderDuelRoom();
+            if (prevStatus === 'running' && res.data.status === 'finished') {
+                stopDuelTimers();
+                loadInbox();
+                showToast('🏁 对战已结束，Duel ELO 已结算！', 'success');
+            }
+        }
+    }
+
+    async function acceptActiveDuel(code) {
+        const clean = String(code || '').trim().toUpperCase();
+        if (!state.account || !state.account.is_verified) {
+            state.duelPendingAcceptCode = clean;
+            showToast('请先绑定或登录你的 CF 账号即可自动应战', 'info');
+            openAuthModal(false);
+            return false;
+        }
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(clean)}/accept`, {});
+        if (!res.ok || !res.data || !res.data.code) {
+            showToast((res.data && res.data.detail) || '接受应战失败', 'error');
+            return false;
+        }
+        state.activeDuel = res.data;
+        switchTab('duel');
+        $('duelHubView').hidden = true;
+        $('duelRoomView').hidden = false;
+        renderDuelRoom();
+        startDuelTimers();
+        loadInbox();
+        showToast('🔥 已抽题并开始倒计时，祝你旗开得胜！', 'success');
+        return true;
+    }
+
+    async function declineDuelInvite(code) {
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/decline`, {});
+        if (res.ok) showToast('已婉拒该约战', 'info');
+        else showToast((res.data && res.data.detail) || '操作失败', 'error');
+    }
+
+    async function cancelActiveDuel(code) {
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/cancel`, {});
+        if (!res.ok) {
+            showToast((res.data && res.data.detail) || '取消失败', 'error');
+            return;
+        }
+        showToast('对战已取消', 'info');
+        loadDuelHub();
+    }
+
+    async function resignActiveDuel(code) {
+        if (!state.duelResignArmed) {
+            state.duelResignArmed = true;
+            const btn = $('btnDuelResign');
+            if (btn) btn.textContent = '再点一次确认认输';
+            setTimeout(() => {
+                if (state.duelResignArmed) {
+                    state.duelResignArmed = false;
+                    const b2 = $('btnDuelResign');
+                    if (b2) b2.textContent = '认输';
+                }
+            }, 4000);
+            return;
+        }
+        state.duelResignArmed = false;
+        const btn = $('btnDuelResign');
+        if (btn) { btn.disabled = true; btn.textContent = '结算中...'; }
+        const res = await apiCloud('POST', `/duels/${encodeURIComponent(code)}/resign`, {});
+        if (!res.ok || !res.data) {
+            if (btn) { btn.disabled = false; btn.textContent = '认输'; }
+            showToast((res.data && res.data.detail) || '认输失败', 'error');
+            return;
+        }
+        state.activeDuel = res.data;
+        stopDuelTimers();
+        renderDuelRoom();
+        loadInbox();
+        showToast(res.data.status === 'cancelled' ? '开赛不足 1 分钟且无人过题，已流局取消（不扣 ELO）' : '已认输并完成结算', 'info');
+    }
+
+    async function rematchDuel(d) {
+        if (!state.account || !state.account.is_verified) {
+            openAuthModal(false);
+            return;
+        }
+        const myH = state.account.verified_handle.toLowerCase();
+        const opp = d.creator.handle.toLowerCase() === myH ? d.opponent.handle : d.creator.handle;
+        openCreateDuelModal(opp, {
+            count: d.problem_count,
+            dur: d.duration_min,
+            tag: d.tag_filter || '',
+        });
+    }
+
+    function renderDuelRoom() {
+        const root = $('duelRoomView');
+        const d = state.activeDuel;
+        if (!root || !d) return;
+        const myH = ((state.account && state.account.verified_handle) || '').toLowerCase();
+        const isCreator = myH && d.creator.handle.toLowerCase() === myH;
+        const isOpponent = myH && d.opponent.handle && d.opponent.handle.toLowerCase() === myH;
+        const canAccept = d.status === 'pending' && !isCreator && (d.is_open_invite || isOpponent || !myH);
+        const shareUrl = `${window.location.origin}${BASE_PREFIX}/?duel=${encodeURIComponent(d.code)}`;
+
+        const renderFighter = (f, side) => {
+            const hasUser = Boolean(f && f.handle);
+            const av = hasUser && f.avatar
+                ? `<img class="duel-fighter-av" src="${escapeHtml(normalizeAvatar(f.avatar))}" alt="">`
+                : `<span class="duel-fighter-av">${hasUser ? escapeHtml(f.handle.slice(0, 2).toUpperCase()) : '?'}</span>`;
+            const deltaHtml = (d.status === 'finished' && d.elo_settled && f.elo_delta !== 0)
+                ? `<span class="duel-elo-delta ${f.elo_delta > 0 ? 'pos' : 'neg'} num" style="margin-left:4px">${f.elo_delta > 0 ? `+${f.elo_delta}` : f.elo_delta}</span>`
+                : '';
+            const crown = (d.status === 'finished' && d.winner_side === side) ? '👑 ' : '';
+            return `
+                <div class="duel-fighter ${side === 'creator' ? 'left' : 'right'}">
+                    ${av}
+                    <div style="min-width:0">
+                        <div class="duel-fighter-name">${crown}${escapeHtml(hasUser ? f.handle : '等待好友应战')}</div>
+                        <div class="duel-fighter-meta num">
+                            ${hasUser
+                                ? `<span>CF ${f.cf_rating || 'unrated'} · Duel ELO <strong>${f.elo_after}</strong>${deltaHtml}</span>`
+                                : `<span>复制约战链接发给好友即可开打</span>`
+                            }
+                        </div>
+                        ${d.status === 'running' || d.status === 'finished' ? `
+                            <div class="duel-fighter-score num">
+                                <span class="duel-big-solved">${f.solved} 题</span>
+                                <span class="duel-pen-lbl">罚时 ${f.penalty} min</span>
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        };
+
+        let centerHtml = '';
+        if (d.status === 'pending') {
+            centerHtml = `
+                <span class="duel-status-badge">等待应战</span>
+                <div class="duel-clock num">VS</div>
+                <div class="duel-config-line">${d.problem_count} 题 · ${d.duration_min} 分钟 · 难度 ${d.rating_min}-${d.rating_max}${d.tag_filter ? ` · ${escapeHtml(d.tag_filter)}` : ''}</div>
+            `;
+        } else if (d.status === 'running') {
+            const rem = (d.deadline_at || 0) - Date.now();
+            centerHtml = `
+                <span class="duel-status-badge running">● LIVE 竞速中</span>
+                <div class="duel-clock num${rem <= 300000 ? ' urgent' : ''}" id="duelLiveClock">${formatCountdownHMS(rem)}</div>
+                <div class="duel-config-line">${d.problem_count} 题 · 难度 ${d.rating_min}-${d.rating_max}${d.tag_filter ? ` · ${escapeHtml(d.tag_filter)}` : ''}</div>
+            `;
+        } else if (d.status === 'finished') {
+            let banner = '势均力敌 · 平局';
+            if (d.finish_reason === 'no_contest') banner = '双方均未过题 · 流局';
+            else if (d.winner_side === 'creator') banner = `${d.creator.handle} 获胜！`;
+            else if (d.winner_side === 'opponent') banner = `${d.opponent.handle} 获胜！`;
+            const subReason = d.finish_reason === 'resign_creator'
+                ? `${d.creator.handle} 认输`
+                : (d.finish_reason === 'resign_opponent' ? `${d.opponent.handle} 认输` : (d.finish_reason === 'completed' ? '双方 AK 全场' : '时间到自动结算'));
+            centerHtml = `
+                <span class="duel-status-badge finished">对战已结算</span>
+                <div class="duel-verdict-banner">${escapeHtml(banner)}</div>
+                <div class="duel-config-line">${escapeHtml(subReason)} · ${d.problem_count} 题 · ${d.rating_min}-${d.rating_max}</div>
+            `;
+        } else {
+            centerHtml = `
+                <span class="duel-status-badge">${d.status === 'declined' ? '对方已婉拒' : '对战已取消'}</span>
+                <div class="duel-clock num">—</div>
+            `;
+        }
+
+        const h2h = d.h2h;
+        const h2hHtml = (h2h && d.opponent.handle)
+            ? `<div class="duel-h2h-strip">
+                   <span>历史交手（H2H）：<strong>${escapeHtml(d.creator.handle)}</strong> ${h2h.a_wins} 胜 · ${h2h.draws} 平 · <strong>${escapeHtml(d.opponent.handle)}</strong> ${h2h.b_wins} 胜（共 ${h2h.total} 场）</span>
+                   <span class="num" style="color:var(--ink-3)">规则：过题数多者胜，同题数比 ICPC 罚时（CE 不计罚时）</span>
+               </div>`
+            : `<div class="duel-h2h-strip"><span>规则：竞速模式，双方均可做每道题，按过题数 > ICPC 罚时分胜负</span></div>`;
+
+        let actionBarHtml = '';
+        if (d.status === 'pending') {
+            actionBarHtml = `
+                <div class="duel-action-bar">
+                    <span style="font-size:12.5px;color:var(--ink-2)">
+                        ${canAccept ? '点击应战后系统将立刻排除双方已做题、抽取梯度题单并启动倒计时！' : '已向对手发送站内战书，也可以复制链接发到 QQ / 微信催他应战。'}
+                    </span>
+                    <div class="duel-active-acts">
+                        <button class="btn btn-glass btn-sm" id="btnDuelCopyLink" type="button">复制约战链接</button>
+                        ${canAccept ? `<button class="btn btn-primary btn-sm" id="btnDuelAccept" type="button">⚔️ 接受应战并开赛</button>` : ''}
+                        ${isOpponent ? `<button class="btn btn-glass btn-sm" id="btnDuelDecline" type="button">婉拒</button>` : ''}
+                        ${isCreator ? `<button class="btn btn-danger btn-sm" id="btnDuelCancel" type="button">取消约战</button>` : ''}
+                    </div>
+                </div>
+            `;
+        } else if (d.status === 'running') {
+            actionBarHtml = `
+                <div class="duel-action-bar">
+                    <span style="font-size:12.5px;color:var(--ink-2)">
+                        系统每 8 秒自动同步双方 Codeforces 提交 · 上次同步：${formatShortTime(d.last_polled_at)}
+                    </span>
+                    <div class="duel-active-acts">
+                        <button class="btn btn-glass btn-sm" id="btnDuelCopyLink" type="button">复制观战链接</button>
+                        <button class="btn btn-primary btn-sm" id="btnDuelRefresh" type="button">立即刷新判题</button>
+                        ${(isCreator || isOpponent) ? `<button class="btn btn-danger btn-sm" id="btnDuelResign" type="button">认输</button>` : ''}
+                    </div>
+                </div>
+            `;
+        } else if (d.status === 'finished') {
+            actionBarHtml = `
+                <div class="duel-action-bar">
+                    <span style="font-size:12.5px;color:var(--ink-2)">本场对战已归档至双方战绩与 H2H 记录，可一键导出战报图发群。</span>
+                    <div class="duel-active-acts">
+                        <button class="btn btn-primary btn-sm" id="btnDuelExportPng" type="button">保存黑金战报图</button>
+                        <button class="btn btn-glass btn-sm" id="btnDuelRematch" type="button">再战一局</button>
+                        <button class="btn btn-glass btn-sm" id="btnDuelCopyLink" type="button">复制战报链接</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        let bodyHtml = '';
+        if (d.problems && d.problems.length) {
+            const st = d.standings || {};
+            const cMap = st.creator || {};
+            const oMap = st.opponent || {};
+            const renderCell = (rec) => {
+                if (!rec) return '<div class="duel-cell">—</div>';
+                if (rec.solved) {
+                    const sub = rec.wrong > 0 ? `+${rec.wrong} · 罚时 ${rec.penalty}` : `一发 AC`;
+                    return `<div class="duel-cell ac num"><span>✓ ${formatElapsedMMSS(rec.ac_sec)}</span><span class="duel-cell-sub">${sub}</span></div>`;
+                }
+                if (rec.testing) {
+                    return `<div class="duel-cell testing">评测中...</div>`;
+                }
+                if (rec.wrong > 0) {
+                    return `<div class="duel-cell wa num">-${rec.wrong}</div>`;
+                }
+                return '<div class="duel-cell">—</div>';
+            };
+
+            const probRows = d.problems.map((p) => `
+                <div class="duel-prob-row">
+                    <span class="duel-letter num">${escapeHtml(p.letter || '')}</span>
+                    <a class="duel-prob-link" href="${escapeHtml(p.url)}" target="_blank" rel="noopener">
+                        <span class="duel-prob-title">${escapeHtml(p.title)}</span>
+                        <span class="duel-prob-sub num">
+                            <span>${escapeHtml(p.id)}</span>
+                            <span style="color:${getRatingColor(p.rating)}">*${p.rating}</span>
+                            ${d.status === 'finished' && Array.isArray(p.tags) ? `<span>${escapeHtml(p.tags.slice(0, 3).join(', '))}</span>` : ''}
+                        </span>
+                    </a>
+                    ${renderCell(cMap[p.id])}
+                    ${renderCell(oMap[p.id])}
+                </div>
+            `).join('');
+
+            const events = Array.isArray(st.events) ? st.events : [];
+            const feedHtml = events.length ? events.map((ev) => {
+                const isOk = ev.verdict === 'OK';
+                const vTxt = isOk
+                    ? `拿下 <strong>${escapeHtml(ev.letter)} 题</strong> (+${ev.penalty_add} min)`
+                    : `在 <strong>${escapeHtml(ev.letter)} 题</strong> 吃到 ${escapeHtml(ev.verdict)}`;
+                return `
+                    <div class="duel-feed-item ${isOk ? 'ok' : 'wa'}">
+                        <span class="duel-feed-ts">${formatElapsedMMSS(ev.ts_sec)}</span>
+                        <span><strong>${escapeHtml(ev.handle)}</strong> ${vTxt}</span>
+                    </div>
+                `;
+            }).join('') : `<div style="font-size:12px;color:var(--ink-3);padding:14px 4px;text-align:center">比赛进行中，双方提交记录会实时播报在这里</div>`;
+
+            bodyHtml = `
+                <div class="duel-arena-body">
+                    <div class="duel-prob-card">
+                        <div class="duel-prob-row head">
+                            <span>题</span>
+                            <span>题目（点击直达 Codeforces 提交）</span>
+                            <span style="text-align:center;color:#f5d38a">${escapeHtml(d.creator.handle)}</span>
+                            <span style="text-align:center;color:#67d5ff">${escapeHtml(d.opponent.handle || '对手')}</span>
+                        </div>
+                        ${probRows}
+                    </div>
+                    <div class="duel-feed-card">
+                        <div class="duel-feed-head">
+                            <span>实时战况播报</span>
+                            <span class="num" style="font-size:11px;color:var(--ink-3)">${events.length} 条动态</span>
+                        </div>
+                        <div class="duel-feed-list">${feedHtml}</div>
+                    </div>
+                </div>
+            `;
+        }
+
+        root.innerHTML = `
+            <div class="duel-room-topbar">
+                <div class="duel-room-topbar-left">
+                    <button class="btn btn-glass btn-xs" id="btnDuelBackHub" type="button">← 返回对战大厅</button>
+                    <span class="duel-code-pill">#${escapeHtml(d.code)}</span>
+                </div>
+            </div>
+
+            <div class="duel-arena-hero">
+                <div class="duel-hero-grid">
+                    ${renderFighter(d.creator, 'creator')}
+                    <div class="duel-center-core">${centerHtml}</div>
+                    ${renderFighter(d.opponent, 'opponent')}
+                </div>
+                ${h2hHtml}
+            </div>
+
+            ${actionBarHtml}
+            ${bodyHtml}
+        `;
+
+        const bind = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', fn); };
+        bind('btnDuelBackHub', loadDuelHub);
+        bind('btnDuelCopyLink', () => copyText(shareUrl, '对战链接已复制，发给好友点开即可进入'));
+        bind('btnDuelAccept', async () => {
+            const b = $('btnDuelAccept');
+            if (b) { b.disabled = true; b.textContent = '抽题开赛中...'; }
+            const ok = await acceptActiveDuel(d.code);
+            if (!ok && b) { b.disabled = false; b.textContent = '⚔️ 接受应战并开赛'; }
+        });
+        bind('btnDuelDecline', async () => { await declineDuelInvite(d.code); loadDuelHub(); });
+        bind('btnDuelCancel', () => cancelActiveDuel(d.code));
+        bind('btnDuelRefresh', async () => {
+            const b = $('btnDuelRefresh');
+            if (b) { b.disabled = true; b.textContent = '同步中...'; }
+            await refreshActiveDuel(true);
+            if (b) { b.disabled = false; b.textContent = '立即刷新判题'; }
+            showToast('已同步最新 Codeforces 提交', 'info');
+        });
+        bind('btnDuelResign', () => resignActiveDuel(d.code));
+        bind('btnDuelRematch', () => rematchDuel(d));
+        bind('btnDuelExportPng', async () => {
+            const b = $('btnDuelExportPng');
+            if (b) { b.disabled = true; b.textContent = '生成中...'; }
+            const ok = await exportDuelBattlePosterPng(d);
+            if (b) { b.disabled = false; b.textContent = '保存黑金战报图'; }
+            showToast(ok ? '对战战报图已保存' : '生成战报图失败，请重试', ok ? 'success' : 'error');
+        });
+    }
+
+    async function exportDuelBattlePosterPng(d) {
+        try {
+            const isLight = state.theme === 'light';
+            const W = 1600;
+            const probs = Array.isArray(d.problems) ? d.problems : [];
+            const H = 520 + Math.max(3, probs.length) * 86 + 110;
+            const canvas = document.createElement('canvas');
+            canvas.width = W;
+            canvas.height = H;
+            const ctx = canvas.getContext('2d');
+
+            const bg = ctx.createLinearGradient(0, 0, W, H);
+            if (isLight) {
+                bg.addColorStop(0, '#fdfbf6');
+                bg.addColorStop(1, '#f1eadc');
+            } else {
+                bg.addColorStop(0, '#14151b');
+                bg.addColorStop(1, '#0c0d11');
+            }
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, W, H);
+
+            const glowL = ctx.createRadialGradient(240, 180, 20, 240, 180, 420);
+            glowL.addColorStop(0, isLight ? 'rgba(180,134,62,0.16)' : 'rgba(245,211,138,0.18)');
+            glowL.addColorStop(1, 'transparent');
+            ctx.fillStyle = glowL;
+            ctx.fillRect(0, 0, W, H);
+
+            const glowR = ctx.createRadialGradient(W - 240, 180, 20, W - 240, 180, 420);
+            glowR.addColorStop(0, isLight ? 'rgba(37,99,235,0.14)' : 'rgba(103,213,255,0.18)');
+            glowR.addColorStop(1, 'transparent');
+            ctx.fillStyle = glowR;
+            ctx.fillRect(0, 0, W, H);
+
+            const gold = isLight ? '#9a651b' : '#f5d38a';
+            const cyan = isLight ? '#1d4ed8' : '#67d5ff';
+            const ink = isLight ? '#1c1917' : '#f4f4f6';
+            const ink2 = isLight ? '#57534e' : '#a1a1aa';
+            const line = isLight ? 'rgba(168,128,66,0.22)' : 'rgba(245,211,138,0.20)';
+
+            ctx.strokeStyle = line;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(36, 36, W - 72, H - 72);
+
+            ctx.fillStyle = ink2;
+            ctx.font = '700 20px "Inter", system-ui, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(`CF-RECOMMENDER · 1V1 RACE DUEL  #${d.code}`, 76, 86);
+            ctx.textAlign = 'right';
+            ctx.fillText(new Date(d.ended_at || Date.now()).toLocaleString('zh-CN'), W - 76, 86);
+
+            const [imgL, imgR] = await Promise.all([
+                d.creator.avatar ? loadCanvasImage(`${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(normalizeAvatar(d.creator.avatar))}`).catch(() => null) : Promise.resolve(null),
+                d.opponent.avatar ? loadCanvasImage(`${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(normalizeAvatar(d.opponent.avatar))}`).catch(() => null) : Promise.resolve(null),
+            ]);
+
+            const drawAvatar = (img, x, y, size, borderColor, initials) => {
+                ctx.save();
+                ctx.beginPath();
+                ctx.roundRect(x, y, size, size, 24);
+                ctx.clip();
+                if (img) {
+                    ctx.drawImage(img, x, y, size, size);
+                } else {
+                    ctx.fillStyle = isLight ? '#e7e0d0' : '#23252f';
+                    ctx.fillRect(x, y, size, size);
+                    ctx.fillStyle = ink2;
+                    ctx.font = '800 42px "Inter", system-ui, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(initials, x + size / 2, y + size / 2 + 15);
+                }
+                ctx.restore();
+                ctx.strokeStyle = borderColor;
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.roundRect(x, y, size, size, 24);
+                ctx.stroke();
+            };
+
+            drawAvatar(imgL, 84, 138, 126, gold, (d.creator.handle || 'A').slice(0, 2).toUpperCase());
+            drawAvatar(imgR, W - 84 - 126, 138, 126, cyan, (d.opponent.handle || 'B').slice(0, 2).toUpperCase());
+
+            // Left Fighter
+            ctx.textAlign = 'left';
+            ctx.fillStyle = gold;
+            ctx.font = '800 42px "Inter", system-ui, sans-serif';
+            ctx.fillText(`${d.winner_side === 'creator' ? '👑 ' : ''}${d.creator.handle}`, 234, 186);
+            ctx.fillStyle = ink2;
+            ctx.font = '600 22px "JetBrains Mono", monospace';
+            const dC = d.creator.elo_delta;
+            ctx.fillText(`CF ${d.creator.cf_rating || 'unrated'}  ·  Duel ELO ${d.creator.elo_after} (${dC >= 0 ? `+${dC}` : dC})`, 234, 224);
+            ctx.fillStyle = ink;
+            ctx.font = '800 46px "JetBrains Mono", monospace';
+            ctx.fillText(`${d.creator.solved} 题`, 234, 278);
+            ctx.fillStyle = ink2;
+            ctx.font = '600 22px "JetBrains Mono", monospace';
+            ctx.fillText(`罚时 ${d.creator.penalty} min`, 360, 276);
+
+            // Right Fighter
+            ctx.textAlign = 'right';
+            ctx.fillStyle = cyan;
+            ctx.font = '800 42px "Inter", system-ui, sans-serif';
+            ctx.fillText(`${d.winner_side === 'opponent' ? '👑 ' : ''}${d.opponent.handle}`, W - 234, 186);
+            ctx.fillStyle = ink2;
+            ctx.font = '600 22px "JetBrains Mono", monospace';
+            const dO = d.opponent.elo_delta;
+            ctx.fillText(`CF ${d.opponent.cf_rating || 'unrated'}  ·  Duel ELO ${d.opponent.elo_after} (${dO >= 0 ? `+${dO}` : dO})`, W - 234, 224);
+            ctx.fillStyle = ink;
+            ctx.font = '800 46px "JetBrains Mono", monospace';
+            ctx.fillText(`${d.opponent.solved} 题`, W - 234, 278);
+            ctx.fillStyle = ink2;
+            ctx.font = '600 22px "JetBrains Mono", monospace';
+            ctx.fillText(`罚时 ${d.opponent.penalty} min`, W - 360, 276);
+
+            // Center Verdict
+            ctx.textAlign = 'center';
+            ctx.fillStyle = gold;
+            ctx.font = '900 54px "JetBrains Mono", monospace';
+            ctx.fillText(`${d.creator.solved}  :  ${d.opponent.solved}`, W / 2, 206);
+            const vLabel = d.winner_side === 'creator'
+                ? `${d.creator.handle} 胜出`
+                : (d.winner_side === 'opponent' ? `${d.opponent.handle} 胜出` : '平局收场');
+            ctx.fillStyle = ink;
+            ctx.font = '700 24px "Inter", system-ui, sans-serif';
+            ctx.fillText(vLabel, W / 2, 250);
+            if (d.h2h) {
+                ctx.fillStyle = ink2;
+                ctx.font = '600 19px "Inter", system-ui, sans-serif';
+                ctx.fillText(`历史交手 H2H：${d.h2h.a_wins} 胜 · ${d.h2h.draws} 平 · ${d.h2h.b_wins} 负`, W / 2, 286);
+            }
+
+            // Divider
+            ctx.strokeStyle = line;
+            ctx.beginPath();
+            ctx.moveTo(76, 336);
+            ctx.lineTo(W - 76, 336);
+            ctx.stroke();
+
+            // Problems table
+            const st = d.standings || {};
+            const cMap = st.creator || {};
+            const oMap = st.opponent || {};
+            let y = 392;
+            ctx.font = '700 20px "Inter", system-ui, sans-serif';
+            ctx.fillStyle = ink2;
+            ctx.textAlign = 'left';
+            ctx.fillText('题号与题目', 92, y);
+            ctx.textAlign = 'center';
+            ctx.fillStyle = gold;
+            ctx.fillText(d.creator.handle, W - 440, y);
+            ctx.fillStyle = cyan;
+            ctx.fillText(d.opponent.handle, W - 190, y);
+
+            y += 28;
+            for (const p of probs) {
+                ctx.fillStyle = isLight ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.035)';
+                ctx.beginPath();
+                ctx.roundRect(76, y, W - 152, 70, 14);
+                ctx.fill();
+
+                ctx.textAlign = 'left';
+                ctx.fillStyle = gold;
+                ctx.font = '800 26px "JetBrains Mono", monospace';
+                ctx.fillText(p.letter || '', 104, y + 44);
+
+                ctx.fillStyle = ink;
+                ctx.font = '700 23px "Inter", system-ui, sans-serif';
+                const titleCut = String(p.title || '').length > 36 ? `${p.title.slice(0, 35)}…` : (p.title || '');
+                ctx.fillText(`${p.id} · ${titleCut}`, 158, y + 36);
+                ctx.fillStyle = ink2;
+                ctx.font = '600 18px "JetBrains Mono", monospace';
+                ctx.fillText(`Rating *${p.rating}`, 158, y + 60);
+
+                const drawCell = (rec, cx) => {
+                    ctx.textAlign = 'center';
+                    if (rec && rec.solved) {
+                        ctx.fillStyle = isLight ? '#15803d' : '#4ade80';
+                        ctx.font = '800 24px "JetBrains Mono", monospace';
+                        ctx.fillText(`✓ ${formatElapsedMMSS(rec.ac_sec)}`, cx, y + 36);
+                        ctx.font = '600 16px "JetBrains Mono", monospace';
+                        ctx.fillText(rec.wrong > 0 ? `+${rec.wrong} · ${rec.penalty}m` : '1A', cx, y + 58);
+                    } else if (rec && rec.wrong > 0) {
+                        ctx.fillStyle = isLight ? '#dc2626' : '#f87171';
+                        ctx.font = '800 24px "JetBrains Mono", monospace';
+                        ctx.fillText(`-${rec.wrong}`, cx, y + 44);
+                    } else {
+                        ctx.fillStyle = ink2;
+                        ctx.font = '600 22px "JetBrains Mono", monospace';
+                        ctx.fillText('—', cx, y + 44);
+                    }
+                };
+                drawCell(cMap[p.id], W - 440);
+                drawCell(oMap[p.id], W - 190);
+                y += 84;
+            }
+
+            ctx.textAlign = 'center';
+            ctx.fillStyle = ink2;
+            ctx.font = '600 18px "Inter", system-ui, sans-serif';
+            ctx.fillText(`CF-Recommender · ${d.problem_count} 题 ${d.duration_min} 分钟竞速赛 · 难度 ${d.rating_min}-${d.rating_max}`, W / 2, H - 56);
+
+            const link = document.createElement('a');
+            link.download = `cf-duel-${d.code}-${d.creator.handle}-vs-${d.opponent.handle}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function openCreateDuelModal(prefillOpponent = '', opts = {}) {
+        if (!state.account || !state.account.is_verified) {
+            showToast('请先绑定或登录你的 CF 账号后再发起好友对战', 'info');
+            openAuthModal(false);
+            return;
+        }
+        $('createDuelModal').hidden = false;
+        $('createDuelErr').hidden = true;
+        $('duelOppInput').value = String(prefillOpponent || '').trim();
+        $('duelOppPreview').hidden = true;
+
+        if (opts.count) state.duelCreateCount = Number(opts.count);
+        if (opts.dur) state.duelCreateDur = Number(opts.dur);
+        if (opts.tag != null && $('duelTagSelect')) $('duelTagSelect').value = String(opts.tag);
+
+        syncCreateDuelPills();
+        if (prefillOpponent) scheduleDuelOppPreview();
+        $('duelOppInput').focus();
+    }
+
+    function closeCreateDuelModal() {
+        $('createDuelModal').hidden = true;
+    }
+
+    function syncCreateDuelPills() {
+        document.querySelectorAll('#duelCountPills .policy-pill').forEach((b) => {
+            b.classList.toggle('active', Number(b.dataset.val) === Number(state.duelCreateCount));
+        });
+        document.querySelectorAll('#duelDurPills .policy-pill').forEach((b) => {
+            b.classList.toggle('active', Number(b.dataset.val) === Number(state.duelCreateDur));
+        });
+        document.querySelectorAll('#duelDiffModePills .policy-pill').forEach((b) => {
+            b.classList.toggle('active', b.dataset.val === state.duelCreateDiffMode);
+        });
+        if ($('duelCustomRangeRow')) $('duelCustomRangeRow').hidden = state.duelCreateDiffMode !== 'custom';
+    }
+
+    function scheduleDuelOppPreview() {
+        if (state.duelOppPreviewTimer) clearTimeout(state.duelOppPreviewTimer);
+        const raw = ($('duelOppInput').value || '').trim();
+        const box = $('duelOppPreview');
+        if (!raw) { if (box) box.hidden = true; return; }
+        state.duelOppPreviewTimer = setTimeout(async () => {
+            const myH = (state.account && state.account.verified_handle) || '';
+            const [infoRes, h2hRes] = await Promise.all([
+                fetchCfUserInfoDetailed(raw),
+                myH ? apiCloud('GET', `/duels/h2h/${encodeURIComponent(myH)}/${encodeURIComponent(raw)}`, null, false) : Promise.resolve({ ok: false }),
+            ]);
+            if (($('duelOppInput').value || '').trim() !== raw) return;
+            if (infoRes.status !== 'ok' || !infoRes.profile) {
+                box.hidden = false;
+                box.innerHTML = `<span style="color:var(--err)">未找到 CF 用户 ${escapeHtml(raw)}</span>`;
+                return;
+            }
+            const p = infoRes.profile;
+            const h2h = (h2hRes.ok && h2hRes.data && h2hRes.data.h2h) ? h2hRes.data.h2h : null;
+            const oppElo = (h2hRes.ok && h2hRes.data && h2hRes.data.elo_b) ? h2hRes.data.elo_b.elo : 1500;
+            const h2hTxt = h2h && h2h.total > 0 ? `历史交手 ${h2h.a_wins}胜-${h2h.b_wins}负-${h2h.draws}平` : '首次交锋';
+            box.hidden = false;
+            box.innerHTML = `
+                <span><strong>${escapeHtml(p.handle)}</strong> · CF <strong class="num" style="color:${getRatingColor(p.rating)}">${p.rating || 'unrated'}</strong> · Duel ELO <strong class="num">${oppElo}</strong></span>
+                <span style="color:var(--ink-3)">${h2hTxt}</span>
+            `;
+        }, 420);
+    }
+
+    async function submitCreateDuel() {
+        const errEl = $('createDuelErr');
+        errEl.hidden = true;
+        const opp = ($('duelOppInput').value || '').trim();
+        const rmin = Number($('duelRatingMin').value) || 1400;
+        const rmax = Math.max(rmin, Number($('duelRatingMax').value) || 2000);
+        const tag = ($('duelTagSelect').value || '').trim();
+        const btn = $('btnSubmitCreateDuel');
+        btn.disabled = true;
+        btn.textContent = '创建中...';
+
+        const res = await apiCloud('POST', '/duels', {
+            opponent_handle: opp,
+            problem_count: state.duelCreateCount,
+            duration_min: state.duelCreateDur,
+            rating_mode: state.duelCreateDiffMode,
+            rating_min: rmin,
+            rating_max: rmax,
+            tag_filter: tag,
+            min_contest_id: 1200,
+        });
+
+        btn.disabled = false;
+        btn.textContent = '创建对战并通知对手';
+
+        if (!res.ok || !res.data || !res.data.code) {
+            errEl.textContent = (res.data && res.data.detail) || '发起对战失败，请检查用户名或稍后重试';
+            errEl.hidden = false;
+            return;
+        }
+        closeCreateDuelModal();
+        state.activeDuel = res.data;
+        switchTab('duel');
+        $('duelHubView').hidden = true;
+        $('duelRoomView').hidden = false;
+        renderDuelRoom();
+        startDuelTimers();
+        showToast(
+            opp ? `已向 ${res.data.opponent.handle} 发出站内约战通知！` : `公开约战房 #${res.data.code} 已创建，复制链接发给好友即可应战`,
+            'success'
+        );
+    }
+
     // ==================== 事件绑定 ====================
     function bindSegmented(containerId, onSelect) {
         const wrap = $(containerId);
@@ -5458,6 +6585,37 @@
             }
         });
 
+        // 好友对战事件绑定
+        bindSegmented('duelHubSeg', (val) => { state.duelHubTab = val; renderDuelHub(); });
+        $('btnRefreshDuelHub').addEventListener('click', loadDuelHub);
+        $('btnOpenCreateDuel').addEventListener('click', () => openCreateDuelModal(''));
+        $('btnCloseCreateDuelModal').addEventListener('click', closeCreateDuelModal);
+        $('btnCancelCreateDuel').addEventListener('click', closeCreateDuelModal);
+        $('createDuelModal').addEventListener('click', (e) => { if (e.target === $('createDuelModal')) closeCreateDuelModal(); });
+        $('btnSubmitCreateDuel').addEventListener('click', submitCreateDuel);
+        $('duelOppInput').addEventListener('input', scheduleDuelOppPreview);
+        $('duelOppInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitCreateDuel(); });
+        $('btnLookupDuel').addEventListener('click', () => {
+            const c = ($('lookupDuelInput').value || '').trim();
+            if (c) openDuelRoom(c);
+            else showToast('请输入对战码', 'info');
+        });
+        $('lookupDuelInput').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                const c = ($('lookupDuelInput').value || '').trim();
+                if (c) openDuelRoom(c);
+            }
+        });
+        document.querySelectorAll('#duelCountPills .policy-pill').forEach((b) => {
+            b.addEventListener('click', () => { state.duelCreateCount = Number(b.dataset.val) || 4; syncCreateDuelPills(); });
+        });
+        document.querySelectorAll('#duelDurPills .policy-pill').forEach((b) => {
+            b.addEventListener('click', () => { state.duelCreateDur = Number(b.dataset.val) || 45; syncCreateDuelPills(); });
+        });
+        document.querySelectorAll('#duelDiffModePills .policy-pill').forEach((b) => {
+            b.addEventListener('click', () => { state.duelCreateDiffMode = b.dataset.val === 'custom' ? 'custom' : 'auto'; syncCreateDuelPills(); });
+        });
+
         $('btnCloseDigestModal').addEventListener('click', closeOrgDigestModal);
         $('orgDigestModal').addEventListener('click', (e) => { if (e.target === $('orgDigestModal')) closeOrgDigestModal(); });
         bindSegmented('digestWindowSeg', (val) => { state.digestWindow = val; renderOrgDigestPreview(); });
@@ -5518,6 +6676,7 @@
                 if (!$('feedbackModal').hidden) closeFeedbackModal();
                 if (!$('inboxModal').hidden) closeInboxModal();
                 if (!$('createOrgModal').hidden) closeCreateOrgModal();
+                if (!$('createDuelModal').hidden) closeCreateDuelModal();
                 if (!$('orgDigestModal').hidden) closeOrgDigestModal();
             }
         });
@@ -5596,6 +6755,7 @@
 
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get('room');
+        const duelParam = params.get('duel');
         const orgParam = params.get('org');
         const inviteParam = params.get('invite') || '';
         const profileParam = params.get('profile');
@@ -5603,6 +6763,9 @@
         if (roomParam) {
             switchTab('team');
             joinTeamRoom(roomParam);
+        } else if (duelParam) {
+            switchTab('duel');
+            openDuelRoom(duelParam);
         } else if (orgParam) {
             switchTab('orgs');
             openOrgDetail(orgParam, inviteParam);

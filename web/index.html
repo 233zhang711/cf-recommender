@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=8.5.0">
+    <link rel="stylesheet" href="./styles.css?v=8.6.0">
 </head>
 <body>
     <div class="app-shell">
@@ -72,6 +72,11 @@
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/></svg>
                         <span>团队模拟赛</span>
                         <span class="nav-live-led" id="navRoomDot" hidden></span>
+                    </button>
+                    <button class="nav-item" data-tab="duel" type="button">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        <span>好友对战</span>
+                        <span class="nav-badge num" id="navDuelBadge" hidden>0</span>
                     </button>
                     <button class="nav-item" data-tab="orgs" type="button">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 9h1"/><path d="M14 9h1"/><path d="M9 13h1"/><path d="M14 13h1"/><path d="M10 21v-4h4v4"/></svg>
@@ -431,6 +436,39 @@
                     <div id="similarList"></div>
                 </section>
 
+                <!-- ==================== 好友 1v1 竞速对战 ==================== -->
+                <section class="view" id="duelSection" hidden>
+                    <header class="hero-header">
+                        <div class="hero-copy">
+                            <h1 class="hero-title">好友对战</h1>
+                            <p class="hero-sub">1v1 竞速对决，自动抽取双方都未做过的梯度题，按过题数与 ICPC 罚时结算独立 Duel ELO。</p>
+                        </div>
+                        <div class="hero-tools">
+                            <div class="org-lookup-box">
+                                <input id="lookupDuelInput" type="text" class="sleek-input" placeholder="输入对战码" maxlength="12" autocomplete="off" style="width:120px;height:34px;font-size:12.5px;text-transform:uppercase">
+                                <button class="btn btn-glass btn-sm" id="btnLookupDuel" type="button">进入房间</button>
+                            </div>
+                            <button class="btn btn-primary btn-sm" id="btnOpenCreateDuel" type="button">发起对战</button>
+                        </div>
+                    </header>
+
+                    <div id="duelHubView">
+                        <div id="duelMyCard"></div>
+                        <div id="duelActiveWrap"></div>
+                        <div class="duel-hub-bar">
+                            <div class="seg-track" id="duelHubSeg">
+                                <button class="seg-opt active" data-val="history" type="button">我的战绩</button>
+                                <button class="seg-opt" data-val="leaderboard" type="button">Duel ELO 榜</button>
+                                <button class="seg-opt" data-val="public" type="button">全站近期对局</button>
+                            </div>
+                            <button class="btn btn-glass btn-xs" id="btnRefreshDuelHub" type="button">刷新大厅</button>
+                        </div>
+                        <div id="duelHubList"></div>
+                    </div>
+
+                    <div id="duelRoomView" hidden></div>
+                </section>
+
                 <!-- ==================== 6. 云端补题本 ==================== -->
                 <section class="view" id="bookmarksSection" hidden>
                     <header class="hero-header">
@@ -746,8 +784,109 @@
         </div>
     </div>
 
+    <!-- 发起 1v1 好友对战弹窗 -->
+    <div class="modal-backdrop" id="createDuelModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="createDuelModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="createDuelModalTitle">发起 1v1 好友竞速对战</h2>
+                    <p class="modal-sub">双方应战后自动排除各自已做过的题并抽取梯度题单，按过题数 > ICPC 罚时决胜。</p>
+                </div>
+                <button class="modal-close" id="btnCloseCreateDuelModal" type="button" aria-label="关闭">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div>
+                    <label class="auth-sec-title" for="duelOppInput">对手 Codeforces 用户名</label>
+                    <input id="duelOppInput" type="text" class="sleek-input" style="margin-top:6px" placeholder="输入好友 CF 用户名（留空生成公开约战链接）" autocomplete="off">
+                    <div id="duelOppPreview" class="duel-opp-preview" hidden></div>
+                </div>
+
+                <div class="session-policy-box">
+                    <div class="policy-head">
+                        <span class="policy-label">题目数量</span>
+                        <div class="policy-pills" id="duelCountPills">
+                            <button class="policy-pill" data-val="3" type="button">3 题</button>
+                            <button class="policy-pill active" data-val="4" type="button">4 题</button>
+                            <button class="policy-pill" data-val="5" type="button">5 题</button>
+                            <button class="policy-pill" data-val="6" type="button">6 题</button>
+                        </div>
+                    </div>
+                    <div class="policy-ttl-row">
+                        <span class="policy-label">对战时长</span>
+                        <div class="policy-pills" id="duelDurPills">
+                            <button class="policy-pill" data-val="20" type="button">20 分钟</button>
+                            <button class="policy-pill" data-val="30" type="button">30 分钟</button>
+                            <button class="policy-pill active" data-val="45" type="button">45 分钟</button>
+                            <button class="policy-pill" data-val="60" type="button">60 分钟</button>
+                            <button class="policy-pill" data-val="90" type="button">90 分钟</button>
+                        </div>
+                    </div>
+                    <div class="policy-ttl-row">
+                        <span class="policy-label">难度分配</span>
+                        <div class="policy-pills" id="duelDiffModePills">
+                            <button class="policy-pill active" data-val="auto" type="button">按双方 Rating 自动匹配</button>
+                            <button class="policy-pill" data-val="custom" type="button">自定义难度区间</button>
+                        </div>
+                    </div>
+                    <div class="duel-custom-range" id="duelCustomRangeRow" hidden>
+                        <select id="duelRatingMin" class="sleek-input" style="height:32px;font-size:12.5px">
+                            <option value="800">最低 800</option>
+                            <option value="1000">最低 1000</option>
+                            <option value="1200">最低 1200</option>
+                            <option value="1400" selected>最低 1400</option>
+                            <option value="1600">最低 1600</option>
+                            <option value="1800">最低 1800</option>
+                            <option value="2000">最低 2000</option>
+                            <option value="2200">最低 2200</option>
+                            <option value="2400">最低 2400</option>
+                        </select>
+                        <span style="color:var(--ink-3);font-size:12px">至</span>
+                        <select id="duelRatingMax" class="sleek-input" style="height:32px;font-size:12.5px">
+                            <option value="1200">最高 1200</option>
+                            <option value="1400">最高 1400</option>
+                            <option value="1600">最高 1600</option>
+                            <option value="1800">最高 1800</option>
+                            <option value="2000" selected>最高 2000</option>
+                            <option value="2200">最高 2200</option>
+                            <option value="2400">最高 2400</option>
+                            <option value="2600">最高 2600</option>
+                            <option value="3000">最高 3000</option>
+                            <option value="3400">最高 3400</option>
+                        </select>
+                    </div>
+                    <div class="policy-ttl-row">
+                        <span class="policy-label">专题限定</span>
+                        <select id="duelTagSelect" class="sleek-input" style="width:170px;height:30px;font-size:12px">
+                            <option value="">不限专题（综合）</option>
+                            <option value="dp">动态规划 (dp)</option>
+                            <option value="greedy">贪心 (greedy)</option>
+                            <option value="graphs">图论 (graphs)</option>
+                            <option value="trees">树论 (trees)</option>
+                            <option value="data structures">数据结构 (data structures)</option>
+                            <option value="binary search">二分查找 (binary search)</option>
+                            <option value="math">数学 (math)</option>
+                            <option value="constructive algorithms">构造 (constructive)</option>
+                            <option value="number theory">数论 (number theory)</option>
+                            <option value="strings">字符串 (strings)</option>
+                            <option value="two pointers">双指针 (two pointers)</option>
+                            <option value="implementation">模拟实现 (implementation)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="modal-err" id="createDuelErr" hidden></div>
+                <div class="modal-actions" style="justify-content:flex-end">
+                    <button class="btn btn-glass btn-sm" id="btnCancelCreateDuel" type="button">取消</button>
+                    <button class="btn btn-primary btn-sm" id="btnSubmitCreateDuel" type="button">创建对战并通知对手</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=8.5.0" defer></script>
+    <script src="./app.js?v=8.6.0" defer></script>
 </body>
 </html>
