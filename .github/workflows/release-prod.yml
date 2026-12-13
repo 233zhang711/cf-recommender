@@ -1,0 +1,55 @@
+name: Publish / Rollback Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "选择操作：promote = 将当前预发发布到正式版；rollback = 回滚到上一个正式版"
+        required: true
+        type: choice
+        default: promote
+        options:
+          - promote
+          - rollback
+      release_tag:
+        description: "版本号标签（promote 时可选如 v8.0-donk；rollback 时留空默认回滚上一版）"
+        required: false
+        default: ""
+
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+jobs:
+  release-prod:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$SERVER_HOST" ]; then
+            echo "::error::Missing SERVER_HOST or SERVER_SSH_KEY in GitHub Repository Secrets."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+      - name: Execute cf-release on server
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          ACTION: ${{ github.event.inputs.action }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          SAFE_TAG="$(printf '%s' "$RELEASE_TAG" | tr -cd 'a-zA-Z0-9._-')"
+          if [ "$ACTION" = "promote" ]; then
+            ssh -o StrictHostKeyChecking=yes "ubuntu@${SERVER_HOST}" "cf-release promote '${SAFE_TAG}' && cf-release status"
+          elif [ "$ACTION" = "rollback" ]; then
+            ssh -o StrictHostKeyChecking=yes "ubuntu@${SERVER_HOST}" "cf-release rollback '${SAFE_TAG}' && cf-release status"
+          else
+            echo "::error::Unsupported action: $ACTION"
+            exit 1
+          fi

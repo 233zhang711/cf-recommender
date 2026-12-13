@@ -1,5 +1,5 @@
 [Unit]
-Description=cf-recommender Cloud API (PostgreSQL Bookmarks + Redis Rooms)
+Description=cf-recommender Cloud API (Production)
 After=network-online.target redis-server.service postgresql.service
 Wants=network-online.target
 
@@ -7,7 +7,8 @@ Wants=network-online.target
 Type=simple
 User=ubuntu
 Group=ubuntu
-WorkingDirectory=/opt/cf-recommender/cloud_api
+WorkingDirectory=/opt/cf-recommender/current/cloud_api
+Environment=APP_ENV=prod
 EnvironmentFile=/opt/cf-recommender/.env
 ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8020 --workers 2
 Restart=on-failure

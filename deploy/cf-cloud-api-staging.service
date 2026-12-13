@@ -1,0 +1,21 @@
+[Unit]
+Description=cf-recommender Cloud API (Staging / Preview)
+After=network-online.target redis-server.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/cf-recommender/staging/cloud_api
+Environment=APP_ENV=staging
+EnvironmentFile=/opt/cf-recommender/.env
+ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8021 --workers 1
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

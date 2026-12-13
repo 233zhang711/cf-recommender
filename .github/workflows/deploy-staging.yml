@@ -1,0 +1,51 @@
+name: Deploy to Staging (/staging/)
+
+on:
+  push:
+    branches:
+      - staging
+  workflow_dispatch:
+    inputs:
+      label:
+        description: "预发版本标签（可选，默认取 commit 短哈希）"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Package release archive
+        run: |
+          tar -czf /tmp/cfrec_staging.tar.gz web JS/codeforces.js cloud_api/app.py
+
+      - name: Setup SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$SERVER_HOST" ]; then
+            echo "::error::Missing SERVER_HOST or SERVER_SSH_KEY in GitHub Repository Secrets."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload & deploy to /staging/
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          USER_LABEL: ${{ github.event.inputs.label }}
+        run: |
+          LABEL="${USER_LABEL:-${GITHUB_SHA::7}}"
+          scp -o StrictHostKeyChecking=yes /tmp/cfrec_staging.tar.gz "ubuntu@${SERVER_HOST}:/tmp/cfrec_staging.tar.gz"
+          ssh -o StrictHostKeyChecking=yes "ubuntu@${SERVER_HOST}" \
+            "cf-release deploy-staging /tmp/cfrec_staging.tar.gz '${LABEL}' && rm -f /tmp/cfrec_staging.tar.gz && cf-release status"
