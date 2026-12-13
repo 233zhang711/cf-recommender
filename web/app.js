@@ -880,19 +880,80 @@
                 return;
             }
 
+            const cNewbie = getCfRatingColor(900);
             const cPupil = getCfRatingColor(1200);
+            const cSpec = getCfRatingColor(1450);
             const cExpert = getCfRatingColor(1600);
             const cCm = getCfRatingColor(2000);
+            const cMaster = getCfRatingColor(2200);
+            const cIm = getCfRatingColor(2350);
             const cLgm = getCfRatingColor(3600);
+
+            const specBins = [
+                { r: 800, h: 36, c: cNewbie },
+                { r: 1000, h: 48, c: cNewbie },
+                { r: 1200, h: 66, c: cPupil },
+                { r: 1300, h: 74, c: cPupil },
+                { r: 1400, h: 84, c: cSpec },
+                { r: 1500, h: 90, c: cSpec },
+                { r: 1600, h: 96, c: cExpert },
+                { r: 1700, h: 92, c: cExpert },
+                { r: 1800, h: 86, c: cExpert },
+                { r: 1900, h: 78, c: cCm },
+                { r: 2000, h: 72, c: cCm },
+                { r: 2100, h: 62, c: cMaster },
+                { r: 2300, h: 52, c: cIm },
+                { r: 2600, h: 44, c: cLgm },
+                { r: 3000, h: 36, c: cLgm },
+                { r: 3500, h: 28, c: cLgm },
+            ];
+
+            const tierRanges = {
+                '1200': { from: 2, to: 5, left: '12.5%', width: '25%', col: cPupil, label: '1100 – 1400 · Pupil 区间' },
+                '1600': { from: 5, to: 9, left: '31.25%', width: '31.25%', col: cExpert, label: '1500 – 1850 · Expert 区间' },
+                '2000': { from: 9, to: 12, left: '56.25%', width: '25%', col: cCm, label: '1900 – 2200 · CM 区间' },
+                'jiangly': { from: 13, to: 15, left: '81.25%', width: '18.75%', col: cLgm, label: '3000 – 3800+ · LGM 区间' },
+            };
+
+            const defaultKey = '1600';
+            const defRange = tierRanges[defaultKey];
+            const barsHtml = specBins.map((b, i) => {
+                const lit = i >= defRange.from && i <= defRange.to ? ' lit' : '';
+                return `<span class="spec-bar${lit}" data-idx="${i}" style="--h:${b.h}%;--c:${b.c}"></span>`;
+            }).join('');
+
+            const dark = state.theme === 'dark';
+            const miniGrid = dark ? 'rgba(255,255,255,0.1)' : 'rgba(29,29,31,0.1)';
+            const miniBase = dark ? 'rgba(255,255,255,0.3)' : 'rgba(29,29,31,0.28)';
 
             listEl.innerHTML = `
                 <div class="bento-launchpad">
                     <div class="bento-card bento-featured" style="--bi:0">
                         <div>
-                            <div class="bento-tag">快速开始</div>
+                            <div class="bento-head-row">
+                                <span class="bento-ico-well" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 5.6L19.5 10.5l-4.9 3.6 1.8 5.9L12 16.5 7.6 20l1.8-5.9-4.9-3.6 5.7-1.9L12 3z"/></svg>
+                                </span>
+                                <span class="bento-tag">快速开始</span>
+                            </div>
                             <h2 class="bento-title">按段位秒级生成今日冲分题单</h2>
-                            <p class="bento-desc">无需登录即可试跑 MAP-IRT 推荐引擎；输入你的 CF Handle 后将自动拉取做题历史、避开已 AC 与 Easy/Hard 同源题。</p>
+                            <p class="bento-desc">无需登录即可试跑 MAP-IRT 推荐引擎；输入 CF Handle 后自动同步做题记录、去重已 AC 与同源 Easy/Hard 题。</p>
                         </div>
+
+                        <div class="spectrum-panel">
+                            <div class="spectrum-top">
+                                <span>CF 题库难度分布</span>
+                                <span class="spectrum-readout" id="spectrumReadout" style="color:${defRange.col}">${defRange.label}</span>
+                            </div>
+                            <div class="spectrum-bars" id="spectrumBars">${barsHtml}</div>
+                            <div class="spectrum-ruler">
+                                <span class="spectrum-focus" id="spectrumFocus" style="left:${defRange.left};width:${defRange.width};background:${defRange.col}"></span>
+                            </div>
+                            <div class="spectrum-ticks">
+                                <span>800</span><span>1200</span><span>1600</span><span>2000</span><span>2400</span><span>3500+</span>
+                            </div>
+                        </div>
+
                         <div class="tier-grid">
                             <button class="tier-tile preset-btn" data-preset="1200" style="--tile-c:${cPupil}" type="button">
                                 <span class="tier-tile-left">
@@ -927,9 +988,47 @@
 
                     <div class="bento-card clickable" style="--bi:1" id="bentoGotoProfile">
                         <div>
-                            <div class="bento-tag">能力诊断</div>
+                            <div class="bento-head-row">
+                                <span class="bento-ico-well warm" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2 12 2.5"/></svg>
+                                </span>
+                                <span class="bento-tag">能力诊断</span>
+                            </div>
                             <h3 class="bento-title">MAP-IRT 能力诊断</h3>
-                            <p class="bento-desc">透视 8 大核心算法维度 θ 与正负能力偏移，一键定位卡壳短板。</p>
+                            <p class="bento-desc">透视 8 大核心算法维度 θ 与正负偏移，精准定位卡壳短板。</p>
+                        </div>
+                        <div class="mini-diag-stage" aria-hidden="true">
+                            <svg class="mini-radar-svg" width="74" height="74" viewBox="0 0 84 84">
+                                <polygon points="42,10 64.6,19.4 74,42 64.6,64.6 42,74 19.4,64.6 10,42 19.4,19.4" fill="none" stroke="${miniGrid}" stroke-width="1"/>
+                                <polygon points="42,22 56.1,27.9 62,42 56.1,56.1 42,62 27.9,56.1 22,42 27.9,27.9" fill="none" stroke="${miniBase}" stroke-dasharray="2.5 2.5" stroke-width="1"/>
+                                <polygon class="mini-radar-poly" points="42,14 58,26 67,42 54,59 42,67 25,57 18,42 29,24" fill="${cLgm}" fill-opacity="0.2" stroke="${cLgm}" stroke-width="1.6"/>
+                                <circle cx="42" cy="14" r="2" fill="${cLgm}"/>
+                                <circle cx="67" cy="42" r="2" fill="${cLgm}"/>
+                                <circle cx="42" cy="67" r="2" fill="${cLgm}"/>
+                                <circle cx="18" cy="42" r="2" fill="${cLgm}"/>
+                            </svg>
+                            <div class="mini-dv-list">
+                                <div class="mini-dv-item">
+                                    <span class="mini-dv-name">dp</span>
+                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:42%;background:var(--ok)"></span></span>
+                                    <span class="mini-dv-val" style="color:var(--ok)">+126</span>
+                                </div>
+                                <div class="mini-dv-item">
+                                    <span class="mini-dv-name">math</span>
+                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:50%;width:30%;background:var(--ok)"></span></span>
+                                    <span class="mini-dv-val" style="color:var(--ok)">+87</span>
+                                </div>
+                                <div class="mini-dv-item">
+                                    <span class="mini-dv-name">strings</span>
+                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:16%;width:34%;background:${cLgm}"></span></span>
+                                    <span class="mini-dv-val" style="color:${cLgm}">-219</span>
+                                </div>
+                                <div class="mini-dv-item">
+                                    <span class="mini-dv-name">sort</span>
+                                    <span class="mini-dv-track"><span class="mini-dv-bar" style="left:8%;width:42%;background:${cLgm}"></span></span>
+                                    <span class="mini-dv-val" style="color:${cLgm}">-337</span>
+                                </div>
+                            </div>
                         </div>
                         <div class="bento-preview-bar">
                             <span>查看 jiangly 实时能力档案</span>
@@ -939,9 +1038,28 @@
 
                     <div class="bento-card clickable" style="--bi:2" id="bentoGotoTeam">
                         <div>
-                            <div class="bento-tag">团队模拟赛</div>
+                            <div class="bento-head-row">
+                                <span class="bento-ico-well ok" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
+                                </span>
+                                <span class="bento-tag">团队模拟赛</span>
+                            </div>
                             <h3 class="bento-title">6 位短码团队模拟赛</h3>
                             <p class="bento-desc">按全队实力分槽配题，分享直链让队友免装插件开打并追踪首杀。</p>
+                        </div>
+                        <div class="mini-team-stage" aria-hidden="true">
+                            <div class="mini-room-bar">
+                                <span class="mini-room-id"><span class="mini-live-dot"></span>ROOM #K8M4Q2</span>
+                                <span class="mini-room-clock">01:42:18</span>
+                            </div>
+                            <div class="mini-board-cells">
+                                <span class="mini-cell ac" style="--ci:0">A ✓</span>
+                                <span class="mini-cell ac" style="--ci:1">B ✓</span>
+                                <span class="mini-cell fb" style="--ci:2">C ★</span>
+                                <span class="mini-cell ac" style="--ci:3">D ✓</span>
+                                <span class="mini-cell att" style="--ci:4">E ·</span>
+                                <span class="mini-cell" style="--ci:5">F</span>
+                            </div>
                         </div>
                         <div class="bento-preview-bar">
                             <span class="bento-mini-code">2H 模拟赛</span>
@@ -951,7 +1069,32 @@
                 </div>
             `;
 
+            const updateSpectrum = (key) => {
+                const cfg = tierRanges[key];
+                if (!cfg) return;
+                const readout = $('spectrumReadout');
+                const focus = $('spectrumFocus');
+                if (readout) {
+                    readout.textContent = cfg.label;
+                    readout.style.color = cfg.col;
+                }
+                if (focus) {
+                    focus.style.left = cfg.left;
+                    focus.style.width = cfg.width;
+                    focus.style.background = cfg.col;
+                }
+                const barsWrap = $('spectrumBars');
+                if (barsWrap) {
+                    barsWrap.querySelectorAll('.spec-bar').forEach((bar) => {
+                        const i = Number(bar.dataset.idx);
+                        bar.classList.toggle('lit', i >= cfg.from && i <= cfg.to);
+                    });
+                }
+            };
+
             listEl.querySelectorAll('.preset-btn').forEach((btn) => {
+                btn.addEventListener('mouseenter', () => updateSpectrum(btn.dataset.preset));
+                btn.addEventListener('focus', () => updateSpectrum(btn.dataset.preset));
                 btn.addEventListener('click', () => {
                     $('personalHandleInput').value = btn.dataset.preset;
                     fetchPersonalOrUpsolve();

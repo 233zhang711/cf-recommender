@@ -30,13 +30,16 @@
     --warn-soft: rgba(244, 190, 98, 0.13);
     --err: #f07b82;
     --err-soft: rgba(240, 123, 130, 0.13);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.045);
-    --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.34), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --shadow-lg: 0 22px 50px -10px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --wash-warm: rgba(255, 245, 230, 0.075);
-    --wash-cool: rgba(206, 224, 255, 0.05);
-    --wash-edge: rgba(0, 0, 0, 0.22);
-    --grain-opacity: 0.042;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --shadow-md: 0 10px 28px -8px rgba(0, 0, 0, 0.38), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.075);
+    --shadow-lg: 0 24px 54px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --card-bg: linear-gradient(180deg, #29292d 0%, #212124 100%);
+    --card-well: #1a1a1d;
+    --wash-warm: rgba(255, 244, 224, 0.115);
+    --wash-cool: rgba(164, 198, 255, 0.085);
+    --wash-edge: rgba(0, 0, 0, 0.28);
+    --dot-opacity: 0.17;
+    --grain-opacity: 0.044;
     --topbar-scrolled: rgba(28, 28, 30, 0.94);
     --skel-a: rgba(255, 255, 255, 0.045);
     --skel-b: rgba(255, 255, 255, 0.095);
@@ -75,11 +78,14 @@
     --err: #d13b46;
     --err-soft: rgba(209, 59, 70, 0.1);
     --shadow-sm: 0 1px 2px rgba(30, 26, 20, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-    --shadow-md: 0 2px 6px rgba(30, 26, 20, 0.035), 0 12px 28px -8px rgba(30, 26, 20, 0.07), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-    --shadow-lg: 0 20px 48px -8px rgba(30, 26, 20, 0.14), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-    --wash-warm: rgba(255, 251, 242, 0.92);
-    --wash-cool: rgba(214, 228, 248, 0.38);
-    --wash-edge: rgba(140, 130, 114, 0.06);
+    --shadow-md: 0 2px 6px rgba(30, 26, 20, 0.04), 0 14px 30px -10px rgba(30, 26, 20, 0.08), 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    --shadow-lg: 0 22px 50px -10px rgba(30, 26, 20, 0.15), 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    --card-bg: linear-gradient(180deg, #ffffff 0%, #faf9f6 100%);
+    --card-well: #f2f1ec;
+    --wash-warm: rgba(255, 252, 244, 0.96);
+    --wash-cool: rgba(196, 218, 248, 0.52);
+    --wash-edge: rgba(140, 130, 114, 0.08);
+    --dot-opacity: 0.2;
     --grain-opacity: 0.038;
     --topbar-scrolled: rgba(243, 242, 238, 0.94);
     --skel-a: rgba(0, 0, 0, 0.045);
@@ -357,6 +363,27 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     100% { opacity: 1; transform: scale(1.04); }
 }
 
+/* 精密工程点阵（径向淡出，GPU 单瓦片平铺，零性能负担） */
+.stage-dots {
+    position: fixed;
+    top: 0;
+    left: var(--sidebar-w);
+    right: 0;
+    bottom: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: var(--dot-opacity);
+    background-repeat: repeat;
+    background-size: 24px 24px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='1.15' fill='%23ffffff'/%3E%3C/svg%3E");
+    -webkit-mask-image: radial-gradient(ellipse 90% 78% at 50% 24%, #000 0%, rgba(0, 0, 0, 0.5) 56%, transparent 100%);
+    mask-image: radial-gradient(ellipse 90% 78% at 50% 24%, #000 0%, rgba(0, 0, 0, 0.5) 56%, transparent 100%);
+}
+
+[data-theme="light"] .stage-dots {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='1.15' fill='%231d1d1f'/%3E%3C/svg%3E");
+}
+
 /* 细微胶片磨砂颗粒（GPU 缓存小图平铺，消除纯色数码塑料感） */
 .stage-grain {
     position: fixed;
@@ -373,7 +400,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     position: sticky;
     top: 0;
     z-index: 30;
-    height: 54px;
+    height: 48px;
     padding: 0 36px;
     display: flex;
     align-items: center;
@@ -455,7 +482,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     width: 100%;
     max-width: 1080px;
     margin: 0 auto;
-    padding: 32px 36px 76px;
+    padding: 18px 36px 52px;
 }
 
 .view.view-enter {
@@ -478,7 +505,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     justify-content: space-between;
     gap: 20px;
     flex-wrap: wrap;
-    margin-bottom: 22px;
+    margin-bottom: 15px;
 }
 
 .hero-copy { min-width: 0; max-width: 66ch; }
@@ -501,14 +528,14 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 
 /* ==================== 柔和圆润指令面板 ==================== */
 .command-dock {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
-    padding: 15px;
+    padding: 13px 14px;
     box-shadow: var(--shadow-md);
-    margin-bottom: 22px;
+    margin-bottom: 16px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     transition: box-shadow 0.24s var(--ease);
 }
 
@@ -766,23 +793,23 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 
 .mobile-only { display: none; }
 
-/* ==================== 首屏柔和 Bento 启动台 ==================== */
+/* ==================== 首屏柔和 Bento 启动台 + 原生微缩图景 ==================== */
 .bento-launchpad {
     display: grid;
-    grid-template-columns: 1.45fr 1fr;
+    grid-template-columns: 1.38fr 1fr;
     grid-template-rows: auto auto;
-    gap: 16px;
+    gap: 14px;
 }
 
 .bento-card {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
-    padding: 22px 24px;
+    padding: 16px 18px;
     box-shadow: var(--shadow-md);
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 16px;
+    gap: 11px;
     transition: transform 0.34s var(--spring), box-shadow 0.24s var(--ease);
     animation: cardEnter 0.48s var(--spring-soft) backwards;
     animation-delay: calc(var(--bi, 0) * 65ms);
@@ -798,14 +825,269 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .bento-card.clickable:active { transform: scale(0.97); }
 .bento-featured { grid-row: 1 / 3; }
 
+.bento-head-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.bento-ico-well {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.bento-ico-well.warm { background: var(--err-soft); color: var(--err); }
+.bento-ico-well.ok { background: var(--ok-soft); color: var(--ok); }
+
 .bento-tag {
     font-size: 12px;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--ink-2);
 }
 
-.bento-title { margin: 4px 0 0; font-size: 18.5px; font-weight: 700; color: var(--ink); }
-.bento-desc { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); line-height: 1.6; }
+.bento-title { margin: 5px 0 0; font-size: 16.5px; font-weight: 700; color: var(--ink); line-height: 1.26; }
+.bento-desc { margin: 3px 0 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
+
+/* 左侧主卡：可交互 CF 段位难度图谱 */
+.spectrum-panel {
+    padding: 11px 13px 9px;
+    border-radius: 13px;
+    background: var(--card-well);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.spectrum-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+}
+
+.spectrum-readout {
+    font-family: var(--f-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    transition: color 0.18s;
+}
+
+.spectrum-bars {
+    height: 54px;
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    align-items: end;
+    gap: 4px;
+    padding: 4px 2px 0;
+}
+
+.spec-bar {
+    height: var(--h, 40%);
+    border-radius: 4px 4px 2px 2px;
+    background: var(--c);
+    opacity: 0.34;
+    transform-origin: bottom center;
+    transition: opacity 0.24s var(--ease), transform 0.36s var(--spring);
+}
+
+.spec-bar.lit {
+    opacity: 1;
+    transform: scaleY(1.12);
+}
+
+.spectrum-ruler {
+    position: relative;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+}
+
+.spectrum-focus {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 25%;
+    width: 24%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: left 0.38s var(--spring), width 0.34s var(--spring), background-color 0.24s var(--ease);
+}
+
+.spectrum-ticks {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--f-mono);
+    font-size: 10px;
+    color: var(--ink-3);
+}
+
+/* 右上卡：微缩 8 轴能力雷达 + 发散偏移预览 */
+.mini-diag-stage {
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: var(--card-well);
+    box-shadow: 0 0 0 1px var(--line);
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+}
+
+.mini-radar-svg {
+    display: block;
+    overflow: visible;
+}
+
+.mini-radar-poly {
+    transform-origin: 42px 42px;
+    transition: transform 0.44s var(--spring);
+}
+
+.bento-card:hover .mini-radar-poly {
+    transform: scale(1.09) rotate(5deg);
+}
+
+.mini-dv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mini-dv-item {
+    display: grid;
+    grid-template-columns: 46px 1fr 34px;
+    align-items: center;
+    gap: 7px;
+    font-size: 10.5px;
+    color: var(--ink-2);
+}
+
+.mini-dv-name {
+    font-family: var(--f-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mini-dv-track {
+    position: relative;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--surface-2);
+}
+
+.mini-dv-track::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: var(--line-strong);
+}
+
+.mini-dv-bar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    transition: transform 0.36s var(--spring);
+}
+
+.bento-card:hover .mini-dv-bar { transform: scaleX(1.1); }
+.mini-dv-val { font-family: var(--f-mono); font-size: 10px; font-weight: 600; text-align: right; }
+
+/* 右下卡：微缩团队模拟赛榜单预览 */
+.mini-team-stage {
+    padding: 9px 11px;
+    border-radius: 12px;
+    background: var(--card-well);
+    box-shadow: 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.mini-room-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--f-mono);
+    font-size: 11px;
+}
+
+.mini-room-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.mini-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+}
+
+.mini-room-clock { color: var(--ink-2); font-weight: 600; }
+
+.mini-board-cells {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 5px;
+}
+
+.mini-cell {
+    height: 28px;
+    border-radius: 7px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-family: var(--f-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-3);
+    transition: transform 0.32s var(--spring);
+    transition-delay: calc(var(--ci, 0) * 28ms);
+}
+
+.mini-cell.ac {
+    background: var(--ok-soft);
+    border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+    color: var(--ok);
+}
+
+.mini-cell.fb {
+    background: var(--warn-soft);
+    border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+    color: var(--warn);
+}
+
+.mini-cell.att {
+    background: var(--err-soft);
+    border-color: color-mix(in srgb, var(--err) 30%, transparent);
+    color: var(--err);
+}
+
+.bento-card:hover .mini-cell { transform: translateY(-2px); }
 
 .tier-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 
@@ -814,10 +1096,10 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 12px 14px;
+    padding: 11px 13px;
     border-radius: 13px;
     border: none;
-    background: var(--field);
+    background: var(--card-well);
     box-shadow: 0 0 0 1px var(--line);
     color: var(--ink);
     font-family: var(--f-sans);
@@ -828,8 +1110,8 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 
 .tier-tile:hover {
     background: var(--surface-2);
-    box-shadow: 0 0 0 1px var(--line-strong);
-    transform: translateY(-3px) scale(1.02);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tile-c) 50%, var(--line-strong));
+    transform: translateY(-3px) scale(1.015);
 }
 
 .tier-tile:active { transform: scale(0.94); }
@@ -845,10 +1127,10 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 10px 13px;
-    border-radius: 11px;
-    background: var(--field);
-    font-size: 12.5px;
+    padding: 7px 11px;
+    border-radius: 10px;
+    background: var(--card-well);
+    font-size: 12px;
     color: var(--ink-2);
     transition: background-color 0.16s;
 }
@@ -887,7 +1169,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .banner-strip.warn { background: var(--warn-soft); color: var(--warn); box-shadow: none; }
 
 .sheet {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
     box-shadow: var(--shadow-md);
     overflow: hidden;
@@ -1021,7 +1303,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 }
 
 .dossier-card {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
     padding: 22px 20px 20px;
     box-shadow: var(--shadow-md);
@@ -1081,7 +1363,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 }
 
 .diverge-card {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
     box-shadow: var(--shadow-md);
     overflow: hidden;
@@ -1237,7 +1519,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .bm-search-box input { height: 35px; font-size: 12.5px; }
 
 .empty-card {
-    background: var(--surface);
+    background: var(--card-bg);
     border-radius: 18px;
     padding: 44px 24px;
     box-shadow: var(--shadow-md);
@@ -1337,7 +1619,7 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     .sidebar { transform: translateX(-100%); }
     .sidebar.open { transform: translateX(0); }
     .main-stage { margin-left: 0; }
-    .stage-wash { left: 0; }
+    .stage-wash, .stage-dots { left: 0; }
     .topbar { padding: 0 18px; }
     .stage-content { padding: 24px 18px 56px; }
 }
