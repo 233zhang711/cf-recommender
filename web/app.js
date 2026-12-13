@@ -14,6 +14,7 @@
         HIDE_TAGS: 'cfrec_web_hide_tags_v1',
         THEME: 'cfrec_web_theme_v7',
         SESSION: 'cfrec_web_session_v1',
+        BENCHMARKS: 'cfrec_tier_benchmarks_v1',
     };
 
     const ICONS = {
@@ -48,12 +49,12 @@
     ];
 
     const DONK_AXES = [
-        { tag: 'dp', en: 'DP', zh: '动态规划' },
-        { tag: 'graphs', altTag: 'trees', en: 'Graphs', zh: '图论与树' },
-        { tag: 'math', en: 'Math', zh: '数学数论' },
-        { tag: 'binary search', en: 'B-Search', zh: '二分查找' },
-        { tag: 'data structures', en: 'Data Str', zh: '数据结构' },
-        { tag: 'greedy', altTag: 'constructive algorithms', en: 'Greedy', zh: '贪心构造' },
+        { tag: 'dp', benchKey: 'dp', en: 'DP', zh: '动态规划' },
+        { tag: 'graphs', altTag: 'trees', benchKey: '__axis_graphs__', en: 'Graphs', zh: '图论与树' },
+        { tag: 'math', benchKey: 'math', en: 'Math', zh: '数学数论' },
+        { tag: 'binary search', benchKey: 'binary search', en: 'B-Search', zh: '二分查找' },
+        { tag: 'data structures', benchKey: 'data structures', en: 'Data Str', zh: '数据结构' },
+        { tag: 'greedy', altTag: 'constructive algorithms', benchKey: '__axis_greedy__', en: 'Greedy', zh: '贪心构造' },
     ];
 
     const TAG_ZH_MAP = {
@@ -146,6 +147,8 @@
         roomTimer: null,
         fbCategory: 'bug',
         fbScreenshots: [],
+        tierBenchmarks: loadJson(STORAGE.BENCHMARKS, null),
+        tierBenchmarksLoadedAt: 0,
         recentApiLogs: [],
         recentErrors: [],
     };
@@ -1908,8 +1911,68 @@
         return z > 0 ? 1 - p : p;
     }
 
-    function computeTierPercentile(theta, tier) {
-        return Math.max(1, Math.min(99.6, normalCdf((theta - tier.mean) / tier.sigma) * 100));
+    function computeTierPercentile(theta, tier, benchKey = '') {
+        const tiers = state.tierBenchmarks && state.tierBenchmarks.tiers;
+        const tierEntry = tiers && tiers[tier.short];
+        const tagMap = tierEntry && tierEntry.tags;
+        const bench = tagMap && (tagMap[benchKey] || tagMap['__overall__']);
+        if (bench && bench.n >= 8) {
+            const knots = [
+                [bench.p10 - 160, 1],
+                [bench.p10, 10],
+                [bench.p25, 25],
+                [bench.p50, 50],
+                [bench.p75, 75],
+                [bench.p90, 90],
+                [bench.p95, 95],
+                [bench.p99, 99],
+                [bench.p99 + 160, 99.6],
+            ];
+            let pct = 50;
+            if (theta <= knots[0][0]) pct = 1;
+            else if (theta >= knots[knots.length - 1][0]) pct = 99.6;
+            else {
+                for (let i = 0; i < knots.length - 1; i++) {
+                    const [x0, y0] = knots[i];
+                    const [x1, y1] = knots[i + 1];
+                    if (theta <= x1) {
+                        pct = x1 <= x0 ? y1 : y0 + ((theta - x0) / (x1 - x0)) * (y1 - y0);
+                        break;
+                    }
+                }
+            }
+            return { pct: Math.max(1, Math.min(99.6, pct)), bench, empirical: true, tierSamples: tierEntry.sample_count || bench.n };
+        }
+        const pct = Math.max(1, Math.min(99.6, normalCdf((theta - tier.mean) / tier.sigma) * 100));
+        return { pct, bench: null, empirical: false, tierSamples: 0 };
+    }
+
+    function pctToRadarRatio(pct) {
+        const p = Math.max(1, Math.min(99.6, Number(pct) || 50));
+        if (p <= 10) return 0.18 + (p / 10) * 0.06;
+        if (p <= 25) return 0.24 + ((p - 10) / 15) * 0.20;
+        if (p <= 50) return 0.44 + ((p - 25) / 25) * 0.20;
+        if (p <= 75) return 0.64 + ((p - 50) / 25) * 0.18;
+        if (p <= 90) return 0.82 + ((p - 75) / 15) * 0.18;
+        if (p <= 95) return 1.00 + ((p - 90) / 5) * 0.16;
+        if (p <= 99) return 1.16 + ((p - 95) / 4) * 0.18;
+        return Math.min(1.42, 1.34 + ((p - 99) / 0.6) * 0.08);
+    }
+
+    async function loadTierBenchmarks(force = false) {
+        if (!force && state.tierBenchmarksLoadedAt && Date.now() - state.tierBenchmarksLoadedAt < 5 * 60 * 1000) {
+            return state.tierBenchmarks;
+        }
+        const res = await apiCloud('GET', '/tier-benchmarks', null, false);
+        if (res.ok && res.data && res.data.source === 'empirical' && res.data.tiers) {
+            state.tierBenchmarks = res.data;
+            state.tierBenchmarksLoadedAt = Date.now();
+            saveJson(STORAGE.BENCHMARKS, res.data);
+            if (state.tab === 'profile' && state.profileData) {
+                renderProfileData(state.profileData, false);
+            }
+        }
+        return state.tierBenchmarks;
     }
 
     function renderProfileEmpty() {
@@ -1948,7 +2011,7 @@
                 theta = Math.round(alt.theta || baseRating - 100);
                 ac = alt.solved || 0;
             }
-            return { tag: a.tag, en: a.en, zh: a.zh, theta, ac };
+            return { tag: a.tag, benchKey: a.benchKey || a.tag, en: a.en, zh: a.zh, theta, ac };
         });
     }
 
@@ -1984,21 +2047,21 @@
             return `<polygon points="${pts}" fill="none" stroke="${s.stroke}" stroke-opacity="${s.op}" stroke-width="${s.w}"/>`;
         }).join('');
 
-        const minR = Math.max(800, tier.low - 380);
-        const span = Math.max(240, tier.ceil - minR);
-
         const coords = axes.map((a, i) => {
-            const raw = (a.theta - minR) / span;
-            const ratio = Math.max(0.22, Math.min(1.44, raw));
+            const stat = computeTierPercentile(a.theta, tier, a.benchKey || a.tag);
+            const ratio = stat.empirical
+                ? pctToRadarRatio(stat.pct)
+                : Math.max(0.22, Math.min(1.44, (a.theta - Math.max(800, tier.low - 380)) / Math.max(240, tier.ceil - Math.max(800, tier.low - 380))));
             const [x, y] = pt(i, ratio);
-            const pct = computeTierPercentile(a.theta, tier);
-            const isBest = pct >= 95 || a.theta >= tier.ceil + 150;
-            return { x, y, ratio, pct, isBest, a };
+            const isBest = stat.empirical
+                ? stat.pct >= 95
+                : (stat.pct >= 95 || a.theta >= tier.ceil + 150);
+            return { x, y, ratio, pct: stat.pct, bench: stat.bench, empirical: stat.empirical, tierSamples: stat.tierSamples, isBest, a };
         });
 
         if (!coords.some((c) => c.isBest)) {
-            const top = coords.reduce((m, c) => (c.a.theta > m.a.theta ? c : m), coords[0]);
-            if (top && top.pct >= 78) top.isBest = true;
+            const top = coords.reduce((m, c) => (c.pct > m.pct ? c : m), coords[0]);
+            if (top && top.pct >= 90) top.isBest = true;
         }
 
         const polyPts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
@@ -2015,7 +2078,9 @@
         const labelsHtml = coords.map((c, i) => {
             const pos = labelPositions[i];
             const a = c.a;
-            const tip = `点此直接刷 ${escapeHtml(a.tag)}（同段位超越 ${Math.round(c.pct)}%）`;
+            const tip = c.bench
+                ? `点此直接刷 ${escapeHtml(a.tag)}（同段位中位 ${Math.round(c.bench.p50)} · P90 ${Math.round(c.bench.p90)} · 超越 ${Math.round(c.pct)}%）`
+                : `点此直接刷 ${escapeHtml(a.tag)}（同段位超越 ${Math.round(c.pct)}%）`;
             if (c.isBest) {
                 if (pos.anchor === 'middle') {
                     const topY = i === 0 ? pos.y : pos.y - 16;
@@ -2091,6 +2156,8 @@
             svg: svgMarkup,
             bestCount: coords.filter((c) => c.isBest).length,
             avgPct: coords.reduce((s, c) => s + c.pct, 0) / Math.max(1, coords.length),
+            empirical: coords.some((c) => c.empirical),
+            tierSamples: Math.max(0, ...coords.map((c) => c.tierSamples || 0)),
         };
     }
 
@@ -2233,7 +2300,10 @@
         if (radar.bestCount > 0) {
             ctx.fillStyle = '#d8c28d';
             ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
-            ctx.fillText(`${radar.bestCount} 项超出${tier.name}上限`, avCx, avY + avSize + 64);
+            const bestText = radar.empirical
+                ? `${radar.bestCount} 项进入${tier.name}前 5%`
+                : `${radar.bestCount} 项超出${tier.name}上限`;
+            ctx.fillText(bestText, avCx, avY + avSize + 64);
         }
         ctx.textAlign = 'left';
 
@@ -2330,22 +2400,30 @@
         const maxTheta = Math.max(tier.ceil + 380, ...allTags.map((t) => Number(t.theta) || 0), rating + 150);
         const barMin = Math.max(800, tier.low - 320);
         const barSpan = Math.max(300, maxTheta - barMin);
-        const ceilPct = Math.max(18, Math.min(86, ((tier.ceil - barMin) / barSpan) * 100));
 
         const rowsHtml = shown.length ? shown.map((t, idx) => {
             const theta = Math.round(Number(t.theta) || 0);
-            const pct = computeTierPercentile(theta, tier);
-            const isBest = pct >= 95 || theta >= tier.ceil + 150;
+            const stat = computeTierPercentile(theta, tier, t.tag);
+            const pct = stat.pct;
+            const refLineVal = stat.bench ? Math.round(stat.bench.p90) : tier.ceil;
+            const refCeilPct = Math.max(18, Math.min(86, ((refLineVal - barMin) / barSpan) * 100));
+            const isBest = stat.empirical ? pct >= 95 : (pct >= 95 || theta >= tier.ceil + 150);
             const fillPct = Math.max(6, Math.min(99, ((theta - barMin) / barSpan) * 100));
-            const baseFill = Math.min(fillPct, ceilPct);
-            const overFill = Math.max(0, fillPct - ceilPct);
+            const baseFill = Math.min(fillPct, refCeilPct);
+            const overFill = Math.max(0, fillPct - refCeilPct);
             const itemCol = isBest ? '#e7cc7e' : getCfRatingColor(theta);
             const zhName = TAG_ZH_MAP[t.tag] || '';
             const pctCol = pct >= 90 ? '#e2c26b' : pct >= 50 ? 'var(--ink)' : '#df7878';
             const pctLabel = pct >= 50 ? `超越 ${pct >= 99 ? '99' : Math.round(pct)}%` : `后 ${Math.round(pct)}%`;
+            const rowTip = stat.bench
+                ? `同段位真实样本 ${stat.bench.n} 人：中位 ${Math.round(stat.bench.p50)} · P90 ${Math.round(stat.bench.p90)} · P95 ${Math.round(stat.bench.p95)}（点此刷 ${t.tag}）`
+                : `点此直接刷 ${t.tag}`;
+            const barTip = stat.bench
+                ? `同段位前 10% 线（P90 = ${refLineVal}，中位 = ${Math.round(stat.bench.p50)}）`
+                : `${tier.name}上限 ${tier.ceil}`;
 
             return `
-                <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="点此直接刷 ${escapeHtml(t.tag)}">
+                <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="${escapeHtml(rowTip)}">
                     <div class="tier-tag-cell">
                         ${t.struggled ? '<span class="dv-err-dot" title="高失败率短板"></span>' : ''}
                         <span class="tier-tag-name">${zhName ? `${escapeHtml(zhName)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px;font-family:var(--f-mono)">${escapeHtml(t.tag)}</span>` : escapeHtml(t.tag)}</span>
@@ -2355,8 +2433,8 @@
                     <div class="tier-bar-cell">
                         <div class="tier-bar-track">
                             <span class="tier-bar-base" style="width:${baseFill.toFixed(1)}%;background:${tier.color}"></span>
-                            ${overFill > 0 ? `<span class="tier-bar-over" style="left:${ceilPct.toFixed(1)}%;width:${overFill.toFixed(1)}%"></span>` : ''}
-                            <span class="tier-bar-ceil" style="left:${ceilPct.toFixed(1)}%" title="${tier.name}上限 ${tier.ceil}"></span>
+                            ${overFill > 0 ? `<span class="tier-bar-over" style="left:${refCeilPct.toFixed(1)}%;width:${overFill.toFixed(1)}%"></span>` : ''}
+                            <span class="tier-bar-ceil" style="left:${refCeilPct.toFixed(1)}%" title="${escapeHtml(barTip)}"></span>
                         </div>
                     </div>
                     <div class="tier-pct" style="color:${pctCol}">${pctLabel}</div>
@@ -2365,6 +2443,14 @@
                 </div>
             `;
         }).join('') : `<div style="padding:36px;text-align:center;color:var(--ink-3);font-size:13px">当前筛选下没有专题</div>`;
+
+        const bestNoteText = radar.bestCount > 0
+            ? (radar.empirical ? `${radar.bestCount} 项进入${tier.name}前 5%` : `${radar.bestCount} 项超出${tier.name}上限`)
+            : '点右侧专题可直接刷题';
+        const tableSubText = radar.empirical
+            ? `基于 ${radar.tierSamples} 位同段位活跃选手真实样本 · 红线为该专题 P90，进前 5% 标为 best，点任意一行直接刷题`
+            : `红线为段位上限 ${tier.ceil}，超过 95% 同段位标为 best，点任意一行直接刷题`;
+        const barColHeader = radar.empirical ? '相对同段位 P90（红线）' : `相对段位上限（${tier.ceil}）`;
 
         container.innerHTML = `
             <div class="donk-diag-stack">
@@ -2383,11 +2469,11 @@
                                     <img src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="${escapeHtml(data.username || '')}">
                                 </div>
                                 <span class="donk-tier-pill" style="color:${tier.color};border:1px solid ${tier.color}">${tier.name} · ${rating}</span>
-                                <div class="donk-best-note">${radar.bestCount > 0 ? `${radar.bestCount} 项超出${tier.name}上限` : '点右侧专题可直接刷题'}</div>
+                                <div class="donk-best-note">${bestNoteText}</div>
                             </div>
 
                             <div class="donk-top-block">
-                                <div class="donk-top-cap">${tier.name}同段位排名</div>
+                                <div class="donk-top-cap">${tier.name}同段位排名${radar.empirical ? `（样本 ${radar.tierSamples} 人）` : ''}</div>
                                 <div class="donk-top-row">
                                     <span class="donk-top-word">${topWord}</span>
                                     <span class="donk-top-num gold-solid">${topVal}</span>
@@ -2415,7 +2501,7 @@
                     <div class="tier-table-head">
                         <div>
                             <div class="tier-table-title">${tier.name}（${tier.low}–${tier.ceil}）各专题排行</div>
-                            <div class="tier-table-sub">红线为段位上限 ${tier.ceil}，超过 95% 同段位标为 best，点任意一行直接刷题</div>
+                            <div class="tier-table-sub">${tableSubText}</div>
                         </div>
                         <div class="seg-track" id="diagFilterSeg">
                             <button class="seg-opt${state.diagFilter === 'core' ? ' active' : ''}" data-df="core" type="button">核心专题</button>
@@ -2426,7 +2512,7 @@
                     <div class="tier-table-cols">
                         <span>专题</span>
                         <span style="text-align:right">估算分</span>
-                        <span>相对段位上限（${tier.ceil}）</span>
+                        <span>${barColHeader}</span>
                         <span style="text-align:right">同段位位置</span>
                         <span style="text-align:right">AC / 错</span>
                         <span></span>
@@ -2513,7 +2599,10 @@
         }
 
         const uInfo = infoRes.profile;
-        const cfProf = await fetchCfClientProfile(uInfo.handle);
+        const [cfProf] = await Promise.all([
+            fetchCfClientProfile(uInfo.handle),
+            loadTierBenchmarks(false),
+        ]);
         const rating = uInfo.rating > 0 ? uInfo.rating : 1200;
         const payload = { username: uInfo.handle, rating };
         if (cfProf) payload.client_profile = cfProf.profile;
@@ -2776,7 +2865,7 @@
         localStorage.setItem(STORAGE.HANDLE, state.handleInput);
         syncHandleInputs();
 
-        await refreshCloudData(true);
+        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
         notifyBridgeToken();
         closeAuthModal();
         const extra = res.data.merged_from_anon ? '（已合并本地临时补题本）' : '';
@@ -2812,7 +2901,7 @@
         state.token = key;
         localStorage.setItem(STORAGE.TOKEN, key);
         state.workspaceUpdatedAt = 0;
-        await refreshCloudData(true);
+        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
         notifyBridgeToken();
         closeAuthModal();
         const who = testRes.data.verified_handle ? `（${testRes.data.verified_handle}）` : '';
@@ -3278,7 +3367,7 @@
             }
         });
 
-        await refreshCloudData(true);
+        await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
     }
 
     init();

@@ -152,6 +152,35 @@ def init_schema() -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_feedback_reports_created_at
                     ON feedback_reports (created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS tier_samples (
+                    handle_lower TEXT PRIMARY KEY,
+                    handle TEXT NOT NULL,
+                    tier_key TEXT NOT NULL,
+                    rating INT NOT NULL,
+                    total_solved INT NOT NULL DEFAULT 0,
+                    tag_thetas_json TEXT NOT NULL DEFAULT '{}',
+                    sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tier_samples_tier_key
+                    ON tier_samples (tier_key, sampled_at DESC);
+
+                CREATE TABLE IF NOT EXISTS tier_benchmarks (
+                    tier_key TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    sample_count INT NOT NULL DEFAULT 0,
+                    p10 REAL NOT NULL,
+                    p25 REAL NOT NULL,
+                    p50 REAL NOT NULL,
+                    p75 REAL NOT NULL,
+                    p90 REAL NOT NULL,
+                    p95 REAL NOT NULL,
+                    p99 REAL NOT NULL,
+                    mean_val REAL NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (tier_key, tag)
+                );
                 """
             )
 
@@ -420,6 +449,67 @@ def proxy_cf_avatar(url: str = ""):
         media_type=ctype,
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+@app.get("/api/v1/tier-benchmarks")
+def get_tier_benchmarks():
+    cache_key = "cf:tier_benchmarks:v1"
+    try:
+        cached = redis_client.get(cache_key)
+        if cached:
+            return json.loads(cached)
+    except Exception:
+        pass
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tier_key, COUNT(*) FROM tier_samples GROUP BY tier_key")
+            tier_counts = {str(r[0]): int(r[1] or 0) for r in cur.fetchall()}
+
+            cur.execute(
+                """
+                SELECT tier_key, tag, sample_count, p10, p25, p50, p75, p90, p95, p99, mean_val,
+                       EXTRACT(EPOCH FROM updated_at)::BIGINT
+                FROM tier_benchmarks
+                ORDER BY tier_key, tag
+                """
+            )
+            rows = cur.fetchall()
+
+    tiers: Dict[str, Dict[str, Any]] = {}
+    latest_ts = 0
+    for r in rows:
+        tk = str(r[0])
+        tag = str(r[1])
+        ts = int(r[11] or 0) * 1000
+        if ts > latest_ts:
+            latest_ts = ts
+        if tk not in tiers:
+            tiers[tk] = {"sample_count": tier_counts.get(tk, int(r[2] or 0)), "tags": {}}
+        tiers[tk]["tags"][tag] = {
+            "n": int(r[2] or 0),
+            "p10": round(float(r[3]), 1),
+            "p25": round(float(r[4]), 1),
+            "p50": round(float(r[5]), 1),
+            "p75": round(float(r[6]), 1),
+            "p90": round(float(r[7]), 1),
+            "p95": round(float(r[8]), 1),
+            "p99": round(float(r[9]), 1),
+            "mean": round(float(r[10]), 1),
+        }
+
+    total_samples = sum(tier_counts.values())
+    payload = {
+        "source": "empirical" if total_samples > 0 and tiers else "none",
+        "total_samples": total_samples,
+        "updated_at": latest_ts,
+        "tiers": tiers,
+    }
+    try:
+        redis_client.setex(cache_key, 300, json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        pass
+    return payload
 
 
 # ==================== 账户与多设备 Sync Token 鉴权 ====================
