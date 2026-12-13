@@ -423,12 +423,14 @@
         }
     }
 
-    async function fetchCfUserInfo(handle) {
+    async function fetchCfUserInfoDetailed(handle) {
         const clean = String(handle || '').trim();
-        if (!clean) return null;
+        if (!clean) return { status: 'not_found', comment: '用户名为空' };
         const key = clean.toLowerCase();
         const cached = state.cfInfoCache.get(key);
-        if (cached && Date.now() - cached.ts < 5 * 60 * 1000) return cached.data;
+        if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+            return { status: 'ok', profile: cached.data };
+        }
         const res = await fetchJsonWithTimeout(
             `https://codeforces.com/api/user.info?handles=${encodeURIComponent(clean)}`,
             {},
@@ -444,9 +446,18 @@
                 avatar: normalizeAvatar(u.titlePhoto || u.avatar),
             };
             state.cfInfoCache.set(key, { data: profile, ts: Date.now() });
-            return profile;
+            return { status: 'ok', profile };
         }
-        return null;
+        const comment = String((res.data && (res.data.comment || res.data.detail)) || '');
+        if (res.status === 400 || (res.data && res.data.status === 'FAILED')) {
+            return { status: 'not_found', comment };
+        }
+        return { status: 'error', comment: comment || '无法连接 Codeforces' };
+    }
+
+    async function fetchCfUserInfo(handle) {
+        const res = await fetchCfUserInfoDetailed(handle);
+        return res.status === 'ok' ? res.profile : null;
     }
 
     function buildClientProfile(handle, subs) {
@@ -1088,10 +1099,15 @@
         let clientProfile = null;
 
         if (username) {
-            const [uInfo, cfProf] = await Promise.all([
-                fetchCfUserInfo(username),
-                fetchCfClientProfile(username),
-            ]);
+            const infoRes = await fetchCfUserInfoDetailed(username);
+            if (infoRes.status === 'not_found') {
+                btn.disabled = false;
+                $('personalList').innerHTML = `<div class="empty-card"><h3>未找到 Codeforces 用户「${escapeHtml(username)}」</h3><p>请检查用户名拼写是否正确；如果想直接按难度出题，输入数字分数（如 1600）即可。</p></div>`;
+                showToast(`未找到 CF 用户 ${username}`, 'error');
+                return;
+            }
+            const uInfo = infoRes.status === 'ok' ? infoRes.profile : null;
+            const cfProf = await fetchCfClientProfile(uInfo ? uInfo.handle : username);
             if (uInfo) {
                 rating = uInfo.rating > 0 ? uInfo.rating : 1100;
                 state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
@@ -1994,30 +2010,43 @@
         btn.disabled = true;
         renderSkeleton($('profileContent'), 5);
 
-        const [uInfo, cfProf] = await Promise.all([fetchCfUserInfo(handle), fetchCfClientProfile(handle)]);
-        const rating = uInfo && uInfo.rating > 0 ? uInfo.rating : 1200;
-        const payload = { username: handle, rating };
+        const infoRes = await fetchCfUserInfoDetailed(handle);
+        if (infoRes.status === 'not_found') {
+            btn.disabled = false;
+            $('profileContent').innerHTML = `<div class="empty-card"><h3>未找到 Codeforces 用户「${escapeHtml(handle)}」</h3><p>请检查用户名拼写是否正确，仅支持查询真实存在的 Codeforces 账号。</p></div>`;
+            showToast(`未找到 CF 用户 ${handle}`, 'error');
+            return;
+        }
+        if (infoRes.status !== 'ok' || !infoRes.profile) {
+            btn.disabled = false;
+            $('profileContent').innerHTML = `<div class="empty-card"><h3>暂时无法连接 Codeforces</h3><p>未能校验用户「${escapeHtml(handle)}」，请稍后重试。</p></div>`;
+            showToast('连接 Codeforces 失败，请稍后重试', 'error');
+            return;
+        }
+
+        const uInfo = infoRes.profile;
+        const cfProf = await fetchCfClientProfile(uInfo.handle);
+        const rating = uInfo.rating > 0 ? uInfo.rating : 1200;
+        const payload = { username: uInfo.handle, rating };
         if (cfProf) payload.client_profile = cfProf.profile;
 
         const res = await apiRecommend('Profile', payload);
         btn.disabled = false;
 
         if (!res.ok || !res.data || !Array.isArray(res.data.tags)) {
-            $('profileContent').innerHTML = `<div class="empty-card"><h3>诊断失败</h3><p>请检查 Codeforces 用户名是否正确。</p></div>`;
+            $('profileContent').innerHTML = `<div class="empty-card"><h3>分析失败</h3><p>请稍后重试。</p></div>`;
             return;
         }
-        state.profileHandle = (uInfo && uInfo.handle) || res.data.username || handle;
+        state.profileHandle = uInfo.handle;
         state.profileData = {
             ...res.data,
-            username: state.profileHandle,
-            avatar: (uInfo && uInfo.avatar) || '',
-            rank: (uInfo && uInfo.rank) || '',
-            rating: rating,
+            username: uInfo.handle,
+            avatar: uInfo.avatar || '',
+            rank: uInfo.rank || 'unrated',
+            rating: uInfo.rating > 0 ? uInfo.rating : rating,
         };
-        if (uInfo) {
-            state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
-            renderActiveUserPill();
-        }
+        state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
+        renderActiveUserPill();
         saveSessionState();
         renderProfileData(state.profileData, true);
     }
