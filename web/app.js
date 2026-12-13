@@ -15,6 +15,7 @@
         THEME: 'cfrec_web_theme_v7',
         SESSION: 'cfrec_web_session_v1',
         BENCHMARKS: 'cfrec_tier_benchmarks_v1',
+        EXPLICIT_LOGOUT: 'cfrec_web_explicit_logout_v1',
     };
 
     const ICONS = {
@@ -733,12 +734,20 @@
         );
     }
 
-    function notifyBridgeToken() {
+    async function notifyBridgeToken() {
         try {
+            if (!state.token || !(state.account && state.account.is_verified)) return;
+            let bridgeTok = state.token;
+            if (window.__cfrecTampermonkeyBridge) {
+                const cloned = await apiCloud('POST', '/auth/clone', { device_label: 'tampermonkey-bridge' }, true);
+                if (cloned.ok && cloned.data && cloned.data.token) {
+                    bridgeTok = cloned.data.token;
+                }
+            }
             window.dispatchEvent(new CustomEvent('cfrec:web-token-changed', {
                 detail: {
-                    token: state.token || '',
-                    isVerified: Boolean(state.account && state.account.is_verified),
+                    token: bridgeTok,
+                    isVerified: true,
                     verifiedHandle: (state.account && state.account.verified_handle) || '',
                 },
             }));
@@ -4607,6 +4616,7 @@
         }
 
         state.token = res.data.token;
+        localStorage.removeItem(STORAGE.EXPLICIT_LOGOUT);
         localStorage.setItem(STORAGE.TOKEN, state.token);
         state.handleInput = res.data.verified_handle;
         localStorage.setItem(STORAGE.HANDLE, state.handleInput);
@@ -4633,35 +4643,45 @@
         state.token = '';
         state.account = { account_id: '', cf_handle: '', verified_handle: '', is_verified: false, device_count: 0, bookmark_count: 0 };
         state.bookmarks = [];
+        state.activeOrg = null;
         localStorage.removeItem(STORAGE.TOKEN);
         localStorage.removeItem(STORAGE.BOOKMARKS);
-        notifyBridgeToken();
+        localStorage.setItem(STORAGE.EXPLICIT_LOGOUT, '1');
         renderAuthUI();
         renderBookmarkCounts();
         closeAuthModal();
-        showToast('已退出当前设备', 'info');
+        showToast('已退出当前设备（不影响油猴插件及其他已登录设备）', 'info');
         if (state.tab === 'bookmarks') renderBookmarksView();
+        if (state.tab === 'orgs') loadMyOrgs();
     }
 
     async function importManualSyncKey() {
         const key = $('syncKeyInput').value.trim().replace(/^["']|["']$/g, '');
         if (key.length < 16) { showToast('请输入有效的 Sync Key', 'error'); return; }
-        const testRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/me`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${key}` },
+        const cloneRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/clone`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${key}`,
+            },
+            body: JSON.stringify({ device_label: 'web' }),
         }, 10000);
-        if (!testRes.ok || !testRes.data || !testRes.data.account_id) {
-            showToast(testRes.status === 401 ? '密钥无效或已失效，请检查是否完整复制' : '校验密钥失败，请稍后重试', 'error');
+        if (!cloneRes.ok || !cloneRes.data || !cloneRes.data.account_id || !cloneRes.data.token) {
+            showToast(cloneRes.status === 401 ? '密钥无效或已失效（如果刚在另一端退出过，请用「绑定 CF」重新验证）' : '校验密钥失败，请稍后重试', 'error');
             return;
         }
-        state.token = key;
-        localStorage.setItem(STORAGE.TOKEN, key);
+        state.token = cloneRes.data.token;
+        localStorage.removeItem(STORAGE.EXPLICIT_LOGOUT);
+        localStorage.setItem(STORAGE.TOKEN, state.token);
         state.workspaceUpdatedAt = 0;
         await Promise.all([refreshCloudData(true), loadTierBenchmarks(false)]);
-        notifyBridgeToken();
-        closeAuthModal();
-        const who = testRes.data.verified_handle ? `（${testRes.data.verified_handle}）` : '';
-        showToast(`已导入密钥${who}并同步数据`, 'success');
+        if (cloneRes.data.is_verified) {
+            notifyBridgeToken();
+            closeAuthModal();
+            showToast(`已导入密钥（${cloneRes.data.verified_handle}）并同步数据`, 'success');
+        } else {
+            showToast('该密钥尚未绑定 CF 账号（为临时匿名密钥），请直接使用上方「获取验证题」绑定你的 CF 账号', 'error');
+        }
     }
 
     function copyText(text, okMsg) {
@@ -5175,14 +5195,21 @@
         }
         requestAnimationFrame(syncNavSlider);
 
-        window.addEventListener('cfrec:bridge-token', (e) => {
+        window.addEventListener('cfrec:bridge-token', async (e) => {
+            if (localStorage.getItem(STORAGE.EXPLICIT_LOGOUT) === '1') return;
             const tok = e && e.detail && e.detail.token ? String(e.detail.token).trim() : '';
-            if (tok && tok !== state.token) {
-                state.token = tok;
-                localStorage.setItem(STORAGE.TOKEN, tok);
-                state.workspaceUpdatedAt = 0;
-                refreshCloudData(true);
-            }
+            if (!tok || tok === state.token) return;
+            // 为网页端签发独立设备 token，避免网页退出时误注销油猴插件的 token
+            const cloneRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/clone`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                body: JSON.stringify({ device_label: 'web-bridge' }),
+            }, 8000);
+            const finalTok = (cloneRes.ok && cloneRes.data && cloneRes.data.token) ? cloneRes.data.token : tok;
+            state.token = finalTok;
+            localStorage.setItem(STORAGE.TOKEN, finalTok);
+            state.workspaceUpdatedAt = 0;
+            refreshCloudData(true);
         });
 
         document.addEventListener('visibilitychange', () => {

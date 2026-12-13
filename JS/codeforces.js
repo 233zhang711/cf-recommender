@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.3
+// @version      6.3.1
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -28,6 +28,7 @@
     // ==================== 网页版静默 Token 桥接（同浏览器免登录自动同步） ====================
     if (window.location.hostname !== 'codeforces.com') {
         const WEB_TOKEN_KEY = 'cfrec_web_cloud_token_v1';
+        const WEB_LOGOUT_KEY = 'cfrec_web_explicit_logout_v1';
         const readGm = (k) => {
             try { return typeof GM_getValue === 'function' ? String(GM_getValue(k, '') || '') : ''; } catch (_) { return ''; }
         };
@@ -35,13 +36,15 @@
             try { if (typeof GM_setValue === 'function') GM_setValue(k, String(v || '')); } catch (_) {}
         };
         const syncInitialBridge = () => {
+            let explicitLogout = false;
+            try { explicitLogout = localStorage.getItem(WEB_LOGOUT_KEY) === '1'; } catch (_) {}
+            if (explicitLogout) return;
             const gmToken = readGm(STORAGE_KEY_CLOUD_TOKEN).trim();
             const gmVerified = readGm(STORAGE_KEY_CLOUD_VERIFIED) === '1';
             let webToken = '';
             try { webToken = String(localStorage.getItem(WEB_TOKEN_KEY) || '').trim(); } catch (_) {}
 
             if (gmToken && (!webToken || (gmVerified && gmToken !== webToken))) {
-                try { localStorage.setItem(WEB_TOKEN_KEY, gmToken); } catch (_) {}
                 window.dispatchEvent(new CustomEvent('cfrec:bridge-token', { detail: { token: gmToken } }));
             } else if (webToken && !gmToken) {
                 writeGm(STORAGE_KEY_CLOUD_TOKEN, webToken);
@@ -51,11 +54,14 @@
         window.addEventListener('cfrec:web-token-changed', (e) => {
             const d = (e && e.detail) || {};
             const tok = String(d.token || '').trim();
-            writeGm(STORAGE_KEY_CLOUD_TOKEN, tok);
-            writeGm(STORAGE_KEY_CLOUD_VERIFIED, d.isVerified ? '1' : '0');
+            // 仅在网页端有效登录/绑定时同步给油猴；网页主动退出不清空油猴会话
+            if (tok && d.isVerified) {
+                writeGm(STORAGE_KEY_CLOUD_TOKEN, tok);
+                writeGm(STORAGE_KEY_CLOUD_VERIFIED, '1');
+            }
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.2' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '6.3.1' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });

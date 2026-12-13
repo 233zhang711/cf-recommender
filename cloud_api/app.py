@@ -641,6 +641,26 @@ def auth_me(account: Dict[str, Any] = Depends(require_account)):
     }
 
 
+class AuthCloneReq(BaseModel):
+    device_label: str = Field(default="web", max_length=32)
+
+
+@app.post("/api/v1/auth/clone")
+def auth_clone(req: AuthCloneReq, account: Dict[str, Any] = Depends(require_account)):
+    """导入密钥或跨端桥接时，为新设备签发独立 token，避免一端退登误注销另一端。"""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            new_token = issue_device_token(cur, account["id"], req.device_label or "web")
+    return {
+        "ok": True,
+        "account_id": account["id"],
+        "cf_handle": account["verified_handle"] or account["cf_handle"],
+        "verified_handle": account["verified_handle"],
+        "is_verified": account["is_verified"],
+        "token": new_token,
+    }
+
+
 @app.post("/api/v1/auth/logout")
 def auth_logout(account: Dict[str, Any] = Depends(require_account)):
     with get_db() as conn:
