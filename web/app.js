@@ -2397,7 +2397,16 @@
         else if (state.diagFilter === 'weak') shown = weakTags;
         shown.sort((a, b) => (Number(b.theta) || 0) - (Number(a.theta) || 0));
 
-        const maxTheta = Math.max(tier.ceil + 380, ...allTags.map((t) => Number(t.theta) || 0), rating + 150);
+        const refVals = allTags.map((t) => {
+            const st = computeTierPercentile(Number(t.theta) || 0, tier, t.tag);
+            return st.bench ? st.bench.p90 : tier.ceil;
+        });
+        const maxTheta = Math.max(
+            tier.ceil + 380,
+            ...allTags.map((t) => Number(t.theta) || 0),
+            ...refVals.map((v) => v + 140),
+            rating + 150
+        );
         const barMin = Math.max(800, tier.low - 320);
         const barSpan = Math.max(300, maxTheta - barMin);
 
@@ -2406,15 +2415,15 @@
             const stat = computeTierPercentile(theta, tier, t.tag);
             const pct = stat.pct;
             const refLineVal = stat.bench ? Math.round(stat.bench.p90) : tier.ceil;
-            const refCeilPct = Math.max(18, Math.min(86, ((refLineVal - barMin) / barSpan) * 100));
+            const refCeilPct = Math.max(15, Math.min(92, ((refLineVal - barMin) / barSpan) * 100));
             const isBest = stat.empirical ? pct >= 95 : (pct >= 95 || theta >= tier.ceil + 150);
             const fillPct = Math.max(6, Math.min(99, ((theta - barMin) / barSpan) * 100));
             const baseFill = Math.min(fillPct, refCeilPct);
-            const overFill = Math.max(0, fillPct - refCeilPct);
+            const overFill = theta > refLineVal ? Math.max(0, fillPct - refCeilPct) : 0;
             const itemCol = isBest ? '#e7cc7e' : getCfRatingColor(theta);
             const zhName = TAG_ZH_MAP[t.tag] || '';
             const pctCol = pct >= 90 ? '#e2c26b' : pct >= 50 ? 'var(--ink)' : '#df7878';
-            const pctLabel = pct >= 50 ? `超越 ${pct >= 99 ? '99' : Math.round(pct)}%` : `后 ${Math.round(pct)}%`;
+            const pctLabel = `超越 ${pct >= 99 ? '99' : Math.round(pct)}%`;
             const rowTip = stat.bench
                 ? `同段位真实样本 ${stat.bench.n} 人：中位 ${Math.round(stat.bench.p50)} · P90 ${Math.round(stat.bench.p90)} · P95 ${Math.round(stat.bench.p95)}（点此刷 ${t.tag}）`
                 : `点此直接刷 ${t.tag}`;
