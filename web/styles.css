@@ -1617,6 +1617,67 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 }
 .secret-eye-btn:hover { color: var(--ink); background: var(--surface-hover); }
 
+.fb-cats { display: flex; flex-wrap: wrap; gap: 6px; }
+.fb-cat {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--field);
+    color: var(--ink-2);
+    font-family: var(--f-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease), transform 0.2s var(--spring);
+}
+.fb-cat:hover { color: var(--ink); border-color: var(--line-strong); }
+.fb-cat:active { transform: scale(0.94); }
+.fb-cat.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); font-weight: 600; }
+
+.fb-textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+    background: var(--field);
+    color: var(--ink);
+    font-family: var(--f-sans);
+    font-size: 13px;
+    line-height: 1.55;
+    resize: vertical;
+    min-height: 92px;
+    outline: none;
+    transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.fb-textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.fb-textarea::placeholder { color: var(--ink-3); }
+
+.fb-snap-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+}
+.fb-snap-check input { margin-top: 2px; accent-color: var(--accent); }
+.fb-snap-pre {
+    margin: 8px 0 0;
+    padding: 10px 11px;
+    max-height: 170px;
+    overflow: auto;
+    border-radius: 10px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+    font-family: var(--f-mono);
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
 .toast-stack { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .toast { padding: 10px 18px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: 13px; font-weight: 550; box-shadow: var(--shadow-lg); animation: toastBounce 0.34s var(--spring); }
 .toast.ok { color: var(--ok); }

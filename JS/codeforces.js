@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.1
+// @version      6.2
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -55,7 +55,7 @@
             writeGm(STORAGE_KEY_CLOUD_VERIFIED, d.isVerified ? '1' : '0');
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.1' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '6.2' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
@@ -3292,8 +3292,8 @@
         return new Promise((resolve) => {
             GM_xmlhttpRequest({
                 method: 'GET',
-                url: `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}&from=1&count=1500`,
-                timeout: 10000,
+                url: `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}`,
+                timeout: 15000,
                 onload: function (response) {
                     try {
                         const data = JSON.parse(response.responseText);
@@ -4133,6 +4133,9 @@
                         ${ICONS.radar}
                         <span>能力诊断</span>
                     </button>
+                    <button id="cfrecFeedbackBtn" class="cfrec-ghost-btn" title="提交问题反馈（自动附带状态快照）">
+                        <span>反馈</span>
+                    </button>
                     <button id="cfrecSettingsBtn" class="cfrec-ghost-btn" title="账号绑定与设置">
                         ${ICONS.settings}
                         <span>设置</span>
@@ -4145,6 +4148,24 @@
             </div>
 
             <div id="cfrecProfileDrawer" class="cfrec-profile-drawer"></div>
+
+            <div id="cfrecFeedbackDrawer" class="cfrec-settings-drawer" style="flex-direction:column;align-items:stretch;">
+                <div class="cfrec-settings-row" style="justify-content:space-between;">
+                    <span><strong>问题反馈</strong>（提交时自动附带当前脱敏状态快照，方便定位问题）</span>
+                    <select id="cfrecFbCategory" class="cfrec-input" style="padding:4px 8px;font-size:12px;">
+                        <option value="bug">功能故障</option>
+                        <option value="recommend">推荐不准</option>
+                        <option value="ui">界面体验</option>
+                        <option value="feature">功能建议</option>
+                    </select>
+                </div>
+                <textarea id="cfrecFbMessage" class="cfrec-input" rows="3" maxlength="2000" style="width:100%;resize:vertical;" placeholder="说说你遇到了什么问题或建议..."></textarea>
+                <div class="cfrec-settings-row" style="justify-content:space-between;">
+                    <input id="cfrecFbContact" type="text" class="cfrec-input" style="flex:1;min-width:180px;" placeholder="CF 用户名或联系方式（选填）" />
+                    <button type="button" id="cfrecFbCancelBtn" class="cfrec-ghost-btn">收起</button>
+                    <button type="button" id="cfrecFbSubmitBtn" class="cfrec-primary-btn">提交反馈</button>
+                </div>
+            </div>
 
             <div id="cfrecSettingsDrawer" class="cfrec-settings-drawer">
                 <div class="cfrec-settings-row">
@@ -4289,6 +4310,86 @@
         workspaceEl.querySelector('#cfrecReplaceAcBtn').addEventListener('click', () => {
             replaceSolvedProblemsInCurrentFeed();
         });
+
+        const fbBtn = workspaceEl.querySelector('#cfrecFeedbackBtn');
+        const fbDrawer = workspaceEl.querySelector('#cfrecFeedbackDrawer');
+        if (fbBtn && fbDrawer) {
+            fbBtn.addEventListener('click', () => {
+                const open = !fbDrawer.classList.contains('open');
+                fbDrawer.classList.toggle('open', open);
+                fbBtn.classList.toggle('active', open);
+                const cIn = workspaceEl.querySelector('#cfrecFbContact');
+                if (open && cIn && !cIn.value) {
+                    cIn.value = state.verifiedHandle || getActivePersonalHandle() || '';
+                }
+            });
+            workspaceEl.querySelector('#cfrecFbCancelBtn').addEventListener('click', () => {
+                fbDrawer.classList.remove('open');
+                fbBtn.classList.remove('active');
+            });
+            workspaceEl.querySelector('#cfrecFbSubmitBtn').addEventListener('click', async () => {
+                const msgEl = workspaceEl.querySelector('#cfrecFbMessage');
+                const msg = (msgEl ? msgEl.value : '').trim();
+                if (msg.length < 2) {
+                    showToast('请简单描述一下遇到的问题', 'error');
+                    return;
+                }
+                const subBtn = workspaceEl.querySelector('#cfrecFbSubmitBtn');
+                subBtn.disabled = true;
+                subBtn.textContent = '提交中...';
+                const activeCache = getActiveCache(state.mode);
+                const snap = {
+                    client: {
+                        source: 'tampermonkey',
+                        version: '6.2',
+                        url: window.location.href,
+                        backend_url: getBackendUrl(),
+                        captured_at: new Date().toISOString()
+                    },
+                    identity: {
+                        cf_logged_in: getLoggedInUsername(),
+                        verified_handle: state.verifiedHandle || '',
+                        is_verified: Boolean(state.isVerified),
+                        has_token: Boolean(state.cloudToken),
+                        resolved_rating: state.resolvedRating || 0
+                    },
+                    active_mode: state.mode,
+                    prefs: state.modePrefs,
+                    state_summary: {
+                        active_ids: ((activeCache && activeCache.data && activeCache.data.feedList) || []).slice(0, 12).map((p) => ({
+                            id: p.id,
+                            rating: p.rating || 0,
+                            solve_prob: p.solve_prob || 0
+                        })),
+                        team_members: state.teamMembers.map((m) => ({ handle: m.handle, rating: m.rating || 0 })),
+                        active_room_code: (state.activeRoom && state.activeRoom.code) || '',
+                        bookmarks_count: state.bookmarks.length,
+                        skips_count: state.skippedIds.length,
+                        solved_set_size: state.userSolvedSet.size,
+                        workspace_updated_at: state.workspaceUpdatedAt || 0
+                    }
+                };
+                const res = await requestCloudApi('POST', '/api/v1/feedback', {
+                    category: workspaceEl.querySelector('#cfrecFbCategory').value || 'bug',
+                    message: msg,
+                    contact: (workspaceEl.querySelector('#cfrecFbContact').value || '').trim(),
+                    cf_handle: state.verifiedHandle || getActivePersonalHandle() || '',
+                    client_source: 'tampermonkey',
+                    page_url: window.location.href,
+                    snapshot: snap
+                }, Boolean(state.cloudToken));
+                subBtn.disabled = false;
+                subBtn.textContent = '提交反馈';
+                if (!res.ok || !res.data || !res.data.ok) {
+                    showToast(res.error || '提交反馈失败，请稍后重试', 'error');
+                    return;
+                }
+                if (msgEl) msgEl.value = '';
+                fbDrawer.classList.remove('open');
+                fbBtn.classList.remove('active');
+                showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}）`, 'success');
+            });
+        }
 
         const settingsBtn = workspaceEl.querySelector('#cfrecSettingsBtn');
         const settingsDrawer = workspaceEl.querySelector('#cfrecSettingsDrawer');

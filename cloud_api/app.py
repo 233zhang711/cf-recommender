@@ -13,13 +13,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 import redis
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+FEEDBACK_ADMIN_KEY = os.getenv("FEEDBACK_ADMIN_KEY", "").strip()
 ROOM_TTL_SECONDS = 24 * 3600
+FEEDBACK_RATE_LIMIT = 5
+FEEDBACK_RATE_WINDOW = 600
 CHALLENGE_TTL_SECONDS = 300
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 排除易混淆字符 0/O/1/I
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -119,6 +122,24 @@ def init_schema() -> None:
                     updated_at_ms BIGINT NOT NULL DEFAULT 0,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                CREATE TABLE IF NOT EXISTS feedback_reports (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT '',
+                    cf_handle TEXT NOT NULL DEFAULT '',
+                    client_source TEXT NOT NULL DEFAULT 'web',
+                    category TEXT NOT NULL DEFAULT 'bug',
+                    message TEXT NOT NULL,
+                    contact TEXT NOT NULL DEFAULT '',
+                    snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    page_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_feedback_reports_created_at
+                    ON feedback_reports (created_at DESC);
                 """
             )
 
@@ -255,8 +276,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Key"],
 )
 
 
@@ -331,6 +352,20 @@ class RoomCreateReq(BaseModel):
 
 class RoomStartReq(BaseModel):
     duration_min: Optional[int] = Field(default=None, ge=15, le=600)
+
+
+class FeedbackCreateReq(BaseModel):
+    category: str = Field(default="bug", max_length=32)
+    message: str = Field(..., min_length=2, max_length=3000)
+    contact: str = Field(default="", max_length=128)
+    cf_handle: str = Field(default="", max_length=64)
+    client_source: str = Field(default="web", max_length=32)
+    page_url: str = Field(default="", max_length=512)
+    snapshot: Optional[Dict[str, Any]] = Field(default=None)
+
+
+class FeedbackStatusUpdateReq(BaseModel):
+    status: str = Field(..., min_length=2, max_length=24)
 
 
 # ==================== 健康检查 ====================
@@ -949,3 +984,228 @@ def start_room_timer(code: str, req: RoomStartReq):
     ttl = redis_client.ttl(key)
     redis_client.setex(key, max(ttl, 3600), json.dumps(room, ensure_ascii=False))
     return room
+
+
+# ==================== 用户反馈与诊断状态快照 ====================
+SENSITIVE_SNAPSHOT_KEYS = {"token", "sync_key", "authorization", "cookie", "password", "secret", "admin_key"}
+
+
+def _redact_snapshot(obj: Any, depth: int = 0) -> Any:
+    if depth > 6:
+        return "[truncated]"
+    if isinstance(obj, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in list(obj.items())[:80]:
+            ks = str(k)
+            if any(s in ks.lower() for s in SENSITIVE_SNAPSHOT_KEYS):
+                cleaned[ks] = "[redacted]"
+            else:
+                cleaned[ks] = _redact_snapshot(v, depth + 1)
+        return cleaned
+    if isinstance(obj, list):
+        return [_redact_snapshot(item, depth + 1) for item in obj[:60]]
+    if isinstance(obj, str):
+        if obj.startswith("cfrec_"):
+            return "[redacted_token]"
+        return obj[:600]
+    return obj
+
+
+def _require_admin_key(x_admin_key: Optional[str] = Header(default=None)) -> None:
+    if not FEEDBACK_ADMIN_KEY:
+        raise HTTPException(status_code=503, detail="Admin key not configured on server")
+    if not x_admin_key or not secrets.compare_digest(x_admin_key.strip(), FEEDBACK_ADMIN_KEY):
+        raise HTTPException(status_code=403, detail="Invalid admin key")
+
+
+@app.post("/api/v1/feedback")
+def submit_feedback(
+    req: FeedbackCreateReq,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+):
+    client_ip = (
+        request.headers.get("x-real-ip")
+        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    rl_key = f"cf:fb:rl:{hashlib.sha256(client_ip.encode('utf-8')).hexdigest()[:16]}"
+    try:
+        cnt = redis_client.incr(rl_key)
+        if cnt == 1:
+            redis_client.expire(rl_key, FEEDBACK_RATE_WINDOW)
+        if cnt > FEEDBACK_RATE_LIMIT:
+            raise HTTPException(status_code=429, detail="提交太频繁了，请几分钟后再试")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    clean_msg = req.message.strip()
+    if len(clean_msg) < 2:
+        raise HTTPException(status_code=400, detail="请至少写几个字描述遇到的问题")
+
+    category = req.category.strip().lower()
+    if category not in ("bug", "recommend", "ui", "feature", "other"):
+        category = "other"
+
+    source = req.client_source.strip().lower()
+    if source not in ("web", "tampermonkey"):
+        source = "web"
+
+    raw_token = extract_bearer_token(authorization)
+    account_id = ""
+    verified_handle = ""
+    if raw_token:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                acc = find_account_by_raw_token(cur, raw_token)
+                if acc:
+                    account_id = acc["id"]
+                    verified_handle = acc["verified_handle"] or acc["cf_handle"]
+
+    cf_handle = req.cf_handle.strip() or verified_handle
+    user_agent = (request.headers.get("user-agent") or "")[:300]
+
+    snapshot_safe = _redact_snapshot(req.snapshot) if isinstance(req.snapshot, dict) else {}
+    snapshot_json = json.dumps(snapshot_safe, ensure_ascii=False)
+    if len(snapshot_json.encode("utf-8")) > 65536:
+        snapshot_json = json.dumps({"truncated": True, "summary": snapshot_json[:8000]}, ensure_ascii=False)
+
+    fb_id = f"fb_{secrets.token_hex(6)}"
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO feedback_reports
+                    (id, account_id, cf_handle, client_source, category, message, contact, snapshot_json, user_agent, page_url, status)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'open')
+                """,
+                (
+                    fb_id,
+                    account_id,
+                    cf_handle[:64],
+                    source,
+                    category,
+                    clean_msg,
+                    req.contact.strip()[:128],
+                    snapshot_json,
+                    user_agent,
+                    req.page_url.strip()[:512],
+                ),
+            )
+
+    return {
+        "ok": True,
+        "feedback_id": fb_id,
+        "created_at": int(time.time() * 1000),
+    }
+
+
+@app.get("/api/v1/admin/feedback")
+def list_feedback_admin(
+    limit: int = 30,
+    status: str = "",
+    _: None = Depends(_require_admin_key),
+):
+    safe_limit = max(1, min(100, int(limit or 30)))
+    clean_status = status.strip().lower()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if clean_status in ("open", "resolved", "ignored"):
+                cur.execute(
+                    """
+                    SELECT id, account_id, cf_handle, client_source, category, message, contact,
+                           page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT, LENGTH(snapshot_json)
+                    FROM feedback_reports
+                    WHERE status = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (clean_status, safe_limit),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, account_id, cf_handle, client_source, category, message, contact,
+                           page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT, LENGTH(snapshot_json)
+                    FROM feedback_reports
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (safe_limit,),
+                )
+            rows = cur.fetchall()
+    items = [
+        {
+            "id": r[0],
+            "account_id": r[1],
+            "cf_handle": r[2],
+            "client_source": r[3],
+            "category": r[4],
+            "message": r[5],
+            "contact": r[6],
+            "page_url": r[7],
+            "status": r[8],
+            "created_at": int(r[9] or 0) * 1000,
+            "snapshot_bytes": int(r[10] or 0),
+        }
+        for r in rows
+    ]
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/v1/admin/feedback/{feedback_id}")
+def get_feedback_detail_admin(feedback_id: str, _: None = Depends(_require_admin_key)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, account_id, cf_handle, client_source, category, message, contact,
+                       snapshot_json, user_agent, page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT
+                FROM feedback_reports
+                WHERE id = %s
+                """,
+                (feedback_id.strip(),),
+            )
+            r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Feedback report not found")
+    try:
+        snapshot = json.loads(r[7] or "{}")
+    except Exception:
+        snapshot = {}
+    return {
+        "id": r[0],
+        "account_id": r[1],
+        "cf_handle": r[2],
+        "client_source": r[3],
+        "category": r[4],
+        "message": r[5],
+        "contact": r[6],
+        "snapshot": snapshot,
+        "user_agent": r[8],
+        "page_url": r[9],
+        "status": r[10],
+        "created_at": int(r[11] or 0) * 1000,
+    }
+
+
+@app.patch("/api/v1/admin/feedback/{feedback_id}")
+def update_feedback_status_admin(
+    feedback_id: str,
+    req: FeedbackStatusUpdateReq,
+    _: None = Depends(_require_admin_key),
+):
+    new_status = req.status.strip().lower()
+    if new_status not in ("open", "resolved", "ignored"):
+        raise HTTPException(status_code=400, detail="Status must be open, resolved, or ignored")
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE feedback_reports SET status = %s WHERE id = %s RETURNING id",
+                (new_status, feedback_id.strip()),
+            )
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Feedback report not found")
+    return {"ok": True, "id": feedback_id.strip(), "status": new_status}

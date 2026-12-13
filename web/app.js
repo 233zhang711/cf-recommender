@@ -102,6 +102,9 @@
         challenge: null,
         challengeTimer: null,
         roomTimer: null,
+        fbCategory: 'bug',
+        recentApiLogs: [],
+        recentErrors: [],
     };
 
     const $ = (id) => document.getElementById(id);
@@ -406,18 +409,64 @@
         }, { passive: true });
     }
 
-    // ==================== Codeforces 公共 API ====================
+    // ==================== Codeforces 公共 API & 诊断日志采集 ====================
+    function recordApiLog(method, url, status, durationMs, errMsg = '') {
+        try {
+            let safePath = String(url || '');
+            if (safePath.startsWith('http')) {
+                const u = new URL(safePath);
+                safePath = `${u.host}${u.pathname}${u.search.slice(0, 80)}`;
+            }
+            state.recentApiLogs.push({
+                ts: new Date().toISOString().slice(11, 19),
+                method: String(method || 'GET').toUpperCase(),
+                path: safePath,
+                status: Number(status) || 0,
+                ms: Math.round(durationMs || 0),
+                err: errMsg ? String(errMsg).slice(0, 120) : '',
+            });
+            if (state.recentApiLogs.length > 12) state.recentApiLogs.shift();
+        } catch (_) {}
+    }
+
+    function initDiagnosticCapture() {
+        window.addEventListener('error', (e) => {
+            state.recentErrors.push({
+                ts: new Date().toISOString().slice(11, 19),
+                type: 'error',
+                msg: String((e && e.message) || 'Unknown error').slice(0, 200),
+                line: e && e.lineno ? `${e.lineno}:${e.colno || 0}` : '',
+            });
+            if (state.recentErrors.length > 8) state.recentErrors.shift();
+        });
+        window.addEventListener('unhandledrejection', (e) => {
+            const reason = e && e.reason ? (e.reason.message || String(e.reason)) : 'Unhandled rejection';
+            state.recentErrors.push({
+                ts: new Date().toISOString().slice(11, 19),
+                type: 'rejection',
+                msg: String(reason).slice(0, 200),
+            });
+            if (state.recentErrors.length > 8) state.recentErrors.shift();
+        });
+    }
+
     async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        const t0 = performance.now();
+        const method = (options && options.method) || 'GET';
         try {
             const resp = await fetch(url, { ...options, signal: ctrl.signal });
             const text = await resp.text();
             let data = {};
             try { data = text ? JSON.parse(text) : {}; } catch (_) {}
+            const errMsg = !resp.ok ? (data.detail || data.comment || `HTTP ${resp.status}`) : '';
+            recordApiLog(method, url, resp.status, performance.now() - t0, errMsg);
             return { ok: resp.ok, status: resp.status, data };
         } catch (err) {
-            return { ok: false, status: 0, data: { detail: err.name === 'AbortError' ? '请求超时' : '网络请求失败' } };
+            const errMsg = err.name === 'AbortError' ? '请求超时' : '网络请求失败';
+            recordApiLog(method, url, 0, performance.now() - t0, errMsg);
+            return { ok: false, status: 0, data: { detail: errMsg } };
         } finally {
             clearTimeout(timer);
         }
@@ -576,11 +625,18 @@
         const key = clean.toLowerCase();
         const cached = state.cfStatusCache.get(key);
         if (!forceRefresh && cached && Date.now() - cached.ts < 3 * 60 * 1000) return cached;
-        const res = await fetchJsonWithTimeout(
-            `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}&from=1&count=2500`,
+        let res = await fetchJsonWithTimeout(
+            `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}`,
             {},
-            8000
+            15000
         );
+        if (!res.ok && res.status === 0) {
+            res = await fetchJsonWithTimeout(
+                `https://codeforces.com/api/user.status?handle=${encodeURIComponent(clean)}&from=1&count=5000`,
+                {},
+                10000
+            );
+        }
         if (res.ok && res.data && res.data.status === 'OK' && Array.isArray(res.data.result)) {
             const built = buildClientProfile(clean, res.data.result);
             const entry = { subs: res.data.result, ...built, ts: Date.now() };
@@ -2358,6 +2414,130 @@
         }
     }
 
+    // ==================== 问题反馈与诊断状态快照 ====================
+    function collectDiagnosticSnapshot() {
+        const summarizeItems = (arr) => (Array.isArray(arr) ? arr.slice(0, 12) : []).map((p) => ({
+            id: p.id,
+            rating: p.rating || 0,
+            solve_prob: p.solve_prob ? Math.round(p.solve_prob * 100) / 100 : 0,
+            reason: String(p.reason || '').slice(0, 80),
+        }));
+        const prof = state.profileData;
+        return {
+            client: {
+                source: 'web',
+                version: '7.7',
+                theme: state.theme,
+                viewport: `${window.innerWidth}x${window.innerHeight}`,
+                url: window.location.href,
+                tm_bridge: Boolean(window.__cfrecTampermonkeyBridge),
+                captured_at: new Date().toISOString(),
+            },
+            identity: {
+                handle_input: state.handleInput || '',
+                verified_handle: (state.account && state.account.verified_handle) || '',
+                is_verified: Boolean(state.account && state.account.is_verified),
+                account_id: (state.account && state.account.account_id) || '',
+                has_token: Boolean(state.token),
+                active_user: state.activeUserInfo ? {
+                    handle: state.activeUserInfo.handle,
+                    rating: state.activeUserInfo.rating,
+                } : null,
+            },
+            active_tab: state.tab,
+            filters: {
+                diff_mode: state.diffMode,
+                count: state.count,
+                team_count: state.teamCount,
+                min_contest_id: $('minContestSelect') ? Number($('minContestSelect').value) || 0 : 0,
+                exclude_interactive: state.excludeInteractive,
+                hide_tags: state.hideTags,
+                selected_tags: Array.from(state.selectedTags),
+                diag_filter: state.diagFilter,
+            },
+            state_summary: {
+                personal_rating: state.personalRating,
+                personal_items: summarizeItems(state.personalItems),
+                upsolve_items: summarizeItems(state.upsolveItems),
+                team_members: state.teamMembers.map((m) => ({ handle: m.handle, rating: m.rating || 0 })),
+                team_items: summarizeItems(state.teamItems),
+                active_room_code: (state.activeRoom && state.activeRoom.code) || '',
+                similar_pid: state.similarPid || '',
+                similar_count: state.similarItems.length,
+                bookmarks_count: state.bookmarks.length,
+                skips_count: state.skips.length,
+                solved_set_size: state.solvedSet.size,
+                attempted_set_size: state.attemptedSet.size,
+                workspace_updated_at: state.workspaceUpdatedAt || 0,
+            },
+            profile_diag: prof ? {
+                username: prof.username,
+                rating: prof.rating,
+                total_solved: prof.total_solved,
+                participated_contests: prof.participated_contests,
+                tags_count: Array.isArray(prof.tags) ? prof.tags.length : 0,
+                weak_sample: (prof.tags || []).slice(0, 5).map((t) => ({ tag: t.tag, theta: t.theta, delta: t.delta, ac: t.solved })),
+            } : null,
+            recent_api_logs: state.recentApiLogs.slice(-12),
+            recent_errors: state.recentErrors.slice(-8),
+        };
+    }
+
+    function openFeedbackModal() {
+        $('feedbackModal').hidden = false;
+        $('fbErr').hidden = true;
+        if (!$('fbContactInput').value) {
+            const h = (state.account && state.account.verified_handle) || state.handleInput || '';
+            if (h && !/^\d+$/.test(h)) $('fbContactInput').value = h;
+        }
+        const snap = collectDiagnosticSnapshot();
+        $('fbSnapshotPreview').textContent = JSON.stringify(snap, null, 2);
+        $('fbSnapshotDetails').open = false;
+        $('fbMessageInput').focus();
+    }
+
+    function closeFeedbackModal() {
+        $('feedbackModal').hidden = true;
+    }
+
+    async function submitFeedbackForm() {
+        const msg = $('fbMessageInput').value.trim();
+        const errEl = $('fbErr');
+        errEl.hidden = true;
+        if (msg.length < 2) {
+            errEl.textContent = '请简单描述一下你遇到的问题或建议';
+            errEl.hidden = false;
+            return;
+        }
+        const btn = $('btnSubmitFeedback');
+        btn.disabled = true;
+        btn.textContent = '提交中...';
+
+        const includeSnap = $('fbIncludeSnapshot').checked;
+        const payload = {
+            category: state.fbCategory || 'bug',
+            message: msg,
+            contact: $('fbContactInput').value.trim(),
+            cf_handle: (state.account && state.account.verified_handle) || state.handleInput || '',
+            client_source: 'web',
+            page_url: window.location.href,
+            snapshot: includeSnap ? collectDiagnosticSnapshot() : null,
+        };
+
+        const res = await apiCloud('POST', '/feedback', payload, Boolean(state.token));
+        btn.disabled = false;
+        btn.textContent = '提交反馈';
+
+        if (!res.ok || !res.data || !res.data.ok) {
+            errEl.textContent = (res.data && res.data.detail) || '提交失败，请稍后重试';
+            errEl.hidden = false;
+            return;
+        }
+        $('fbMessageInput').value = '';
+        closeFeedbackModal();
+        showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}）`, 'success');
+    }
+
     // ==================== 事件绑定 ====================
     function bindSegmented(containerId, onSelect) {
         const wrap = $(containerId);
@@ -2461,7 +2641,25 @@
         $('authSidebarBtn').addEventListener('click', () => openAuthModal(false));
         $('btnCloseAuthModal').addEventListener('click', closeAuthModal);
         $('authModal').addEventListener('click', (e) => { if (e.target === $('authModal')) closeAuthModal(); });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('authModal').hidden) closeAuthModal(); });
+
+        $('btnOpenFeedback').addEventListener('click', openFeedbackModal);
+        $('btnCloseFeedbackModal').addEventListener('click', closeFeedbackModal);
+        $('btnCancelFeedback').addEventListener('click', closeFeedbackModal);
+        $('feedbackModal').addEventListener('click', (e) => { if (e.target === $('feedbackModal')) closeFeedbackModal(); });
+        $('fbCategoryPills').querySelectorAll('.fb-cat').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.fbCategory = btn.dataset.cat || 'bug';
+                $('fbCategoryPills').querySelectorAll('.fb-cat').forEach((b) => b.classList.toggle('active', b === btn));
+            });
+        });
+        $('btnSubmitFeedback').addEventListener('click', submitFeedbackForm);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (!$('authModal').hidden) closeAuthModal();
+                if (!$('feedbackModal').hidden) closeFeedbackModal();
+            }
+        });
         $('btnStartChallenge').addEventListener('click', startCfChallenge);
         $('ceHandleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') startCfChallenge(); });
         $('btnCopyCeSnippet').addEventListener('click', () => { if (state.challenge) copyText(state.challenge.ce_snippet, '已复制 CE 验证代码'); });
@@ -2482,6 +2680,7 @@
     }
 
     async function init() {
+        initDiagnosticCapture();
         initLayoutListeners();
         restoreSessionState();
         applyTheme(state.theme);

@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=7.6">
+    <link rel="stylesheet" href="/styles.css?v=7.7">
 </head>
 <body>
     <div class="app-shell">
@@ -106,8 +106,14 @@
                     <span class="foot-ico">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </span>
-                    <span>安装油猴插件 v6.1</span>
+                    <span>安装油猴插件 v6.2</span>
                 </a>
+                <button class="foot-btn" id="btnOpenFeedback" type="button">
+                    <span class="foot-ico">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                    </span>
+                    <span>问题反馈</span>
+                </button>
                 <a class="foot-btn subtle" href="https://github.com/233zhang711/cf-recommender" target="_blank" rel="noopener">
                     <span class="foot-ico">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 19c-4.5 1.4-4.5-2.3-6.5-2.8m13 5.5v-3.5a3 3 0 0 0-.85-2.35c2.8-.31 5.75-1.38 5.75-6.25a4.9 4.9 0 0 0-1.3-3.4 4.5 4.5 0 0 0-.12-3.35s-1.06-.34-3.48 1.3a12 12 0 0 0-6.34 0C6.74 2.46 5.68 2.8 5.68 2.8a4.5 4.5 0 0 0-.12 3.35 4.9 4.9 0 0 0-1.3 3.4c0 4.86 2.94 5.94 5.74 6.26a3 3 0 0 0-.85 2.34v3.5"/></svg>
@@ -471,8 +477,53 @@
         </div>
     </div>
 
+    <!-- 问题反馈弹窗（自动附带脱敏状态快照） -->
+    <div class="modal-backdrop" id="feedbackModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="fbModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="fbModalTitle">问题反馈</h2>
+                    <p class="modal-sub">遇到推题不准、数据异常或页面故障？提交时会自动附带当前页面快照，方便快速排查。</p>
+                </div>
+                <button class="modal-close" id="btnCloseFeedbackModal" type="button" aria-label="关闭">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+
+            <div class="modal-body">
+                <div class="fb-cats" id="fbCategoryPills">
+                    <button class="fb-cat active" data-cat="bug" type="button">功能故障</button>
+                    <button class="fb-cat" data-cat="recommend" type="button">推荐不准</button>
+                    <button class="fb-cat" data-cat="ui" type="button">界面体验</button>
+                    <button class="fb-cat" data-cat="feature" type="button">功能建议</button>
+                </div>
+
+                <textarea id="fbMessageInput" class="fb-textarea" rows="4" maxlength="2000" placeholder="说说你遇到了什么问题（例如：哪道题推得不合适、哪个按钮没反应或数据对不上）..."></textarea>
+
+                <input id="fbContactInput" type="text" class="sleek-input" placeholder="你的 CF 用户名或联系方式（选填，方便回访）" autocomplete="off">
+
+                <label class="fb-snap-check">
+                    <input id="fbIncludeSnapshot" type="checkbox" checked>
+                    <span>附带当前状态快照（含页面参数、题单与最近请求日志，已自动去除密钥）</span>
+                </label>
+
+                <details class="adv-sync" id="fbSnapshotDetails">
+                    <summary>预览将附带的状态快照</summary>
+                    <pre class="fb-snap-pre" id="fbSnapshotPreview"></pre>
+                </details>
+
+                <div class="modal-err" id="fbErr" hidden></div>
+
+                <div class="modal-actions" style="justify-content:flex-end">
+                    <button class="btn btn-glass btn-sm" id="btnCancelFeedback" type="button">取消</button>
+                    <button class="btn btn-primary btn-sm" id="btnSubmitFeedback" type="button">提交反馈</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="/app.js?v=7.6.1" defer></script>
+    <script src="/app.js?v=7.7" defer></script>
 </body>
 </html>
