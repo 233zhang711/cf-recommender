@@ -1586,11 +1586,11 @@ def _push_user_notice(
 
 def _gen_org_code(cur) -> str:
     for _ in range(15):
-        code = "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(6))
+        code = "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(8))
         cur.execute("SELECT 1 FROM organizations WHERE code = %s", (code,))
         if not cur.fetchone():
             return code
-    return "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(8))
+    return "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(10))
 
 
 def _resolve_org_row(cur, id_or_code: str):

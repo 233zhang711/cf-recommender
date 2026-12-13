@@ -2060,13 +2060,27 @@
         const R = 112;
         const N = axes.length;
 
-        const ringSpecs = [
+        const isLight = state.theme === 'light';
+        const ringSpecs = isLight ? [
+            { r: 0.24, stroke: '#b8a074', op: 0.36, w: 1 },
+            { r: 0.44, stroke: '#b09662', op: 0.46, w: 1 },
+            { r: 0.64, stroke: '#a6894f', op: 0.56, w: 1.1 },
+            { r: 0.82, stroke: '#d46262', op: 0.72, w: 1.25 },
+            { r: 1.00, stroke: '#b58931', op: 0.78, w: 1.35 },
+        ] : [
             { r: 0.24, stroke: '#9f8f6e', op: 0.36, w: 1 },
             { r: 0.44, stroke: '#b3a078', op: 0.46, w: 1 },
             { r: 0.64, stroke: '#c4af82', op: 0.56, w: 1.1 },
             { r: 0.82, stroke: '#df7878', op: 0.74, w: 1.25 },
             { r: 1.00, stroke: '#d8c28d', op: 0.80, w: 1.35 },
         ];
+        const wmStroke = isLight ? 'rgba(168,124,40,0.085)' : 'rgba(240,224,180,0.065)';
+        const wmStroke2 = isLight ? 'rgba(168,124,40,0.07)' : 'rgba(240,224,180,0.055)';
+        const zhFill = isLight ? '#1c1917' : '#f4f1ea';
+        const tagFill = isLight ? '#78716c' : '#9c927d';
+        const valFill = isLight ? '#44403c' : '#e5dec9';
+        const subFill = isLight ? '#78716c' : '#a89f8d';
+        const polyStroke = isLight ? '#b88218' : '#f7e7b4';
 
         const pt = (i, ratio) => {
             const ang = (Math.PI * 2 * i) / N - Math.PI / 2;
@@ -2075,8 +2089,8 @@
 
         const yearText = String(new Date().getFullYear());
         const watermark = `
-            <text x="${cx}" y="${cy - 44}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="rgba(240,224,180,0.065)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${yearText}</text>
-            <text x="${cx}" y="${cy + 78}" text-anchor="middle" font-size="126" font-weight="900" fill="none" stroke="rgba(240,224,180,0.055)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${escapeHtml(tier.short)}</text>
+            <text x="${cx}" y="${cy - 44}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="${wmStroke}" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${yearText}</text>
+            <text x="${cx}" y="${cy + 78}" text-anchor="middle" font-size="126" font-weight="900" fill="none" stroke="${wmStroke2}" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${escapeHtml(tier.short)}</text>
         `;
 
         const ringsHtml = ringSpecs.map((s) => {
@@ -2123,8 +2137,8 @@
                     const topY = i === 0 ? pos.y : pos.y - 16;
                     return `
                         <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                            <text x="${pos.x - 14}" y="${topY}" text-anchor="end" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
-                            <text x="${pos.x - 14}" y="${topY + 17}" text-anchor="end" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                            <text x="${pos.x - 14}" y="${topY}" text-anchor="end" font-size="16" font-weight="700" fill="${zhFill}">${escapeHtml(a.zh)}</text>
+                            <text x="${pos.x - 14}" y="${topY + 17}" text-anchor="end" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${tagFill}">${escapeHtml(a.tag)}</text>
                             <text x="${pos.x - 4}" y="${topY + 4}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
                             <text x="${pos.x + 2}" y="${topY + 28}" text-anchor="start" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                         </g>
@@ -2133,8 +2147,8 @@
                 if (pos.anchor === 'start') {
                     return `
                         <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                            <text x="${pos.x}" y="${pos.y}" text-anchor="start" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
-                            <text x="${pos.x}" y="${pos.y + 16}" text-anchor="start" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                            <text x="${pos.x}" y="${pos.y}" text-anchor="start" font-size="16" font-weight="700" fill="${zhFill}">${escapeHtml(a.zh)}</text>
+                            <text x="${pos.x}" y="${pos.y + 16}" text-anchor="start" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${tagFill}">${escapeHtml(a.tag)}</text>
                             <text x="${pos.x}" y="${pos.y + 44}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
                             <text x="${pos.x + 4}" y="${pos.y + 67}" text-anchor="start" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                         </g>
@@ -2142,8 +2156,8 @@
                 }
                 return `
                     <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                        <text x="${pos.x}" y="${pos.y}" text-anchor="end" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)}</text>
-                        <text x="${pos.x}" y="${pos.y + 16}" text-anchor="end" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</text>
+                        <text x="${pos.x}" y="${pos.y}" text-anchor="end" font-size="16" font-weight="700" fill="${zhFill}">${escapeHtml(a.zh)}</text>
+                        <text x="${pos.x}" y="${pos.y + 16}" text-anchor="end" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${tagFill}">${escapeHtml(a.tag)}</text>
                         <text x="${pos.x}" y="${pos.y + 44}" text-anchor="end" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
                         <text x="${pos.x - 4}" y="${pos.y + 67}" text-anchor="end" font-size="23" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
                     </g>
@@ -2152,8 +2166,8 @@
             const baseY = pos.anchor === 'middle' ? pos.y : pos.y + 18;
             return `
                 <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
-                    <text x="${pos.x}" y="${baseY}" text-anchor="${pos.anchor}" font-size="16" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)} <tspan font-size="15" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#e5dec9">${a.theta}</tspan></text>
-                    <text x="${pos.x}" y="${baseY + 18}" text-anchor="${pos.anchor}" font-size="11.5" fill="#a89f8d"><tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">${escapeHtml(a.tag)}</tspan> · 超越 ${Math.round(c.pct)}%</text>
+                    <text x="${pos.x}" y="${baseY}" text-anchor="${pos.anchor}" font-size="16" font-weight="700" fill="${zhFill}">${escapeHtml(a.zh)} <tspan font-size="15" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${valFill}">${a.theta}</tspan></text>
+                    <text x="${pos.x}" y="${baseY + 18}" text-anchor="${pos.anchor}" font-size="11.5" fill="${subFill}"><tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">${escapeHtml(a.tag)}</tspan> · 超越 ${Math.round(c.pct)}%</text>
                 </g>
             `;
         }).join('');
@@ -2162,29 +2176,29 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="六维能力雷达图">
                 <defs>
                     <linearGradient id="donkPolyFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                        <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.46"/>
-                        <stop offset="55%" stop-color="#b89852" stop-opacity="0.30"/>
-                        <stop offset="100%" stop-color="#e8cc80" stop-opacity="0.40"/>
+                        <stop offset="0%" stop-color="${isLight ? '#d4a02e' : '#f2dc9b'}" stop-opacity="${isLight ? '0.32' : '0.46'}"/>
+                        <stop offset="55%" stop-color="${isLight ? '#b88218' : '#b89852'}" stop-opacity="${isLight ? '0.20' : '0.30'}"/>
+                        <stop offset="100%" stop-color="${isLight ? '#c99324' : '#e8cc80'}" stop-opacity="${isLight ? '0.28' : '0.40'}"/>
                     </linearGradient>
                     <linearGradient id="donkGoldText" x1="0%" y1="0%" x2="0%" y2="100%">
-                        <stop offset="0%" stop-color="#fff8d6"/>
-                        <stop offset="55%" stop-color="#ecd286"/>
-                        <stop offset="100%" stop-color="#b99649"/>
+                        <stop offset="0%" stop-color="${isLight ? '#c48a14' : '#fff8d6'}"/>
+                        <stop offset="55%" stop-color="${isLight ? '#96630b' : '#ecd286'}"/>
+                        <stop offset="100%" stop-color="${isLight ? '#6e4505' : '#b99649'}"/>
                     </linearGradient>
                     <filter id="donkPolyGlow" x="-20%" y="-20%" width="140%" height="140%">
-                        <feGaussianBlur stdDeviation="3.5" result="blur"/>
+                        <feGaussianBlur stdDeviation="${isLight ? '1.8' : '3.5'}" result="blur"/>
                         <feMerge>
                             <feMergeNode in="blur"/>
                             <feMergeNode in="SourceGraphic"/>
                         </feMerge>
                     </filter>
                     <filter id="donkGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                        <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#d4b158" flood-opacity="0.32"/>
+                        <feDropShadow dx="0" dy="1.5" stdDeviation="${isLight ? '1.5' : '3'}" flood-color="${isLight ? '#b58014' : '#d4b158'}" flood-opacity="${isLight ? '0.18' : '0.32'}"/>
                     </filter>
                 </defs>
                 ${watermark}
                 ${ringsHtml}
-                <polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyPts}" fill="url(#donkPolyFill)" stroke="#f7e7b4" stroke-width="2.4" stroke-linejoin="miter" filter="url(#donkPolyGlow)"/>
+                <polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyPts}" fill="url(#donkPolyFill)" stroke="${polyStroke}" stroke-width="2.4" stroke-linejoin="miter" filter="url(#donkPolyGlow)"/>
                 ${labelsHtml}
             </svg>
         `;
@@ -2219,6 +2233,7 @@
     }
 
     async function exportDonkPosterPng(data, tier, radar, topWord, topVal) {
+        const isLight = state.theme === 'light';
         const W = 1200;
         const H = 620;
         const scale = 2;
@@ -2228,58 +2243,66 @@
         const ctx = canvas.getContext('2d');
         ctx.scale(scale, scale);
 
-        // 背景底色 + 双暖金微光
         const bgGrad = ctx.createLinearGradient(0, 0, W, H);
-        bgGrad.addColorStop(0, '#0b0b0c');
-        bgGrad.addColorStop(0.55, '#131210');
-        bgGrad.addColorStop(1, '#09090b');
+        if (isLight) {
+            bgGrad.addColorStop(0, '#fffdf8');
+            bgGrad.addColorStop(0.55, '#f8f4eb');
+            bgGrad.addColorStop(1, '#fcfaf4');
+        } else {
+            bgGrad.addColorStop(0, '#0b0b0c');
+            bgGrad.addColorStop(0.55, '#131210');
+            bgGrad.addColorStop(1, '#09090b');
+        }
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, W, H);
 
         const glowL = ctx.createRadialGradient(210, 340, 10, 210, 340, 340);
-        glowL.addColorStop(0, 'rgba(226, 194, 118, 0.16)');
+        glowL.addColorStop(0, isLight ? 'rgba(202, 152, 46, 0.12)' : 'rgba(226, 194, 118, 0.16)');
         glowL.addColorStop(1, 'rgba(226, 194, 118, 0)');
         ctx.fillStyle = glowL;
         ctx.fillRect(0, 0, W, H);
 
         const glowR = ctx.createRadialGradient(780, 310, 20, 780, 310, 420);
-        glowR.addColorStop(0, 'rgba(212, 180, 106, 0.13)');
+        glowR.addColorStop(0, isLight ? 'rgba(196, 148, 52, 0.10)' : 'rgba(212, 180, 106, 0.13)');
         glowR.addColorStop(1, 'rgba(212, 180, 106, 0)');
         ctx.fillStyle = glowR;
         ctx.fillRect(0, 0, W, H);
 
-        // 外框细金边
         drawRoundedRect(ctx, 14, 14, W - 28, H - 28, 20);
-        ctx.strokeStyle = 'rgba(224, 198, 132, 0.30)';
+        ctx.strokeStyle = isLight ? '#dfd2b5' : 'rgba(224, 198, 132, 0.30)';
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // 左侧选手名片区
         const leftX = 56;
-        ctx.fillStyle = '#a89b7e';
+        ctx.fillStyle = isLight ? '#8c7a5b' : '#a89b7e';
         ctx.font = '700 13px ui-sans-serif, system-ui, sans-serif';
         ctx.fillText(tier.en, leftX, 74);
 
         const handleText = String(data.username || '—');
         const handleSize = handleText.length > 14 ? 32 : handleText.length > 10 ? 38 : 44;
         const goldGrad = ctx.createLinearGradient(0, 82, 0, 134);
-        goldGrad.addColorStop(0, '#fff3c7');
-        goldGrad.addColorStop(0.55, '#e7cc7e');
-        goldGrad.addColorStop(1, '#bd9c4f');
+        if (isLight) {
+            goldGrad.addColorStop(0, '#b88218');
+            goldGrad.addColorStop(0.6, '#8f5c0a');
+            goldGrad.addColorStop(1, '#6b4205');
+        } else {
+            goldGrad.addColorStop(0, '#fff3c7');
+            goldGrad.addColorStop(0.55, '#e7cc7e');
+            goldGrad.addColorStop(1, '#bd9c4f');
+        }
         ctx.fillStyle = goldGrad;
         ctx.font = `900 ${handleSize}px ui-sans-serif, system-ui, sans-serif`;
         ctx.fillText(handleText, leftX, 122, 320);
 
         const rating = Number(data.rating) || 1200;
-        ctx.fillStyle = '#b8b0a0';
+        ctx.fillStyle = isLight ? '#6b6255' : '#b8b0a0';
         ctx.font = '500 14px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(`${rating} · AC ${Number(data.total_solved || 0).toLocaleString()} · ${data.participated_contests || 0} 场`, leftX, 152);
 
-        // 头像背徽暗纹 + 头像
         const avCx = leftX + 145;
         const avCy = 290;
         ctx.save();
-        ctx.fillStyle = 'rgba(245, 227, 176, 0.065)';
+        ctx.fillStyle = isLight ? 'rgba(168, 124, 40, 0.08)' : 'rgba(245, 227, 176, 0.065)';
         ctx.font = '900 104px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -2290,9 +2313,9 @@
         const avX = avCx - avSize / 2;
         const avY = avCy - avSize / 2;
         drawRoundedRect(ctx, avX - 4, avY - 4, avSize + 8, avSize + 8, 22);
-        ctx.fillStyle = '#151412';
+        ctx.fillStyle = isLight ? '#fffdf8' : '#151412';
         ctx.fill();
-        ctx.strokeStyle = '#d8be7b';
+        ctx.strokeStyle = isLight ? '#c59b45' : '#d8be7b';
         ctx.lineWidth = 2.5;
         ctx.stroke();
 
@@ -2335,7 +2358,7 @@
         ctx.fillText(pillText, avCx, avY + avSize + 35);
 
         if (radar.bestCount > 0) {
-            ctx.fillStyle = '#d8c28d';
+            ctx.fillStyle = isLight ? '#8f6315' : '#d8c28d';
             ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
             const bestText = radar.empirical
                 ? `${radar.bestCount} 项进入${tier.name}前 5%`
@@ -2344,42 +2367,45 @@
         }
         ctx.textAlign = 'left';
 
-        // 左下同段位排名
-        ctx.strokeStyle = '#2e291e';
+        ctx.strokeStyle = isLight ? '#e6dcc7' : '#2e291e';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(leftX, 468);
         ctx.lineTo(leftX + 292, 468);
         ctx.stroke();
 
-        ctx.fillStyle = '#9c927d';
+        ctx.fillStyle = isLight ? '#786e5f' : '#9c927d';
         ctx.font = '500 13px ui-sans-serif, system-ui, sans-serif';
         ctx.fillText(`${tier.name}同段位排名`, leftX, 496);
 
-        ctx.fillStyle = '#e2c982';
+        ctx.fillStyle = isLight ? '#9c6a12' : '#e2c982';
         ctx.font = '900 22px ui-sans-serif, system-ui, sans-serif';
         ctx.fillText(topWord, leftX, 548);
         const wordW = ctx.measureText(topWord).width;
 
         const topGrad = ctx.createLinearGradient(0, 502, 0, 558);
-        topGrad.addColorStop(0, '#fff3c7');
-        topGrad.addColorStop(0.55, '#e7cc7e');
-        topGrad.addColorStop(1, '#bd9c4f');
+        if (isLight) {
+            topGrad.addColorStop(0, '#b88218');
+            topGrad.addColorStop(1, '#6e4506');
+        } else {
+            topGrad.addColorStop(0, '#fff3c7');
+            topGrad.addColorStop(0.55, '#e7cc7e');
+            topGrad.addColorStop(1, '#bd9c4f');
+        }
         ctx.fillStyle = topGrad;
         ctx.font = '900 54px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(topVal, leftX + wordW + 10, 552);
 
-        // 右侧双金线框 + 雷达 SVG
         const fx = 408;
         const fy = 40;
         const fw = 752;
         const fh = 540;
         drawRoundedRect(ctx, fx, fy, fw, fh, 12);
-        ctx.strokeStyle = 'rgba(224, 198, 132, 0.50)';
+        ctx.strokeStyle = isLight ? 'rgba(176, 134, 48, 0.45)' : 'rgba(224, 198, 132, 0.50)';
         ctx.lineWidth = 1.4;
         ctx.stroke();
         drawRoundedRect(ctx, fx + 6, fy + 6, fw - 12, fh - 12, 8);
-        ctx.strokeStyle = 'rgba(224, 198, 132, 0.22)';
+        ctx.strokeStyle = isLight ? 'rgba(176, 134, 48, 0.20)' : 'rgba(224, 198, 132, 0.22)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
@@ -2757,7 +2783,14 @@
         const minElo = Math.max(600, Math.min(maxElo - 800, Math.floor((rawMin - 360) / 200) * 200));
         const span = Math.max(600, maxElo - minElo);
 
-        const ringSpecs = [
+        const isLight = state.theme === 'light';
+        const ringSpecs = isLight ? [
+            { r: 0.24, stroke: '#b8a88a', op: 0.34, w: 1 },
+            { r: 0.44, stroke: '#b09e7c', op: 0.42, w: 1 },
+            { r: 0.64, stroke: '#a89268', op: 0.50, w: 1.05 },
+            { r: 0.82, stroke: '#9f8554', op: 0.60, w: 1.15 },
+            { r: 1.00, stroke: '#b58931', op: 0.72, w: 1.35 },
+        ] : [
             { r: 0.24, stroke: '#8c8370', op: 0.30, w: 1 },
             { r: 0.44, stroke: '#a0957e', op: 0.38, w: 1 },
             { r: 0.64, stroke: '#b4a68b', op: 0.48, w: 1.05 },
@@ -2781,7 +2814,7 @@
         const scaleTicks = [0.44, 0.72, 1.0].map((r) => {
             const val = Math.round((minElo + span * r) / 50) * 50;
             const y = cy - R * r + 4;
-            return `<text x="${cx + 6}" y="${y.toFixed(1)}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="rgba(224,210,180,0.48)">${val}</text>`;
+            return `<text x="${cx + 6}" y="${y.toFixed(1)}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${isLight ? 'rgba(110,92,60,0.58)' : 'rgba(224,210,180,0.48)'}">${val}</text>`;
         }).join('');
 
         const coordsA = axesA.map((a, i) => {
@@ -2815,17 +2848,19 @@
             const pos = labelPositions[i];
             const aWin = diff > 0;
             const bWin = diff < 0;
-            const aCol = aWin ? '#f6e1a4' : '#c6bfb2';
-            const bCol = bWin ? '#8ee7ff' : '#c6bfb2';
+            const aCol = isLight ? (aWin ? '#a66e0c' : '#57534e') : (aWin ? '#f6e1a4' : '#c6bfb2');
+            const bCol = isLight ? (bWin ? '#0284c7' : '#57534e') : (bWin ? '#8ee7ff' : '#c6bfb2');
             const diffStr = diff === 0 ? '持平' : (diff > 0 ? `+${diff}` : `${diff}`);
-            const diffCol = diff > 0 ? '#ebd289' : diff < 0 ? '#67d5f7' : '#9c9589';
+            const diffCol = isLight
+                ? (diff > 0 ? '#a66e0c' : diff < 0 ? '#0284c7' : '#78716c')
+                : (diff > 0 ? '#ebd289' : diff < 0 ? '#67d5f7' : '#9c9589');
 
             return `
                 <g class="donk-axis-hit" data-vs-tag="${escapeHtml(a.tag)}"><title>${escapeHtml(a.zh)}：${escapeHtml(dataA.username)} ${a.theta} vs ${escapeHtml(dataB.username)} ${b.theta}</title>
-                    <text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" font-size="15.5" font-weight="700" fill="#f4f1ea">${escapeHtml(a.zh)} <tspan font-size="11" font-weight="500" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#9c927d">${escapeHtml(a.tag)}</tspan></text>
+                    <text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" font-size="15.5" font-weight="700" fill="${isLight ? '#1c1917' : '#f4f1ea'}">${escapeHtml(a.zh)} <tspan font-size="11" font-weight="500" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="${isLight ? '#78716c' : '#9c927d'}">${escapeHtml(a.tag)}</tspan></text>
                     <text x="${pos.x}" y="${pos.y + 22}" text-anchor="${pos.anchor}" font-size="15" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">
                         <tspan font-weight="${aWin ? '900' : '600'}" fill="${aCol}">${a.theta}</tspan>
-                        <tspan font-size="11.5" fill="rgba(255,255,255,0.34)"> vs </tspan>
+                        <tspan font-size="11.5" fill="${isLight ? 'rgba(28,25,23,0.34)' : 'rgba(255,255,255,0.34)'}"> vs </tspan>
                         <tspan font-weight="${bWin ? '900' : '600'}" fill="${bCol}">${b.theta}</tspan>
                         <tspan font-size="11.5" font-weight="700" fill="${diffCol}"> (${diffStr})</tspan>
                     </text>
@@ -2836,31 +2871,31 @@
         // 面积更大的放底层，确保小多边形不会被盖住看不见
         const sumA = axesA.reduce((s, x) => s + x.theta, 0);
         const sumB = axesB.reduce((s, x) => s + x.theta, 0);
-        const polyElA = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyA}" fill="url(#vsGoldFill)" stroke="#f7e7b4" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsGoldGlow)"/>`;
-        const polyElB = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyB}" fill="url(#vsCyanFill)" stroke="#7de2ff" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsCyanGlow)"/>`;
+        const polyElA = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyA}" fill="url(#vsGoldFill)" stroke="${isLight ? '#b88218' : '#f7e7b4'}" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsGoldGlow)"/>`;
+        const polyElB = `<polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyB}" fill="url(#vsCyanFill)" stroke="${isLight ? '#0284c7' : '#7de2ff'}" stroke-width="2.3" stroke-linejoin="miter" filter="url(#vsCyanGlow)"/>`;
         const orderedPolys = sumA >= sumB ? `${polyElA}${polyElB}` : `${polyElB}${polyElA}`;
 
         const svgMarkup = `
             <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="1v1 ELO 对比雷达图">
                 <defs>
                     <linearGradient id="vsGoldFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                        <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.38"/>
-                        <stop offset="100%" stop-color="#c29d4b" stop-opacity="0.22"/>
+                        <stop offset="0%" stop-color="${isLight ? '#d4a02e' : '#f2dc9b'}" stop-opacity="${isLight ? '0.28' : '0.38'}"/>
+                        <stop offset="100%" stop-color="${isLight ? '#b58014' : '#c29d4b'}" stop-opacity="${isLight ? '0.16' : '0.22'}"/>
                     </linearGradient>
                     <linearGradient id="vsCyanFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                        <stop offset="0%" stop-color="#7de2ff" stop-opacity="0.34"/>
-                        <stop offset="100%" stop-color="#2b8bb3" stop-opacity="0.20"/>
+                        <stop offset="0%" stop-color="${isLight ? '#0ea5e9' : '#7de2ff'}" stop-opacity="${isLight ? '0.24' : '0.34'}"/>
+                        <stop offset="100%" stop-color="${isLight ? '#0284c7' : '#2b8bb3'}" stop-opacity="${isLight ? '0.14' : '0.20'}"/>
                     </linearGradient>
                     <filter id="vsGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                        <feGaussianBlur stdDeviation="3" result="blur"/>
+                        <feGaussianBlur stdDeviation="${isLight ? '1.5' : '3'}" result="blur"/>
                         <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
                     </filter>
                     <filter id="vsCyanGlow" x="-20%" y="-20%" width="140%" height="140%">
-                        <feGaussianBlur stdDeviation="3" result="blur"/>
+                        <feGaussianBlur stdDeviation="${isLight ? '1.5' : '3'}" result="blur"/>
                         <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
                     </filter>
                 </defs>
-                <text x="${cx}" y="${cy + 36}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="rgba(255,255,255,0.04)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">VS</text>
+                <text x="${cx}" y="${cy + 36}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="${isLight ? 'rgba(168,124,40,0.07)' : 'rgba(255,255,255,0.04)'}" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">VS</text>
                 ${ringsHtml}
                 ${scaleTicks}
                 ${orderedPolys}
@@ -2879,6 +2914,7 @@
     }
 
     async function exportComparePosterPng(dataA, dataB, radar, verdictText, diffSummary) {
+        const isLight = state.theme === 'light';
         const W = 1200;
         const H = 720;
         const scale = 2;
@@ -2889,26 +2925,32 @@
         ctx.scale(scale, scale);
 
         const bg = ctx.createLinearGradient(0, 0, W, H);
-        bg.addColorStop(0, '#0b0b0d');
-        bg.addColorStop(0.55, '#121214');
-        bg.addColorStop(1, '#090a0d');
+        if (isLight) {
+            bg.addColorStop(0, '#fffdf9');
+            bg.addColorStop(0.55, '#f7f4ec');
+            bg.addColorStop(1, '#f5f7fa');
+        } else {
+            bg.addColorStop(0, '#0b0b0d');
+            bg.addColorStop(0.55, '#121214');
+            bg.addColorStop(1, '#090a0d');
+        }
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, W, H);
 
         const glowL = ctx.createRadialGradient(210, 170, 10, 210, 170, 360);
-        glowL.addColorStop(0, 'rgba(235, 210, 137, 0.16)');
+        glowL.addColorStop(0, isLight ? 'rgba(202, 152, 46, 0.12)' : 'rgba(235, 210, 137, 0.16)');
         glowL.addColorStop(1, 'rgba(235, 210, 137, 0)');
         ctx.fillStyle = glowL;
         ctx.fillRect(0, 0, W, H);
 
         const glowR = ctx.createRadialGradient(990, 170, 10, 990, 170, 360);
-        glowR.addColorStop(0, 'rgba(103, 213, 247, 0.15)');
+        glowR.addColorStop(0, isLight ? 'rgba(2, 132, 199, 0.10)' : 'rgba(103, 213, 247, 0.15)');
         glowR.addColorStop(1, 'rgba(103, 213, 247, 0)');
         ctx.fillStyle = glowR;
         ctx.fillRect(0, 0, W, H);
 
         drawRoundedRect(ctx, 14, 14, W - 28, H - 28, 20);
-        ctx.strokeStyle = 'rgba(224, 198, 132, 0.28)';
+        ctx.strokeStyle = isLight ? '#ddd3be' : 'rgba(224, 198, 132, 0.28)';
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
@@ -2923,9 +2965,9 @@
             const avX = isRight ? W - 56 - avSize : 56;
             const avY = 48;
             drawRoundedRect(ctx, avX - 3, avY - 3, avSize + 6, avSize + 6, 16);
-            ctx.fillStyle = '#141416';
+            ctx.fillStyle = isLight ? '#ffffff' : '#141416';
             ctx.fill();
-            ctx.strokeStyle = isRight ? '#67d5f7' : '#e7cc7e';
+            ctx.strokeStyle = isRight ? (isLight ? '#0ea5e9' : '#67d5f7') : (isLight ? '#c59b45' : '#e7cc7e');
             ctx.lineWidth = 2.2;
             ctx.stroke();
 
@@ -2940,7 +2982,7 @@
                 const dh = ih * ratio;
                 ctx.drawImage(img, avX + (avSize - dw) / 2, avY + (avSize - dh) / 2, dw, dh);
             } else {
-                ctx.fillStyle = '#1c1a17';
+                ctx.fillStyle = isLight ? '#f3efe6' : '#1c1a17';
                 ctx.fillRect(avX, avY, avSize, avSize);
             }
             ctx.restore();
@@ -2950,17 +2992,17 @@
             const hText = String(data.username || '—');
             const grad = ctx.createLinearGradient(0, 52, 0, 92);
             if (isRight) {
-                grad.addColorStop(0, '#e0f7ff');
-                grad.addColorStop(1, '#4dbde2');
+                grad.addColorStop(0, isLight ? '#0284c7' : '#e0f7ff');
+                grad.addColorStop(1, isLight ? '#0369a1' : '#4dbde2');
             } else {
-                grad.addColorStop(0, '#fff5cf');
-                grad.addColorStop(1, '#c3a051');
+                grad.addColorStop(0, isLight ? '#b88218' : '#fff5cf');
+                grad.addColorStop(1, isLight ? '#8a590a' : '#c3a051');
             }
             ctx.fillStyle = grad;
             ctx.font = `900 ${hText.length > 13 ? 24 : 30}px ui-sans-serif, system-ui, sans-serif`;
             ctx.fillText(hText, tx, 82, 290);
 
-            ctx.fillStyle = '#b4b0a8';
+            ctx.fillStyle = isLight ? '#645d52' : '#b4b0a8';
             ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, monospace';
             ctx.fillText(`${tier.name} ${data.rating} · AC ${Number(data.total_solved || 0).toLocaleString()}`, tx, 108);
         };
@@ -2968,27 +3010,25 @@
         drawFighter(dataA, imgA, false);
         drawFighter(dataB, imgB, true);
 
-        // 中央记分牌
         ctx.textAlign = 'center';
         ctx.font = '900 46px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = '#f4dc95';
+        ctx.fillStyle = isLight ? '#a87110' : '#f4dc95';
         ctx.fillText(String(radar.winsA), W / 2 - 34, 88);
-        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.fillStyle = isLight ? 'rgba(28,25,23,0.24)' : 'rgba(255,255,255,0.28)';
         ctx.font = '900 30px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(':', W / 2, 84);
-        ctx.fillStyle = '#7de2ff';
+        ctx.fillStyle = isLight ? '#0284c7' : '#7de2ff';
         ctx.font = '900 46px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(String(radar.winsB), W / 2 + 34, 88);
 
-        ctx.fillStyle = '#efe9dc';
+        ctx.fillStyle = isLight ? '#292524' : '#efe9dc';
         ctx.font = '700 13px ui-sans-serif, system-ui, sans-serif';
         ctx.fillText(verdictText, W / 2, 114);
-        ctx.fillStyle = '#9b958a';
+        ctx.fillStyle = isLight ? '#78716c' : '#9b958a';
         ctx.font = '500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(diffSummary, W / 2, 134);
 
-        // 分割线 + 双线雷达框
-        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.strokeStyle = isLight ? '#e6dfd0' : 'rgba(255,255,255,0.08)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(46, 152);
@@ -3000,7 +3040,7 @@
         const fw = W - 132;
         const fh = 492;
         drawRoundedRect(ctx, fx, fy, fw, fh, 14);
-        ctx.strokeStyle = 'rgba(224, 198, 132, 0.34)';
+        ctx.strokeStyle = isLight ? 'rgba(176, 134, 48, 0.34)' : 'rgba(224, 198, 132, 0.34)';
         ctx.lineWidth = 1.4;
         ctx.stroke();
 
@@ -3015,18 +3055,17 @@
             ctx.drawImage(svgImg, fx + (fw - targetW) / 2, fy + (fh - targetH) / 2, targetW, targetH);
         }
 
-        // 底部图例与水印
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#f4dc95';
+        ctx.fillStyle = isLight ? '#b88218' : '#f4dc95';
         ctx.fillRect(66, H - 36, 14, 4);
-        ctx.fillStyle = '#c6bfb2';
+        ctx.fillStyle = isLight ? '#57534e' : '#c6bfb2';
         ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
         ctx.fillText(String(dataA.username || ''), 88, H - 30);
 
         const bLabelX = 240;
-        ctx.fillStyle = '#67d5f7';
+        ctx.fillStyle = isLight ? '#0284c7' : '#67d5f7';
         ctx.fillRect(bLabelX, H - 36, 14, 4);
-        ctx.fillStyle = '#c6bfb2';
+        ctx.fillStyle = isLight ? '#57534e' : '#c6bfb2';
         ctx.fillText(String(dataB.username || ''), bLabelX + 22, H - 30);
 
         ctx.textAlign = 'right';
@@ -4985,7 +5024,7 @@
         $('btnLookupOrg').addEventListener('click', () => {
             const c = ($('lookupOrgInput').value || '').trim();
             if (c) openOrgDetail(c);
-            else showToast('请输入 6 位组织码', 'info');
+            else showToast('请输入组织码', 'info');
         });
         $('lookupOrgInput').addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
