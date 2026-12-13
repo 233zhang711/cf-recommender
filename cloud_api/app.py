@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -15,11 +16,17 @@ import psycopg
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+APP_ENV = (os.getenv("APP_ENV", "prod") or "prod").strip().lower()
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 FEEDBACK_ADMIN_KEY = os.getenv("FEEDBACK_ADMIN_KEY", "").strip()
+FEEDBACK_UPLOAD_DIR = os.getenv("FEEDBACK_UPLOAD_DIR", "/opt/cf-recommender/feedback_uploads")
+MAX_SCREENSHOTS_PER_FEEDBACK = 3
+MAX_SCREENSHOT_BYTES = 900 * 1024
+DATA_IMAGE_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 ROOM_TTL_SECONDS = 24 * 3600
 FEEDBACK_RATE_LIMIT = 5
 FEEDBACK_RATE_WINDOW = 600
@@ -128,15 +135,20 @@ def init_schema() -> None:
                     account_id TEXT NOT NULL DEFAULT '',
                     cf_handle TEXT NOT NULL DEFAULT '',
                     client_source TEXT NOT NULL DEFAULT 'web',
+                    env TEXT NOT NULL DEFAULT 'prod',
                     category TEXT NOT NULL DEFAULT 'bug',
                     message TEXT NOT NULL,
                     contact TEXT NOT NULL DEFAULT '',
                     snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    attachments_json TEXT NOT NULL DEFAULT '[]',
                     user_agent TEXT NOT NULL DEFAULT '',
                     page_url TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'open',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE feedback_reports ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT 'prod';
+                ALTER TABLE feedback_reports ADD COLUMN IF NOT EXISTS attachments_json TEXT NOT NULL DEFAULT '[]';
 
                 CREATE INDEX IF NOT EXISTS idx_feedback_reports_created_at
                     ON feedback_reports (created_at DESC);
@@ -362,6 +374,7 @@ class FeedbackCreateReq(BaseModel):
     client_source: str = Field(default="web", max_length=32)
     page_url: str = Field(default="", max_length=512)
     snapshot: Optional[Dict[str, Any]] = Field(default=None)
+    screenshots: List[str] = Field(default_factory=list, max_length=3)
 
 
 class FeedbackStatusUpdateReq(BaseModel):
@@ -375,7 +388,7 @@ def health():
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
     pong = redis_client.ping()
-    return {"status": "ok", "postgres": True, "redis": bool(pong)}
+    return {"status": "ok", "env": APP_ENV, "postgres": True, "redis": bool(pong)}
 
 
 # ==================== 账户与多设备 Sync Token 鉴权 ====================
@@ -1018,6 +1031,34 @@ def _require_admin_key(x_admin_key: Optional[str] = Header(default=None)) -> Non
         raise HTTPException(status_code=403, detail="Invalid admin key")
 
 
+def _save_feedback_screenshots(fb_id: str, screenshots: List[str]) -> List[Dict[str, Any]]:
+    if not screenshots:
+        return []
+    saved: List[Dict[str, Any]] = []
+    os.makedirs(FEEDBACK_UPLOAD_DIR, exist_ok=True)
+    for idx, data_url in enumerate(screenshots[:MAX_SCREENSHOTS_PER_FEEDBACK]):
+        if not isinstance(data_url, str):
+            continue
+        m = DATA_IMAGE_RE.match(data_url.strip())
+        if not m:
+            raise HTTPException(status_code=400, detail="截图仅支持 PNG / JPEG / WebP 格式")
+        raw_ext = m.group(1).lower()
+        ext = "jpg" if raw_ext == "jpeg" else raw_ext
+        mime = f"image/{'jpeg' if ext == 'jpg' else ext}"
+        try:
+            raw_bytes = base64.b64decode(m.group(2), validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="截图数据损坏，请重新粘贴或选择图片")
+        if not raw_bytes or len(raw_bytes) > MAX_SCREENSHOT_BYTES:
+            raise HTTPException(status_code=400, detail="单张截图压缩后不能超过 900KB")
+        filename = f"{fb_id}_{idx}.{ext}"
+        full_path = os.path.join(FEEDBACK_UPLOAD_DIR, filename)
+        with open(full_path, "wb") as fp:
+            fp.write(raw_bytes)
+        saved.append({"idx": idx, "filename": filename, "mime": mime, "bytes": len(raw_bytes)})
+    return saved
+
+
 @app.post("/api/v1/feedback")
 def submit_feedback(
     req: FeedbackCreateReq,
@@ -1029,7 +1070,7 @@ def submit_feedback(
         or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
         or (request.client.host if request.client else "unknown")
     )
-    rl_key = f"cf:fb:rl:{hashlib.sha256(client_ip.encode('utf-8')).hexdigest()[:16]}"
+    rl_key = f"cf:fb:rl:{APP_ENV}:{hashlib.sha256(client_ip.encode('utf-8')).hexdigest()[:16]}"
     try:
         cnt = redis_client.incr(rl_key)
         if cnt == 1:
@@ -1073,23 +1114,28 @@ def submit_feedback(
         snapshot_json = json.dumps({"truncated": True, "summary": snapshot_json[:8000]}, ensure_ascii=False)
 
     fb_id = f"fb_{secrets.token_hex(6)}"
+    attachments = _save_feedback_screenshots(fb_id, req.screenshots)
+    attachments_json = json.dumps(attachments, ensure_ascii=False)
+
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO feedback_reports
-                    (id, account_id, cf_handle, client_source, category, message, contact, snapshot_json, user_agent, page_url, status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'open')
+                    (id, account_id, cf_handle, client_source, env, category, message, contact, snapshot_json, attachments_json, user_agent, page_url, status)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'open')
                 """,
                 (
                     fb_id,
                     account_id,
                     cf_handle[:64],
                     source,
+                    APP_ENV[:16],
                     category,
                     clean_msg,
                     req.contact.strip()[:128],
                     snapshot_json,
+                    attachments_json,
                     user_agent,
                     req.page_url.strip()[:512],
                 ),
@@ -1098,6 +1144,8 @@ def submit_feedback(
     return {
         "ok": True,
         "feedback_id": fb_id,
+        "env": APP_ENV,
+        "attachment_count": len(attachments),
         "created_at": int(time.time() * 1000),
     }
 
@@ -1106,52 +1154,61 @@ def submit_feedback(
 def list_feedback_admin(
     limit: int = 30,
     status: str = "",
+    env: str = "",
     _: None = Depends(_require_admin_key),
 ):
     safe_limit = max(1, min(100, int(limit or 30)))
     clean_status = status.strip().lower()
+    clean_env = env.strip().lower()
+    clauses: List[str] = []
+    params: List[Any] = []
+    if clean_status in ("open", "resolved", "ignored"):
+        clauses.append("status = %s")
+        params.append(clean_status)
+    if clean_env in ("prod", "staging"):
+        clauses.append("env = %s")
+        params.append(clean_env)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(safe_limit)
+
     with get_db() as conn:
         with conn.cursor() as cur:
-            if clean_status in ("open", "resolved", "ignored"):
-                cur.execute(
-                    """
-                    SELECT id, account_id, cf_handle, client_source, category, message, contact,
-                           page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT, LENGTH(snapshot_json)
-                    FROM feedback_reports
-                    WHERE status = %s
-                    ORDER BY created_at DESC
-                    LIMIT %s
-                    """,
-                    (clean_status, safe_limit),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT id, account_id, cf_handle, client_source, category, message, contact,
-                           page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT, LENGTH(snapshot_json)
-                    FROM feedback_reports
-                    ORDER BY created_at DESC
-                    LIMIT %s
-                    """,
-                    (safe_limit,),
-                )
+            cur.execute(
+                f"""
+                SELECT id, account_id, cf_handle, client_source, env, category, message, contact,
+                       page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT,
+                       LENGTH(snapshot_json), attachments_json
+                FROM feedback_reports
+                {where_sql}
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
             rows = cur.fetchall()
-    items = [
-        {
-            "id": r[0],
-            "account_id": r[1],
-            "cf_handle": r[2],
-            "client_source": r[3],
-            "category": r[4],
-            "message": r[5],
-            "contact": r[6],
-            "page_url": r[7],
-            "status": r[8],
-            "created_at": int(r[9] or 0) * 1000,
-            "snapshot_bytes": int(r[10] or 0),
-        }
-        for r in rows
-    ]
+    items = []
+    for r in rows:
+        try:
+            att_list = json.loads(r[12] or "[]")
+        except Exception:
+            att_list = []
+        items.append(
+            {
+                "id": r[0],
+                "account_id": r[1],
+                "cf_handle": r[2],
+                "client_source": r[3],
+                "env": r[4] or "prod",
+                "category": r[5],
+                "message": r[6],
+                "contact": r[7],
+                "page_url": r[8],
+                "status": r[9],
+                "created_at": int(r[10] or 0) * 1000,
+                "snapshot_bytes": int(r[11] or 0),
+                "attachment_count": len(att_list) if isinstance(att_list, list) else 0,
+            }
+        )
     return {"items": items, "count": len(items)}
 
 
@@ -1161,8 +1218,8 @@ def get_feedback_detail_admin(feedback_id: str, _: None = Depends(_require_admin
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, account_id, cf_handle, client_source, category, message, contact,
-                       snapshot_json, user_agent, page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT
+                SELECT id, account_id, cf_handle, client_source, env, category, message, contact,
+                       snapshot_json, attachments_json, user_agent, page_url, status, EXTRACT(EPOCH FROM created_at)::BIGINT
                 FROM feedback_reports
                 WHERE id = %s
                 """,
@@ -1172,23 +1229,66 @@ def get_feedback_detail_admin(feedback_id: str, _: None = Depends(_require_admin
     if not r:
         raise HTTPException(status_code=404, detail="Feedback report not found")
     try:
-        snapshot = json.loads(r[7] or "{}")
+        snapshot = json.loads(r[8] or "{}")
     except Exception:
         snapshot = {}
+    try:
+        raw_atts = json.loads(r[9] or "[]")
+    except Exception:
+        raw_atts = []
+    attachments = [
+        {
+            "idx": a.get("idx", i),
+            "mime": a.get("mime", "image/jpeg"),
+            "bytes": a.get("bytes", 0),
+            "image_path": f"/api/v1/admin/feedback/{r[0]}/image/{a.get('idx', i)}",
+        }
+        for i, a in enumerate(raw_atts)
+        if isinstance(a, dict)
+    ]
     return {
         "id": r[0],
         "account_id": r[1],
         "cf_handle": r[2],
         "client_source": r[3],
-        "category": r[4],
-        "message": r[5],
-        "contact": r[6],
+        "env": r[4] or "prod",
+        "category": r[5],
+        "message": r[6],
+        "contact": r[7],
         "snapshot": snapshot,
-        "user_agent": r[8],
-        "page_url": r[9],
-        "status": r[10],
-        "created_at": int(r[11] or 0) * 1000,
+        "attachments": attachments,
+        "user_agent": r[10],
+        "page_url": r[11],
+        "status": r[12],
+        "created_at": int(r[13] or 0) * 1000,
     }
+
+
+@app.get("/api/v1/admin/feedback/{feedback_id}/image/{idx}")
+def get_feedback_image_admin(feedback_id: str, idx: int, _: None = Depends(_require_admin_key)):
+    if idx < 0 or idx >= MAX_SCREENSHOTS_PER_FEEDBACK:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT attachments_json FROM feedback_reports WHERE id = %s",
+                (feedback_id.strip(),),
+            )
+            row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Feedback report not found")
+    try:
+        atts = json.loads(row[0] or "[]")
+    except Exception:
+        atts = []
+    target = next((a for a in atts if isinstance(a, dict) and int(a.get("idx", -1)) == idx), None)
+    if not target or not target.get("filename"):
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    safe_name = os.path.basename(str(target["filename"]))
+    full_path = os.path.join(FEEDBACK_UPLOAD_DIR, safe_name)
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="Attachment file missing")
+    return FileResponse(full_path, media_type=str(target.get("mime") or "image/jpeg"))
 
 
 @app.patch("/api/v1/admin/feedback/{feedback_id}")

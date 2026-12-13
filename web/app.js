@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    const IS_STAGING = window.location.pathname === '/staging' || window.location.pathname.startsWith('/staging/');
+    const BASE_PREFIX = IS_STAGING ? '/staging' : '';
+
     const STORAGE = {
         TOKEN: 'cfrec_web_cloud_token_v1',
         HANDLE: 'cfrec_web_handle_v1',
@@ -32,16 +35,55 @@
         'number theory', 'strings', 'implementation', 'two pointers',
     ];
 
-    const RADAR_AXES = [
-        { tag: 'dp', label: 'DP' },
-        { tag: 'greedy', label: '贪心' },
-        { tag: 'graphs', label: '图论' },
-        { tag: 'trees', label: '树' },
-        { tag: 'data structures', label: '数据结构' },
-        { tag: 'binary search', label: '二分' },
-        { tag: 'math', label: '数学' },
-        { tag: 'constructive algorithms', label: '构造' },
+    const CF_TIERS = [
+        { name: '灰名', short: 'NB', en: 'NEWBIE', low: 800, ceil: 1200, mean: 1000, sigma: 120, color: '#9ca3af' },
+        { name: '绿名', short: 'PP', en: 'PUPIL', low: 1200, ceil: 1400, mean: 1300, sigma: 110, color: '#4ade80' },
+        { name: '青名', short: 'SP', en: 'SPECIALIST', low: 1400, ceil: 1600, mean: 1500, sigma: 115, color: '#2dd4bf' },
+        { name: '蓝名', short: 'EX', en: 'EXPERT', low: 1600, ceil: 1900, mean: 1740, sigma: 130, color: '#60a5fa' },
+        { name: '紫名', short: 'CM', en: 'CANDIDATE MASTER', low: 1900, ceil: 2100, mean: 1990, sigma: 125, color: '#c084fc' },
+        { name: '黄名', short: 'MS', en: 'MASTER', low: 2100, ceil: 2300, mean: 2190, sigma: 125, color: '#fbbf24' },
+        { name: '橙名', short: 'IM', en: 'INTL MASTER', low: 2300, ceil: 2400, mean: 2350, sigma: 115, color: '#fb923c' },
+        { name: '红名', short: 'GM', en: 'GRANDMASTER', low: 2400, ceil: 3000, mean: 2650, sigma: 180, color: '#f87171' },
+        { name: '黑红', short: 'LGM', en: 'LEGENDARY GM', low: 3000, ceil: 3500, mean: 3320, sigma: 210, color: '#fb7185' },
     ];
+
+    const DONK_AXES = [
+        { tag: 'dp', en: 'DP', zh: '动态规划' },
+        { tag: 'graphs', altTag: 'trees', en: 'Graphs', zh: '图论与树' },
+        { tag: 'math', en: 'Math', zh: '数学数论' },
+        { tag: 'binary search', en: 'B-Search', zh: '二分查找' },
+        { tag: 'data structures', en: 'Data Str', zh: '数据结构' },
+        { tag: 'greedy', altTag: 'constructive algorithms', en: 'Greedy', zh: '贪心构造' },
+    ];
+
+    const TAG_ZH_MAP = {
+        dp: '动态规划',
+        greedy: '贪心',
+        graphs: '图论',
+        trees: '树论',
+        'data structures': '数据结构',
+        'binary search': '二分查找',
+        math: '数学',
+        'constructive algorithms': '构造',
+        'number theory': '数论',
+        strings: '字符串',
+        implementation: '模拟实现',
+        'two pointers': '双指针',
+        sortings: '排序',
+        'brute force': '暴力枚举',
+        combinatorics: '组合数学',
+        'dfs and similar': 'DFS / 搜索',
+        'shortest paths': '最短路',
+        dsu: '并查集',
+        bitmasks: '位运算',
+        games: '博弈论',
+        probabilities: '概率期望',
+        geometry: '计算几何',
+        hashing: '哈希',
+        'divide and conquer': '分治',
+        flows: '网络流',
+        interactive: '交互题',
+    };
 
     const VIEW_TITLES = {
         home: '主页',
@@ -103,6 +145,7 @@
         challengeTimer: null,
         roomTimer: null,
         fbCategory: 'bug',
+        fbScreenshots: [],
         recentApiLogs: [],
         recentErrors: [],
     };
@@ -649,7 +692,7 @@
     // ==================== 后端 API ====================
     async function apiRecommend(endpoint, payload) {
         return fetchJsonWithTimeout(
-            `/HttpService/${endpoint}`,
+            `${BASE_PREFIX}/HttpService/${endpoint}`,
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
             20000
         );
@@ -659,7 +702,7 @@
         const headers = { 'Content-Type': 'application/json' };
         if (useAuth && state.token) headers.Authorization = `Bearer ${state.token}`;
         return fetchJsonWithTimeout(
-            `/api/v1${path}`,
+            `${BASE_PREFIX}/api/v1${path}`,
             { method, headers, body: body ? JSON.stringify(body) : undefined },
             14000
         );
@@ -1591,7 +1634,7 @@
         startRoomTimerLoop();
         renderTeamView();
         refreshRoomStandings(true);
-        copyText(`${window.location.origin}/?room=${res.data.code}`, `房间 ${res.data.code} 已建好，链接已复制`);
+        copyText(`${window.location.origin}${BASE_PREFIX}/?room=${res.data.code}`, `房间 ${res.data.code} 已建好，链接已复制`);
     }
 
     async function joinTeamRoom(rawCode) {
@@ -1849,12 +1892,31 @@
         renderProblemSheet($('similarList'), state.similarItems, { forceShowTags: true });
     }
 
-    // ==================== 能力诊断（8 轴雷达 + 计数动画 + 正负发散图） ====================
+    // ==================== 能力诊断（V3 魔童 Donk 黑金破框雷达 + 同色段位分位表） ====================
+    function getCfTier(rating) {
+        const r = Number(rating) || 1200;
+        for (let i = CF_TIERS.length - 1; i >= 0; i--) {
+            if (r >= CF_TIERS[i].low) return CF_TIERS[i];
+        }
+        return CF_TIERS[0];
+    }
+
+    function normalCdf(z) {
+        const t = 1 / (1 + 0.2316419 * Math.abs(z));
+        const d = 0.3989423 * Math.exp((-z * z) / 2);
+        const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+        return z > 0 ? 1 - p : p;
+    }
+
+    function computeTierPercentile(theta, tier) {
+        return Math.max(1, Math.min(99.6, normalCdf((theta - tier.mean) / tier.sigma) * 100));
+    }
+
     function renderProfileEmpty() {
         $('profileContent').innerHTML = `
             <div class="empty-card">
-                <h3>查查自己的算法强弱项</h3>
-                <p>输入用户名后，可以看到 8 大常见专题的雷达图，以及每个标签相对当前分的强弱。</p>
+                <h3>生成你的黑金能力战绩图</h3>
+                <p>输入 Codeforces 用户名，查看六维破框雷达海报，以及各算法专题在当前颜色段位中的真实分位数。</p>
                 <div class="preset-strip">
                     <button class="btn btn-glass btn-sm" id="btnTryDiagDemo" type="button">看看 jiangly</button>
                     <button class="btn btn-glass btn-sm" id="btnTryDiagTourist" type="button">看看 tourist</button>
@@ -1867,160 +1929,273 @@
         if (d2) d2.addEventListener('click', () => { $('profileHandleInput').value = 'tourist'; fetchProfileDiagnosis(); });
     }
 
-    function buildRadarSvg(tags, baseRating) {
-        const size = 286;
-        const cx = size / 2;
-        const cy = size / 2;
-        const radius = 84;
-        const dark = state.theme === 'dark';
-        const gridStroke = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.09)';
-        const labelFill = dark ? '#c2cbd9' : '#334155';
-        const subFill = dark ? '#7b8599' : '#64748b';
-        const baseStroke = dark ? 'rgba(255,255,255,0.34)' : 'rgba(15,23,42,0.34)';
-        const tierCol = getCfRatingColor(baseRating);
-
-        const map = new Map(tags.map((t) => [t.tag, t]));
-        const axisThetas = RADAR_AXES.map((a) => {
-            const d = map.get(a.tag);
-            return d ? d.theta : baseRating - 100;
+    function extractDonkAxes(tags, baseRating) {
+        const map = new Map((tags || []).map((t) => [t.tag, t]));
+        return DONK_AXES.map((a) => {
+            const primary = map.get(a.tag);
+            const alt = a.altTag ? map.get(a.altTag) : null;
+            let theta = baseRating - 100;
+            let ac = 0;
+            if (primary && alt) {
+                const w1 = Math.max(1, primary.solved || 0);
+                const w2 = Math.max(1, alt.solved || 0);
+                theta = Math.round((primary.theta * w1 + alt.theta * w2) / (w1 + w2));
+                ac = (primary.solved || 0) + (alt.solved || 0);
+            } else if (primary) {
+                theta = Math.round(primary.theta || baseRating - 100);
+                ac = primary.solved || 0;
+            } else if (alt) {
+                theta = Math.round(alt.theta || baseRating - 100);
+                ac = alt.solved || 0;
+            }
+            return { tag: a.tag, en: a.en, zh: a.zh, theta, ac };
         });
-        const minR = Math.max(600, Math.min(baseRating - 300, ...axisThetas) - 80);
-        const maxR = Math.max(baseRating + 200, ...axisThetas) + 80;
-        const span = Math.max(200, maxR - minR);
+    }
 
-        const pointAt = (i, ratio) => {
-            const angle = (Math.PI * 2 * i) / RADAR_AXES.length - Math.PI / 2;
-            return [cx + Math.cos(angle) * radius * ratio, cy + Math.sin(angle) * radius * ratio];
+    function buildDonkRadarSvg(axes, tier, animate = true) {
+        const W = 560;
+        const H = 430;
+        const cx = W / 2;
+        const cy = H / 2 + 10;
+        const R = 114;
+        const N = axes.length;
+
+        const ringSpecs = [
+            { r: 0.24, stroke: '#9f8f6e', op: 0.36, w: 1 },
+            { r: 0.44, stroke: '#b3a078', op: 0.46, w: 1 },
+            { r: 0.64, stroke: '#c4af82', op: 0.56, w: 1.1 },
+            { r: 0.82, stroke: '#df7878', op: 0.74, w: 1.25 },
+            { r: 1.00, stroke: '#d8c28d', op: 0.80, w: 1.35 },
+        ];
+
+        const pt = (i, ratio) => {
+            const ang = (Math.PI * 2 * i) / N - Math.PI / 2;
+            return [cx + Math.cos(ang) * R * ratio, cy + Math.sin(ang) * R * ratio];
         };
 
-        const rings = [0.33, 0.66, 1.0].map((r) => {
-            const pts = RADAR_AXES.map((_, i) => pointAt(i, r).map((v) => v.toFixed(1)).join(',')).join(' ');
-            return `<polygon points="${pts}" fill="none" stroke="${gridStroke}" stroke-width="1"/>`;
+        const yearText = String(new Date().getFullYear());
+        const watermark = `
+            <text x="${cx}" y="${cy - 44}" text-anchor="middle" font-size="112" font-weight="900" fill="none" stroke="rgba(240,224,180,0.065)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${yearText}</text>
+            <text x="${cx}" y="${cy + 78}" text-anchor="middle" font-size="126" font-weight="900" fill="none" stroke="rgba(240,224,180,0.055)" stroke-width="2" font-family="ui-sans-serif,system-ui,sans-serif">${escapeHtml(tier.short)}</text>
+        `;
+
+        const ringsHtml = ringSpecs.map((s) => {
+            const pts = axes.map((_, i) => pt(i, s.r).map((v) => v.toFixed(1)).join(',')).join(' ');
+            return `<polygon points="${pts}" fill="none" stroke="${s.stroke}" stroke-opacity="${s.op}" stroke-width="${s.w}"/>`;
         }).join('');
 
-        const baseRatio = Math.max(0.18, Math.min(0.92, (baseRating - minR) / span));
-        const basePts = RADAR_AXES.map((_, i) => pointAt(i, baseRatio).map((v) => v.toFixed(1)).join(',')).join(' ');
+        const minR = Math.max(800, tier.low - 380);
+        const span = Math.max(240, tier.ceil - minR);
 
-        const dataCoords = axisThetas.map((theta, i) => {
-            const ratio = Math.max(0.16, Math.min(0.98, (theta - minR) / span));
-            return pointAt(i, ratio);
+        const coords = axes.map((a, i) => {
+            const raw = (a.theta - minR) / span;
+            const ratio = Math.max(0.22, Math.min(1.44, raw));
+            const [x, y] = pt(i, ratio);
+            const pct = computeTierPercentile(a.theta, tier);
+            const isBest = pct >= 95 || a.theta >= tier.ceil + 150;
+            return { x, y, ratio, pct, isBest, a };
         });
-        const dataPts = dataCoords.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
-        const dots = dataCoords.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${tierCol}"/>`).join('');
 
-        const spokes = RADAR_AXES.map((axis, i) => {
-            const [x, y] = pointAt(i, 1.0);
-            const [lx, ly] = pointAt(i, 1.3);
-            const theta = axisThetas[i];
+        if (!coords.some((c) => c.isBest)) {
+            const top = coords.reduce((m, c) => (c.a.theta > m.a.theta ? c : m), coords[0]);
+            if (top && top.pct >= 78) top.isBest = true;
+        }
+
+        const polyPts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+
+        const labelPositions = [
+            { x: cx, y: 34, anchor: 'middle' },
+            { x: W - 16, y: cy - 58, anchor: 'end' },
+            { x: W - 16, y: cy + 82, anchor: 'end' },
+            { x: cx, y: H - 22, anchor: 'middle' },
+            { x: 16, y: cy + 82, anchor: 'start' },
+            { x: 16, y: cy - 58, anchor: 'start' },
+        ];
+
+        const labelsHtml = coords.map((c, i) => {
+            const pos = labelPositions[i];
+            const a = c.a;
+            const tip = `点击针对 ${escapeHtml(a.tag)} 定向出题（同段位超越 ${Math.round(c.pct)}%）`;
+            if (c.isBest) {
+                if (pos.anchor === 'middle') {
+                    return `
+                        <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
+                            <text x="${pos.x - 14}" y="${pos.y}" text-anchor="end" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)}</text>
+                            <text x="${pos.x - 14}" y="${pos.y + 17}" text-anchor="end" font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</text>
+                            <text x="${pos.x - 4}" y="${pos.y + 4}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                            <text x="${pos.x + 2}" y="${pos.y + 28}" text-anchor="start" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                        </g>
+                    `;
+                }
+                if (pos.anchor === 'start') {
+                    return `
+                        <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
+                            <text x="${pos.x}" y="${pos.y - 6}" text-anchor="start" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)} <tspan font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</tspan></text>
+                            <text x="${pos.x}" y="${pos.y + 23}" text-anchor="start" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                            <text x="${pos.x + 4}" y="${pos.y + 47}" text-anchor="start" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                        </g>
+                    `;
+                }
+                return `
+                    <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
+                        <text x="${pos.x}" y="${pos.y - 6}" text-anchor="end" font-size="14" font-weight="600" fill="#ece8df">${escapeHtml(a.en)} <tspan font-size="12" fill="#bdb5a5">(${escapeHtml(a.zh)})</tspan></text>
+                        <text x="${pos.x}" y="${pos.y + 23}" text-anchor="end" font-size="28" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">${a.theta}</text>
+                        <text x="${pos.x - 4}" y="${pos.y + 47}" text-anchor="end" font-size="24" font-weight="900" font-style="italic" font-family="Georgia,'Times New Roman',serif" fill="url(#donkGoldText)" filter="url(#donkGoldGlow)">best</text>
+                    </g>
+                `;
+            }
             return `
-                <line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${gridStroke}" stroke-width="1"/>
-                <text x="${lx.toFixed(1)}" y="${(ly - 1).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="${labelFill}">${axis.label}</text>
-                <text x="${lx.toFixed(1)}" y="${(ly + 11).toFixed(1)}" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="${subFill}">${theta}</text>
+                <g class="donk-axis-hit" data-diag-tag="${escapeHtml(a.tag)}"><title>${tip}</title>
+                    <text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" font-size="15" font-weight="700" fill="#f3f1eb">${escapeHtml(a.en)} <tspan font-family="ui-monospace,monospace">${a.theta}</tspan></text>
+                    <text x="${pos.x}" y="${pos.y + 18}" text-anchor="${pos.anchor}" font-size="12" fill="#b7b0a2">(${escapeHtml(a.zh)} · 超越 ${Math.round(c.pct)}%)</text>
+                </g>
             `;
         }).join('');
 
-        return `
-            <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-                ${rings}
-                ${spokes}
-                <polygon points="${basePts}" fill="none" stroke="${baseStroke}" stroke-dasharray="3 3" stroke-width="1.15"/>
-                <polygon class="radar-poly-anim" points="${dataPts}" fill="${tierCol}" fill-opacity="${dark ? '0.18' : '0.14'}" stroke="${tierCol}" stroke-width="2"/>
-                <g class="radar-dot-anim">${dots}</g>
-            </svg>
-        `;
+        return {
+            svg: `
+                <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="六维能力雷达图">
+                    <defs>
+                        <linearGradient id="donkPolyFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                            <stop offset="0%" stop-color="#f2dc9b" stop-opacity="0.46"/>
+                            <stop offset="55%" stop-color="#b89852" stop-opacity="0.30"/>
+                            <stop offset="100%" stop-color="#e8cc80" stop-opacity="0.40"/>
+                        </linearGradient>
+                        <linearGradient id="donkGoldText" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="#fff8d6"/>
+                            <stop offset="55%" stop-color="#ecd286"/>
+                            <stop offset="100%" stop-color="#b99649"/>
+                        </linearGradient>
+                        <filter id="donkPolyGlow" x="-20%" y="-20%" width="140%" height="140%">
+                            <feGaussianBlur stdDeviation="3.5" result="blur"/>
+                            <feMerge>
+                                <feMergeNode in="blur"/>
+                                <feMergeNode in="SourceGraphic"/>
+                            </feMerge>
+                        </filter>
+                        <filter id="donkGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
+                            <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#d4b158" flood-opacity="0.32"/>
+                        </filter>
+                    </defs>
+                    ${watermark}
+                    ${ringsHtml}
+                    <polygon class="${animate ? 'donk-poly-anim' : ''}" points="${polyPts}" fill="url(#donkPolyFill)" stroke="#f7e7b4" stroke-width="2.4" stroke-linejoin="miter" filter="url(#donkPolyGlow)"/>
+                    ${labelsHtml}
+                </svg>
+            `,
+            bestCount: coords.filter((c) => c.isBest).length,
+            avgPct: coords.reduce((s, c) => s + c.pct, 0) / Math.max(1, coords.length),
+        };
     }
 
     function renderProfileData(data, animate = true) {
         const container = $('profileContent');
-        const rating = data.rating || 1200;
-        const tierCol = getCfRatingColor(rating);
-
-        const allTags = data.tags || [];
+        const rating = Number(data.rating) || 1200;
+        const tier = getCfTier(rating);
+        const allTags = Array.isArray(data.tags) ? data.tags : [];
         const weakTags = allTags.filter((t) => t.struggled || t.delta < -100);
 
-        let shown = allTags;
+        const donkAxes = extractDonkAxes(allTags, rating);
+        const radar = buildDonkRadarSvg(donkAxes, tier, animate);
+        const topRank = Math.max(1, Math.round(100 - radar.avgPct));
+        const topWord = topRank <= 50 ? 'TOP' : '超越';
+        const topVal = topRank <= 50 ? `${topRank}%` : `${Math.round(radar.avgPct)}%`;
+
+        let shown = allTags.slice();
         if (state.diagFilter === 'core') shown = allTags.filter((t) => t.is_core);
         else if (state.diagFilter === 'weak') shown = weakTags;
+        shown.sort((a, b) => (Number(b.theta) || 0) - (Number(a.theta) || 0));
 
-        const scalePool = shown.length ? shown : allTags;
-        const maxAbsDelta = Math.max(180, ...scalePool.map((t) => Math.abs(Number(t.delta) || 0)));
+        const maxTheta = Math.max(tier.ceil + 380, ...allTags.map((t) => Number(t.theta) || 0), rating + 150);
+        const barMin = Math.max(800, tier.low - 320);
+        const barSpan = Math.max(300, maxTheta - barMin);
+        const ceilPct = Math.max(18, Math.min(86, ((tier.ceil - barMin) / barSpan) * 100));
 
         const rowsHtml = shown.length ? shown.map((t, idx) => {
-            const tagTierCol = getCfRatingColor(t.theta);
-            const delta = Number(t.delta) || 0;
-            const deltaText = delta >= 0 ? `+${delta}` : `${delta}`;
-            const magPct = Math.min(48, Math.max(2.5, (Math.abs(delta) / maxAbsDelta) * 48));
-            const barClass = delta >= 0 ? 'dv-fill pos' : 'dv-fill neg';
-            const barStyle = delta >= 0
-                ? `left:50%;width:${magPct.toFixed(1)}%;background:var(--ok)`
-                : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%;background:${tierCol}`;
-            const deltaCol = delta > 20 ? 'var(--ok)' : delta < -120 ? tierCol : 'var(--ink-3)';
+            const theta = Math.round(Number(t.theta) || 0);
+            const pct = computeTierPercentile(theta, tier);
+            const isBest = pct >= 95 || theta >= tier.ceil + 150;
+            const fillPct = Math.max(6, Math.min(99, ((theta - barMin) / barSpan) * 100));
+            const baseFill = Math.min(fillPct, ceilPct);
+            const overFill = Math.max(0, fillPct - ceilPct);
+            const itemCol = isBest ? '#e7cc7e' : getCfRatingColor(theta);
+            const zhName = TAG_ZH_MAP[t.tag] || '';
+            const pctCol = pct >= 90 ? '#e2c26b' : pct >= 50 ? 'var(--ink)' : '#df7878';
+            const pctLabel = pct >= 50 ? `超越 ${pct >= 99 ? '99' : Math.round(pct)}%` : `后 ${Math.round(pct)}%`;
 
             return `
-                <div class="dv-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="点击针对 ${escapeHtml(t.tag)} 定向出题">
-                    <div class="dv-tag">
+                <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="点击针对 ${escapeHtml(t.tag)} 定向出题">
+                    <div class="tier-tag-cell">
                         ${t.struggled ? '<span class="dv-err-dot" title="高失败率短板"></span>' : ''}
-                        <span>${escapeHtml(t.tag)}</span>
+                        <span class="tier-tag-name">${zhName ? `${escapeHtml(zhName)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px">${escapeHtml(t.tag)}</span>` : escapeHtml(t.tag)}</span>
+                        ${isBest ? '<span class="gold-serif tier-best-mark">best</span>' : ''}
                     </div>
-                    <div class="dv-theta" style="color:${tagTierCol}">${t.theta}</div>
-                    <div class="dv-axis">
-                        <div class="dv-track">
-                            <span class="dv-zero" title="全局 Rating 基线 ${rating}"></span>
-                            <span class="${barClass}" style="${barStyle}"></span>
+                    <div class="tier-theta" style="color:${itemCol}">${theta}</div>
+                    <div class="tier-bar-cell">
+                        <div class="tier-bar-track">
+                            <span class="tier-bar-base" style="width:${baseFill.toFixed(1)}%;background:${tier.color}"></span>
+                            ${overFill > 0 ? `<span class="tier-bar-over" style="left:${ceilPct.toFixed(1)}%;width:${overFill.toFixed(1)}%"></span>` : ''}
+                            <span class="tier-bar-ceil" style="left:${ceilPct.toFixed(1)}%" title="${tier.name}上限 ${tier.ceil}"></span>
                         </div>
-                        <span class="dv-delta" style="color:${deltaCol}">${deltaText}</span>
                     </div>
-                    <div class="dv-ac">${t.solved} / ${t.failed_only}</div>
-                    <div class="dv-arrow">${ICONS.arrow}</div>
+                    <div class="tier-pct" style="color:${pctCol}">${pctLabel}</div>
+                    <div class="tier-ac">${t.solved} / ${t.failed_only}</div>
+                    <div class="tier-go">${ICONS.arrow}</div>
                 </div>
             `;
         }).join('') : `<div style="padding:36px;text-align:center;color:var(--ink-3);font-size:13px">当前筛选条件下暂无专题</div>`;
 
         container.innerHTML = `
-            <div class="diag-layout">
-                <aside class="dossier-card" style="--tier-col:${tierCol}">
-                    <div class="dossier-top">
-                        <img class="dossier-avatar" src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="">
-                        <div class="dossier-meta">
-                            <div class="dossier-handle">${formatCfHandleHtml(data.username || '—', rating)}</div>
-                            <div class="dossier-rank">${escapeHtml(data.rank || 'Codeforces Competitor')}</div>
+            <div class="donk-diag-stack">
+                <div class="donk-poster">
+                    <div class="donk-poster-grid">
+                        <div class="donk-frame">
+                            ${radar.svg}
+                        </div>
+                        <div class="donk-stage">
+                            <div>
+                                <div class="donk-tier-en">${escapeHtml(tier.en)}</div>
+                                <div class="donk-handle gold-solid">${escapeHtml(data.username || '—')}</div>
+                                <div class="donk-sub-meta">Rating <span id="kpiRatingNum">${rating}</span> · 累计 AC <span id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</span> · 参赛 <span id="kpiContestNum">${data.participated_contests || 0}</span> 场</div>
+                            </div>
+
+                            <div class="donk-avatar-center">
+                                <div class="donk-bg-badge">${escapeHtml(tier.short)}</div>
+                                <div class="donk-avatar-ring">
+                                    <img src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="${escapeHtml(data.username || '')}">
+                                </div>
+                                <span class="donk-tier-pill" style="color:${tier.color};border:1px solid ${tier.color}">${tier.name} · ${rating}</span>
+                                <div class="donk-best-note">${radar.bestCount > 0 ? `★ 六维中 ${radar.bestCount} 项触发 BEST 破框` : '点击任意专题轴即可定向练题'}</div>
+                            </div>
+
+                            <div class="donk-top-block">
+                                <div class="donk-top-cap">在「${tier.name}」段位中的综合表现</div>
+                                <div class="donk-top-row">
+                                    <span class="donk-top-word">${topWord}</span>
+                                    <span class="donk-top-num gold-solid">${topVal}</span>
+                                </div>
+                            </div>
                         </div>
                     </div>
+                </div>
 
-                    <div class="dossier-kpis">
+                <div class="tier-table-card">
+                    <div class="tier-table-head">
                         <div>
-                            <div class="dkpi-label">当前 Rating</div>
-                            <div class="dkpi-val" id="kpiRatingNum" style="color:${tierCol}">${rating}</div>
+                            <div class="tier-table-title">在「${tier.name} (${tier.low}–${tier.ceil})」段位中的各专题分位明细</div>
+                            <div class="tier-table-sub">外框与红线基准 = ${tier.ceil} · 同段位超越 95% 自动点亮香槟金 best · 点击任意行直接练该专题</div>
                         </div>
-                        <div>
-                            <div class="dkpi-label">累计 AC</div>
-                            <div class="dkpi-val" id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</div>
-                        </div>
-                        <div>
-                            <div class="dkpi-label">参赛场次</div>
-                            <div class="dkpi-val" id="kpiContestNum">${data.participated_contests || 0}</div>
-                        </div>
-                    </div>
-
-                    <div class="radar-wrap">
-                        ${buildRadarSvg(allTags, rating)}
-                        <div class="radar-cap">虚线为当前 Rating ${rating}，实线为各专题估算水平</div>
-                    </div>
-                </aside>
-
-                <div class="diverge-card">
-                    <div class="diverge-head">
-                        <span class="diverge-title">各专题强弱对比（中轴 = ${rating}）</span>
                         <div class="seg-track" id="diagFilterSeg">
                             <button class="seg-opt${state.diagFilter === 'core' ? ' active' : ''}" data-df="core" type="button">核心专题</button>
                             <button class="seg-opt${state.diagFilter === 'weak' ? ' active' : ''}" data-df="weak" type="button">偏弱 (${weakTags.length})</button>
                             <button class="seg-opt${state.diagFilter === 'all' ? ' active' : ''}" data-df="all" type="button">全部 (${allTags.length})</button>
                         </div>
                     </div>
-                    <div class="diverge-cols">
-                        <span>专题</span>
-                        <span style="text-align:right">估算分</span>
-                        <span>相对当前分（左弱 · 右强）</span>
+                    <div class="tier-table-cols">
+                        <span>算法专题</span>
+                        <span style="text-align:right">估算分 θ</span>
+                        <span>相对段位上限（红线 = ${tier.ceil}）</span>
+                        <span style="text-align:right">同色段位分位</span>
                         <span style="text-align:right">AC / 错</span>
                         <span></span>
                     </div>
@@ -2043,9 +2218,10 @@
             });
         });
 
-        container.querySelectorAll('.dv-row').forEach((row) => {
-            row.addEventListener('click', () => {
-                const tag = row.dataset.diagTag;
+        container.querySelectorAll('[data-diag-tag]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const tag = el.dataset.diagTag;
+                if (!tag) return;
                 state.selectedTags.clear();
                 state.selectedTags.add(tag);
                 if (!POPULAR_TAGS.includes(tag)) POPULAR_TAGS.push(tag);
@@ -2369,7 +2545,7 @@
     async function importManualSyncKey() {
         const key = $('syncKeyInput').value.trim().replace(/^["']|["']$/g, '');
         if (key.length < 16) { showToast('请输入有效的 Sync Key', 'error'); return; }
-        const testRes = await fetchJsonWithTimeout('/api/v1/auth/me', {
+        const testRes = await fetchJsonWithTimeout(`${BASE_PREFIX}/api/v1/auth/me`, {
             method: 'GET',
             headers: { Authorization: `Bearer ${key}` },
         }, 10000);
@@ -2426,7 +2602,8 @@
         return {
             client: {
                 source: 'web',
-                version: '7.7',
+                version: '8.0',
+                env: IS_STAGING ? 'staging' : 'prod',
                 theme: state.theme,
                 viewport: `${window.innerWidth}x${window.innerHeight}`,
                 url: window.location.href,
@@ -2483,9 +2660,94 @@
         };
     }
 
+    function compressScreenshotFile(file) {
+        return new Promise((resolve, reject) => {
+            if (!file || !/^image\/(png|jpeg|jpg|webp)$/i.test(file.type || '')) {
+                reject(new Error('仅支持 PNG / JPG / WebP 图片'));
+                return;
+            }
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error('读取图片失败'));
+            reader.onload = () => {
+                const img = new Image();
+                img.onerror = () => reject(new Error('解析图片失败'));
+                img.onload = () => {
+                    const maxSide = 1440;
+                    let w = img.naturalWidth || img.width;
+                    let h = img.naturalHeight || img.height;
+                    if (w > maxSide || h > maxSide) {
+                        const scale = maxSide / Math.max(w, h);
+                        w = Math.max(1, Math.round(w * scale));
+                        h = Math.max(1, Math.round(h * scale));
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, w, h);
+                    let dataUrl = canvas.toDataURL('image/webp', 0.82);
+                    if (!dataUrl.startsWith('data:image/webp')) {
+                        dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+                    }
+                    const estBytes = Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+                    if (estBytes > 850 * 1024) {
+                        dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+                    }
+                    const finalKB = Math.max(1, Math.round((((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4) / 1024));
+                    resolve({ dataUrl, sizeKB: finalKB });
+                };
+                img.src = String(reader.result || '');
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function renderFeedbackShots() {
+        const grid = $('fbShotGrid');
+        if (!grid) return;
+        if (!state.fbScreenshots.length) {
+            grid.hidden = true;
+            grid.innerHTML = '';
+            return;
+        }
+        grid.hidden = false;
+        grid.innerHTML = state.fbScreenshots.map((shot, idx) => `
+            <div class="fb-shot-thumb">
+                <img src="${shot.dataUrl}" alt="截图 ${idx + 1}">
+                <span class="fb-shot-size">${shot.sizeKB}KB</span>
+                <button class="fb-shot-rm" type="button" data-shot-idx="${idx}" aria-label="移除截图">&times;</button>
+            </div>
+        `).join('');
+        grid.querySelectorAll('.fb-shot-rm').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.fbScreenshots.splice(Number(btn.dataset.shotIdx), 1);
+                renderFeedbackShots();
+            });
+        });
+    }
+
+    async function appendFeedbackFiles(files) {
+        const arr = Array.from(files || []).filter((f) => f && /^image\//i.test(f.type || ''));
+        if (!arr.length) return;
+        for (const f of arr) {
+            if (state.fbScreenshots.length >= 3) {
+                showToast('最多附带 3 张截图', 'info');
+                break;
+            }
+            try {
+                const compressed = await compressScreenshotFile(f);
+                state.fbScreenshots.push(compressed);
+                renderFeedbackShots();
+            } catch (err) {
+                showToast((err && err.message) || '图片处理失败', 'error');
+            }
+        }
+    }
+
     function openFeedbackModal() {
         $('feedbackModal').hidden = false;
         $('fbErr').hidden = true;
+        renderFeedbackShots();
         if (!$('fbContactInput').value) {
             const h = (state.account && state.account.verified_handle) || state.handleInput || '';
             if (h && !/^\d+$/.test(h)) $('fbContactInput').value = h;
@@ -2522,6 +2784,7 @@
             client_source: 'web',
             page_url: window.location.href,
             snapshot: includeSnap ? collectDiagnosticSnapshot() : null,
+            screenshots: state.fbScreenshots.map((s) => s.dataUrl),
         };
 
         const res = await apiCloud('POST', '/feedback', payload, Boolean(state.token));
@@ -2534,8 +2797,11 @@
             return;
         }
         $('fbMessageInput').value = '';
+        state.fbScreenshots = [];
+        renderFeedbackShots();
         closeFeedbackModal();
-        showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}）`, 'success');
+        const attHint = res.data.attachment_count ? `，含 ${res.data.attachment_count} 张截图` : '';
+        showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}${attHint}）`, 'success');
     }
 
     // ==================== 事件绑定 ====================
@@ -2624,7 +2890,7 @@
         $('btnStartRoomTimer').addEventListener('click', startRoomTimer);
         $('btnRefreshStandings').addEventListener('click', () => refreshRoomStandings(false));
         $('btnCopyRoomLink').addEventListener('click', () => {
-            if (state.activeRoom && state.activeRoom.code) copyText(`${window.location.origin}/?room=${state.activeRoom.code}`, '房间链接已复制');
+            if (state.activeRoom && state.activeRoom.code) copyText(`${window.location.origin}${BASE_PREFIX}/?room=${state.activeRoom.code}`, '房间链接已复制');
         });
         $('btnLeaveRoom').addEventListener('click', leaveRoom);
 
@@ -2654,6 +2920,33 @@
         });
         $('btnSubmitFeedback').addEventListener('click', submitFeedbackForm);
 
+        const shotZone = $('fbShotZone');
+        const fileInput = $('fbFileInput');
+        if (shotZone && fileInput) {
+            shotZone.addEventListener('click', () => fileInput.click());
+            fileInput.addEventListener('change', () => {
+                if (fileInput.files && fileInput.files.length) appendFeedbackFiles(fileInput.files);
+                fileInput.value = '';
+            });
+            shotZone.addEventListener('dragover', (e) => { e.preventDefault(); shotZone.classList.add('dragover'); });
+            shotZone.addEventListener('dragleave', () => shotZone.classList.remove('dragover'));
+            shotZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                shotZone.classList.remove('dragover');
+                if (e.dataTransfer && e.dataTransfer.files) appendFeedbackFiles(e.dataTransfer.files);
+            });
+        }
+        document.addEventListener('paste', (e) => {
+            if (!$('feedbackModal') || $('feedbackModal').hidden) return;
+            const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+            const imgs = items.filter((it) => it.kind === 'file' && /^image\//i.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+            if (imgs.length) {
+                e.preventDefault();
+                appendFeedbackFiles(imgs);
+                showToast(`已粘贴 ${imgs.length} 张截图`, 'success');
+            }
+        });
+
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
                 if (!$('authModal').hidden) closeAuthModal();
@@ -2680,6 +2973,11 @@
     }
 
     async function init() {
+        if (IS_STAGING) {
+            const pill = $('stagingEnvPill');
+            if (pill) pill.hidden = false;
+            document.title = '[预发] CF-Recommender · Codeforces 刷题助手';
+        }
         initDiagnosticCapture();
         initLayoutListeners();
         restoreSessionState();

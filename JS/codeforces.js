@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.2.1
+// @version      6.3
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -4160,7 +4160,14 @@
                         <option value="other">其他</option>
                     </select>
                 </div>
-                <textarea id="cfrecFbMessage" class="cfrec-input" rows="3" maxlength="2000" style="width:100%;resize:vertical;" placeholder="说说你遇到了什么问题或建议..."></textarea>
+                <textarea id="cfrecFbMessage" class="cfrec-input" rows="3" maxlength="2000" style="width:100%;resize:vertical;" placeholder="说说你遇到了什么问题或建议（支持直接 Ctrl+V 粘贴截图）..."></textarea>
+                <div class="cfrec-settings-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <input id="cfrecFbFileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple style="display:none;" />
+                        <button type="button" id="cfrecFbPickImgBtn" class="cfrec-ghost-btn" style="font-size:12px;">+ 上传截图（或直接 Ctrl+V 粘贴，最多 3 张）</button>
+                        <div id="cfrecFbShots" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                    </div>
+                </div>
                 <div class="cfrec-settings-row" style="justify-content:space-between;">
                     <input id="cfrecFbContact" type="text" class="cfrec-input" style="flex:1;min-width:180px;" placeholder="CF 用户名或联系方式（选填）" />
                     <button type="button" id="cfrecFbCancelBtn" class="cfrec-ghost-btn">收起</button>
@@ -4315,6 +4322,83 @@
         const fbBtn = workspaceEl.querySelector('#cfrecFeedbackBtn');
         const fbDrawer = workspaceEl.querySelector('#cfrecFeedbackDrawer');
         if (fbBtn && fbDrawer) {
+            const fbShots = [];
+            const fbShotsWrap = workspaceEl.querySelector('#cfrecFbShots');
+            const fbFileIn = workspaceEl.querySelector('#cfrecFbFileInput');
+            const compressTmShot = (file) => new Promise((resolve, reject) => {
+                if (!file || !/^image\/(png|jpeg|jpg|webp)$/i.test(file.type || '')) {
+                    reject(new Error('仅支持 PNG/JPG/WebP 截图'));
+                    return;
+                }
+                const rd = new FileReader();
+                rd.onerror = () => reject(new Error('读取图片失败'));
+                rd.onload = () => {
+                    const img = new Image();
+                    img.onerror = () => reject(new Error('解析图片失败'));
+                    img.onload = () => {
+                        const maxSide = 1440;
+                        let w = img.naturalWidth || img.width;
+                        let h = img.naturalHeight || img.height;
+                        if (w > maxSide || h > maxSide) {
+                            const s = maxSide / Math.max(w, h);
+                            w = Math.max(1, Math.round(w * s));
+                            h = Math.max(1, Math.round(h * s));
+                        }
+                        const cv = document.createElement('canvas');
+                        cv.width = w;
+                        cv.height = h;
+                        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+                        let dataUrl = cv.toDataURL('image/webp', 0.82);
+                        if (!dataUrl.startsWith('data:image/webp')) dataUrl = cv.toDataURL('image/jpeg', 0.84);
+                        resolve(dataUrl);
+                    };
+                    img.src = String(rd.result || '');
+                };
+                rd.readAsDataURL(file);
+            });
+            const renderTmShots = () => {
+                if (!fbShotsWrap) return;
+                fbShotsWrap.innerHTML = fbShots.map((url, idx) => `
+                    <span style="position:relative;display:inline-block;width:54px;height:40px;border:1px solid #cbd5e1;border-radius:4px;overflow:hidden;">
+                        <img src="${url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+                        <button type="button" data-rm-shot="${idx}" style="position:absolute;top:0;right:0;border:0;background:rgba(0,0,0,0.7);color:#fff;font-size:11px;line-height:14px;width:15px;height:15px;cursor:pointer;padding:0;">&times;</button>
+                    </span>
+                `).join('');
+                fbShotsWrap.querySelectorAll('[data-rm-shot]').forEach((b) => {
+                    b.addEventListener('click', () => {
+                        fbShots.splice(Number(b.dataset.rmShot), 1);
+                        renderTmShots();
+                    });
+                });
+            };
+            const addTmShotFiles = async (files) => {
+                for (const f of Array.from(files || [])) {
+                    if (fbShots.length >= 3) { showToast('最多附带 3 张截图', 'info'); break; }
+                    try {
+                        fbShots.push(await compressTmShot(f));
+                        renderTmShots();
+                    } catch (err) {
+                        showToast((err && err.message) || '截图处理失败', 'error');
+                    }
+                }
+            };
+            const pickBtn = workspaceEl.querySelector('#cfrecFbPickImgBtn');
+            if (pickBtn && fbFileIn) {
+                pickBtn.addEventListener('click', () => fbFileIn.click());
+                fbFileIn.addEventListener('change', () => {
+                    if (fbFileIn.files && fbFileIn.files.length) addTmShotFiles(fbFileIn.files);
+                    fbFileIn.value = '';
+                });
+            }
+            fbDrawer.addEventListener('paste', (e) => {
+                const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+                const imgs = items.filter((it) => it.kind === 'file' && /^image\//i.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+                if (imgs.length) {
+                    e.preventDefault();
+                    addTmShotFiles(imgs);
+                    showToast(`已粘贴 ${imgs.length} 张截图`, 'success');
+                }
+            });
             fbBtn.addEventListener('click', () => {
                 const open = !fbDrawer.classList.contains('open');
                 fbDrawer.classList.toggle('open', open);
@@ -4342,7 +4426,7 @@
                 const snap = {
                     client: {
                         source: 'tampermonkey',
-                        version: '6.2',
+                        version: '6.3',
                         url: window.location.href,
                         backend_url: getBackendUrl(),
                         captured_at: new Date().toISOString()
@@ -4377,7 +4461,8 @@
                     cf_handle: state.verifiedHandle || getActivePersonalHandle() || '',
                     client_source: 'tampermonkey',
                     page_url: window.location.href,
-                    snapshot: snap
+                    snapshot: snap,
+                    screenshots: fbShots.slice(0, 3)
                 }, Boolean(state.cloudToken));
                 subBtn.disabled = false;
                 subBtn.textContent = '提交反馈';
@@ -4386,9 +4471,12 @@
                     return;
                 }
                 if (msgEl) msgEl.value = '';
+                fbShots.length = 0;
+                renderTmShots();
                 fbDrawer.classList.remove('open');
                 fbBtn.classList.remove('active');
-                showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}）`, 'success');
+                const attHint = res.data.attachment_count ? `，含 ${res.data.attachment_count} 张截图` : '';
+                showToast(`感谢反馈！已记录（编号 ${res.data.feedback_id}${attHint}）`, 'success');
             });
         }
 
