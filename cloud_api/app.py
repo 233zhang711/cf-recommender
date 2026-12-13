@@ -2562,25 +2562,6 @@ def refresh_org_stats(
             if not is_public and my_role == "none":
                 raise HTTPException(status_code=403, detail="无权限刷新该私密组织")
 
-            # 防连点：成员 45 秒冷却，游客 10 分钟冷却（无缓存时放行）
-            cur.execute("SELECT payload_json, EXTRACT(EPOCH FROM refreshed_at)::BIGINT FROM org_stats_cache WHERE org_id = %s", (org_id,))
-            cached_row = cur.fetchone()
-            now_sec = int(time.time())
-            if cached_row and cached_row[1]:
-                age = now_sec - int(cached_row[1])
-                cooldown = 45 if my_role != "none" else 600
-                if age < cooldown:
-                    try:
-                        return {
-                            "ok": True,
-                            "cached": True,
-                            "cooldown_left": cooldown - age,
-                            "stats": json.loads(cached_row[0] or "{}"),
-                            "refreshed_at": int(cached_row[1]) * 1000,
-                        }
-                    except Exception:
-                        pass
-
             cur.execute(
                 """
                 SELECT account_id, cf_handle, role
@@ -2592,6 +2573,33 @@ def refresh_org_stats(
                 (org_id, ORG_MAX_MEMBERS),
             )
             members = [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
+
+            # 防连点：成员 45 秒冷却，游客 10 分钟冷却；但如果缓存里缺新入群成员，立即放行补拉
+            cur.execute("SELECT payload_json, EXTRACT(EPOCH FROM refreshed_at)::BIGINT FROM org_stats_cache WHERE org_id = %s", (org_id,))
+            cached_row = cur.fetchone()
+            now_sec = int(time.time())
+            if cached_row and cached_row[1]:
+                age = now_sec - int(cached_row[1])
+                cooldown = 45 if my_role != "none" else 600
+                if age < cooldown:
+                    try:
+                        parsed_cache = json.loads(cached_row[0] or "{}")
+                        cached_handles = {
+                            str(m.get("handle") or "").lower()
+                            for m in (parsed_cache.get("members") or [])
+                            if isinstance(m, dict)
+                        }
+                        all_covered = all(m[1].lower() in cached_handles for m in members)
+                        if all_covered:
+                            return {
+                                "ok": True,
+                                "cached": True,
+                                "cooldown_left": cooldown - age,
+                                "stats": parsed_cache,
+                                "refreshed_at": int(cached_row[1]) * 1000,
+                            }
+                    except Exception:
+                        pass
 
     if not members:
         return {"ok": True, "cached": False, "stats": {"members": [], "refreshed_at": int(time.time() * 1000)}, "refreshed_at": int(time.time() * 1000)}

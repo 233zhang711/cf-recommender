@@ -3553,7 +3553,14 @@
         state.activeOrg = { ...res.data, _inviteTokenFromUrl: inviteToken || '' };
         renderOrgsView();
 
-        if ((autoRefreshIfEmpty || !res.data.stats || !res.data.stats.members || !res.data.stats.members.length) && res.data.members && res.data.members.length > 0) {
+        const cachedHandles = new Set(
+            ((res.data.stats && Array.isArray(res.data.stats.members)) ? res.data.stats.members : [])
+                .map((m) => String(m.handle || '').toLowerCase())
+        );
+        const hasMissingMember = Array.isArray(res.data.members) && res.data.members.some(
+            (m) => !cachedHandles.has(String(m.cf_handle || '').toLowerCase())
+        );
+        if ((autoRefreshIfEmpty || hasMissingMember) && res.data.members && res.data.members.length > 0) {
             await refreshActiveOrgStats(true);
         }
     }
@@ -3602,11 +3609,14 @@
         const statList = (detail.stats && Array.isArray(detail.stats.members)) ? detail.stats.members : [];
         const statMap = new Map(statList.map((s) => [String(s.handle || '').toLowerCase(), s]));
         return rawMembers.map((m) => {
-            const s = statMap.get(String(m.cf_handle || '').toLowerCase()) || {};
+            const key = String(m.cf_handle || '').toLowerCase();
+            const hasStat = statMap.has(key);
+            const s = statMap.get(key) || {};
             return {
                 account_id: m.account_id,
                 handle: m.cf_handle,
                 role: m.role,
+                synced: hasStat,
                 rating: Number(s.rating) || 0,
                 maxRating: Number(s.maxRating) || 0,
                 avatar: s.avatar || '',
@@ -3863,7 +3873,11 @@
                 let c3Html = '';
                 let c4Html = '';
                 let c5Html = '';
-                if (state.orgSubTab === 'rating') {
+                if (!m.synced) {
+                    c3Html = `<div class="org-metric-main" style="color:var(--ink-3);font-size:12.5px">同步中...</div>`;
+                    c4Html = `<div class="org-metric-sub org-lb-hide-sm">待拉取</div>`;
+                    c5Html = `<div class="org-metric-sub org-lb-hide-sm">—</div>`;
+                } else if (state.orgSubTab === 'rating') {
                     c3Html = `<div class="org-metric-main" style="color:${getCfRatingColor(m.rating)}">${m.rating || '—'}</div>`;
                     c4Html = `<div class="org-metric-sub org-lb-hide-sm" style="color:${getCfRatingColor(m.maxRating)}">最高 ${m.maxRating || '—'}</div>`;
                     c5Html = `<div class="org-metric-sub org-lb-hide-sm">${m.total_solved.toLocaleString()} 题 · ${m.participated_contests} 场</div>`;
@@ -3899,7 +3913,7 @@
                                     <a href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener" style="text-decoration:none">${formatCfHandleHtml(m.handle, m.rating)}</a>
                                     ${m.role !== 'member' ? `<span class="role-pill ${escapeHtml(m.role)}">${ROLE_ZH[m.role]}</span>` : ''}
                                 </div>
-                                <div class="org-user-sub">${m.rating ? `Rating ${m.rating}` : 'unrated'}</div>
+                                <div class="org-user-sub">${!m.synced ? '等待同步战况' : (m.rating ? `Rating ${m.rating}` : 'unrated')}</div>
                             </div>
                         </div>
                         ${c3Html}
