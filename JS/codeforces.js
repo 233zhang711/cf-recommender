@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.2
+// @version      6.2.1
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
 // @match        https://codeforces.com/*
@@ -4157,6 +4157,7 @@
                         <option value="recommend">推荐不准</option>
                         <option value="ui">界面体验</option>
                         <option value="feature">功能建议</option>
+                        <option value="other">其他</option>
                     </select>
                 </div>
                 <textarea id="cfrecFbMessage" class="cfrec-input" rows="3" maxlength="2000" style="width:100%;resize:vertical;" placeholder="说说你遇到了什么问题或建议..."></textarea>
