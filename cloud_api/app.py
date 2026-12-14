@@ -568,13 +568,17 @@ def fetch_cf_api_json(endpoint: str, params: Dict[str, Any], timeout: int = 10) 
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "cf-recommender-cloud-api/1.1",
+            "User-Agent": "cf-recommender-cloud-api/1.2",
             "Accept": "application/json",
+            "Accept-Encoding": "gzip",
         },
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read()
+            if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw_bytes = gzip.decompress(raw_bytes)
+            raw = raw_bytes.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -761,6 +765,10 @@ def health():
     return {"status": "ok", "env": APP_ENV, "postgres": True, "redis": bool(pong)}
 
 
+AVATAR_CACHE_DIR = os.getenv("AVATAR_CACHE_DIR", "/tmp/cf_avatar_cache")
+AVATAR_CACHE_TTL_SEC = 24 * 3600
+
+
 @app.get("/api/v1/cf-avatar")
 def proxy_cf_avatar(url: str = ""):
     raw = url.strip()
@@ -769,6 +777,27 @@ def proxy_cf_avatar(url: str = ""):
     parsed = urllib.parse.urlparse(raw)
     if parsed.scheme not in ("http", "https") or parsed.netloc.lower() != "userpic.codeforces.org":
         raise HTTPException(status_code=400, detail="Only userpic.codeforces.org avatars are allowed")
+
+    key_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    bin_path = os.path.join(AVATAR_CACHE_DIR, f"{key_hash}.bin")
+    meta_path = os.path.join(AVATAR_CACHE_DIR, f"{key_hash}.meta")
+    try:
+        if os.path.exists(bin_path) and os.path.exists(meta_path):
+            age = time.time() - os.path.getmtime(bin_path)
+            if age < AVATAR_CACHE_TTL_SEC:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    cached_ctype = mf.read().strip() or "image/jpeg"
+                with open(bin_path, "rb") as bf:
+                    cached_data = bf.read()
+                if cached_data:
+                    return Response(
+                        content=cached_data,
+                        media_type=cached_ctype,
+                        headers={"Cache-Control": "public, max-age=86400", "X-Avatar-Cache": "HIT"},
+                    )
+    except Exception:
+        pass
+
     req = urllib.request.Request(
         raw,
         headers={"User-Agent": "cf-recommender-cloud-api/1.2", "Accept": "image/*"},
@@ -785,10 +814,22 @@ def proxy_cf_avatar(url: str = ""):
         raise
     except Exception:
         raise HTTPException(status_code=502, detail="Failed to fetch avatar")
+
+    try:
+        os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
+        tmp_bin = f"{bin_path}.{secrets.token_hex(4)}.tmp"
+        with open(tmp_bin, "wb") as bf:
+            bf.write(data)
+        os.replace(tmp_bin, bin_path)
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            mf.write(ctype)
+    except Exception:
+        pass
+
     return Response(
         content=data,
         media_type=ctype,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=86400", "X-Avatar-Cache": "MISS"},
     )
 
 

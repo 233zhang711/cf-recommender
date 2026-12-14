@@ -235,6 +235,7 @@
         attemptedSet: new Set(),
         cfInfoCache: new Map(),
         cfStatusCache: new Map(),
+        profileBundleCache: new Map(),
         challenge: null,
         challengeTimer: null,
         roomTimer: null,
@@ -304,7 +305,7 @@
         const u = state.activeUserInfo;
         if (u && u.handle) {
             pill.hidden = false;
-            pill.innerHTML = `<img src="${escapeHtml(normalizeAvatar(u.avatar))}" alt="">${formatCfHandleHtml(u.handle, u.rating)}<span class="num" style="color:var(--ink-3)">${u.rating || '—'}</span>`;
+            pill.innerHTML = `<img src="${escapeHtml(proxyAvatarUrl(u.avatar))}" alt="">${formatCfHandleHtml(u.handle, u.rating)}<span class="num" style="color:var(--ink-3)">${u.rating || '—'}</span>`;
         } else {
             pill.hidden = true;
         }
@@ -444,10 +445,29 @@
         return url;
     }
 
+    function proxyAvatarUrl(url) {
+        const clean = normalizeAvatar(url);
+        if (clean.startsWith(`${BASE_PREFIX}/api/v1/cf-avatar`)) return clean;
+        try {
+            const u = new URL(clean);
+            if (u.hostname.toLowerCase() === 'userpic.codeforces.org') {
+                return `${BASE_PREFIX}/api/v1/cf-avatar?url=${encodeURIComponent(clean)}`;
+            }
+        } catch (_) {}
+        return clean;
+    }
+
+    function isManualRatingInput(raw) {
+        const val = String(raw || '').trim();
+        if (!/^\d{3,4}$/.test(val)) return false;
+        const n = Number(val);
+        return n >= 800 && n <= 4000;
+    }
+
     function parseHandleOrRating(raw) {
         const val = String(raw || '').trim();
         if (!val) return { username: '', manualRating: 1100 };
-        if (/^\d{3,4}$/.test(val)) return { username: '', manualRating: Math.min(4000, Math.max(800, Number(val))) };
+        if (isManualRatingInput(val)) return { username: '', manualRating: Number(val) };
         return { username: val, manualRating: null };
     }
 
@@ -991,7 +1011,7 @@
 
     async function refreshCloudData(forcePull = false) {
         const now = Date.now();
-        if (!forcePull && now - state.lastCloudSyncMs < 2800) return;
+        if (!forcePull && now - state.lastCloudSyncMs < 30000) return;
         state.lastCloudSyncMs = now;
 
         if (!state.token) {
@@ -1143,7 +1163,7 @@
         $('personalHandleInput').value = val;
         if (!$('similarHandleInput').value) $('similarHandleInput').value = val;
         if (!$('profileHandleInput').value) $('profileHandleInput').value = val;
-        if ($('compareHandleA') && !$('compareHandleA').value && val && !/^\d+$/.test(val)) $('compareHandleA').value = val;
+        if ($('compareHandleA') && !$('compareHandleA').value && val && !isManualRatingInput(val)) $('compareHandleA').value = val;
     }
 
     async function renderAuthUI() {
@@ -1168,7 +1188,7 @@
             if (bellBtn) bellBtn.hidden = false;
             const info = await fetchCfUserInfo(h);
             if (info) {
-                avatarWrap.innerHTML = `<img src="${escapeHtml(info.avatar)}" alt="">`;
+                avatarWrap.innerHTML = `<img src="${escapeHtml(proxyAvatarUrl(info.avatar))}" alt="">`;
             }
             loadInbox();
         } else {
@@ -1266,7 +1286,7 @@
                 fbHtml = `
                     <div class="fb-pill">
                         ${ICONS.trophy}
-                        <img src="${escapeHtml(normalizeAvatar(fb.avatar))}" alt="">
+                        <img src="${escapeHtml(proxyAvatarUrl(fb.avatar))}" alt="">
                         <span>首杀 ${escapeHtml(fb.handle)}${others.length ? ` · 同过 ${others.map((o) => escapeHtml(o.handle)).join(', ')}` : ''}</span>
                     </div>
                 `;
@@ -1973,7 +1993,7 @@
         } else {
             rosterEl.innerHTML = state.teamMembers.map((m, idx) => `
                 <div class="mate-chip">
-                    <img src="${escapeHtml(normalizeAvatar(m.avatar))}" alt="">
+                    <img src="${escapeHtml(proxyAvatarUrl(m.avatar))}" alt="">
                     <a class="mate-name" href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${formatCfHandleHtml(m.handle, m.rating)}</a>
                     <span class="mate-rating num">${m.rating || '—'}</span>
                     <button class="mate-rm" data-idx="${idx}" type="button" aria-label="移除">&times;</button>
@@ -2040,7 +2060,7 @@
 
         let rating = 1400;
         let clientProfile = null;
-        if (handle && !/^\d+$/.test(handle)) {
+        if (handle && !isManualRatingInput(handle)) {
             const [uInfo, cfProf] = await Promise.all([fetchCfUserInfo(handle), fetchCfClientProfile(handle)]);
             if (uInfo && uInfo.rating > 0) rating = uInfo.rating;
             if (cfProf) {
@@ -2052,7 +2072,7 @@
 
         const payload = {
             problem_id: pid,
-            username: /^\d+$/.test(handle) ? '' : handle,
+            username: isManualRatingInput(handle) ? '' : handle,
             rating,
             count: Number($('similarCountSelect').value) || 8,
             exclude_ids: state.skips.slice(-200),
@@ -2684,7 +2704,7 @@
                             <div class="donk-avatar-center">
                                 <div class="donk-bg-badge">${escapeHtml(tier.short)}</div>
                                 <div class="donk-avatar-ring">
-                                    <img src="${escapeHtml(normalizeAvatar(data.avatar))}" alt="${escapeHtml(data.username || '')}">
+                                    <img src="${escapeHtml(proxyAvatarUrl(data.avatar))}" alt="${escapeHtml(data.username || '')}">
                                 </div>
                                 <span class="donk-tier-pill" style="color:${tier.color};border:1px solid ${tier.color}">${tier.name} · ${rating}</span>
                                 <div class="donk-best-note">${bestNoteText}</div>
@@ -2809,65 +2829,57 @@
 
     async function fetchProfileDiagnosis() {
         const handle = ($('profileHandleInput').value || state.handleInput || '').trim();
-        if (!handle || /^\d+$/.test(handle)) { showToast('请输入有效的 Codeforces 用户名', 'error'); return; }
+        if (!handle) { showToast('请输入有效的 Codeforces 用户名', 'error'); return; }
         const btn = $('btnFetchProfile');
         btn.disabled = true;
         renderSkeleton($('profileContent'), 5);
 
-        const infoRes = await fetchCfUserInfoDetailed(handle);
-        if (infoRes.status === 'not_found') {
-            btn.disabled = false;
-            $('profileContent').innerHTML = `<div class="empty-card"><h3>未找到 Codeforces 用户「${escapeHtml(handle)}」</h3><p>请检查用户名拼写是否正确，仅支持查询真实存在的 Codeforces 账号。</p></div>`;
-            showToast(`未找到 CF 用户 ${handle}`, 'error');
-            return;
-        }
-        if (infoRes.status !== 'ok' || !infoRes.profile) {
-            btn.disabled = false;
-            $('profileContent').innerHTML = `<div class="empty-card"><h3>暂时无法连接 Codeforces</h3><p>未能校验用户「${escapeHtml(handle)}」，请稍后重试。</p></div>`;
-            showToast('连接 Codeforces 失败，请稍后重试', 'error');
-            return;
-        }
-
-        const uInfo = infoRes.profile;
-        const [cfProf] = await Promise.all([
-            fetchCfClientProfile(uInfo.handle),
+        const [bundle] = await Promise.all([
+            fetchSingleProfileBundle(handle),
             loadTierBenchmarks(false),
         ]);
-        const rating = uInfo.rating > 0 ? uInfo.rating : 1200;
-        const payload = { username: uInfo.handle, rating };
-        if (cfProf) payload.client_profile = cfProf.profile;
-
-        const res = await apiRecommend('Profile', payload);
         btn.disabled = false;
 
-        if (!res.ok || !res.data || !Array.isArray(res.data.tags)) {
-            $('profileContent').innerHTML = `<div class="empty-card"><h3>分析失败</h3><p>请稍后重试。</p></div>`;
+        if (!bundle.ok) {
+            if (bundle.reason === 'not_found') {
+                $('profileContent').innerHTML = `<div class="empty-card"><h3>未找到 Codeforces 用户「${escapeHtml(handle)}」</h3><p>请检查用户名拼写是否正确，仅支持查询真实存在的 Codeforces 账号。</p></div>`;
+                showToast(`未找到 CF 用户 ${handle}`, 'error');
+            } else if (bundle.reason === 'network') {
+                $('profileContent').innerHTML = `<div class="empty-card"><h3>暂时无法连接 Codeforces</h3><p>未能校验用户「${escapeHtml(handle)}」，请稍后重试。</p></div>`;
+                showToast('连接 Codeforces 失败，请稍后重试', 'error');
+            } else {
+                $('profileContent').innerHTML = `<div class="empty-card"><h3>分析失败</h3><p>请稍后重试。</p></div>`;
+            }
             return;
         }
-        state.profileHandle = uInfo.handle;
-        state.profileData = {
-            ...res.data,
-            username: uInfo.handle,
-            avatar: uInfo.avatar || '',
-            rank: uInfo.rank || 'unrated',
-            rating: uInfo.rating > 0 ? uInfo.rating : rating,
-        };
-        state.activeUserInfo = { handle: uInfo.handle, rating: uInfo.rating, avatar: uInfo.avatar };
+        const prof = bundle.profile;
+        state.profileHandle = prof.username;
+        state.profileData = prof;
+        state.activeUserInfo = { handle: prof.username, rating: prof.rating, avatar: prof.avatar };
         renderActiveUserPill();
         saveSessionState();
         renderProfileData(state.profileData, true);
     }
 
     // ==================== 1v1 实力对比（统一绝对 ELO 标尺双人黑金战报） ====================
-    async function fetchSingleProfileBundle(rawHandle) {
+    async function fetchSingleProfileBundle(rawHandle, forceRefresh = false) {
         const handle = String(rawHandle || '').trim();
-        if (!handle || /^\d+$/.test(handle)) return { ok: false, reason: 'invalid', handle };
-        const infoRes = await fetchCfUserInfoDetailed(handle);
+        if (!handle) return { ok: false, reason: 'invalid', handle };
+        const cacheKey = handle.toLowerCase();
+        const cached = state.profileBundleCache.get(cacheKey);
+        if (!forceRefresh && cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+            return { ok: true, profile: cached.profile };
+        }
+
+        // 并行拉取 user.info 与 user.status，节省一整轮 CF 往返耗时（同时支持纯数字 CF 用户名如 1838641320）
+        const [infoRes, cfProf] = await Promise.all([
+            fetchCfUserInfoDetailed(handle),
+            fetchCfClientProfile(handle, forceRefresh),
+        ]);
         if (infoRes.status === 'not_found') return { ok: false, reason: 'not_found', handle };
         if (infoRes.status !== 'ok' || !infoRes.profile) return { ok: false, reason: 'network', handle };
 
         const uInfo = infoRes.profile;
-        const cfProf = await fetchCfClientProfile(uInfo.handle);
         const rating = uInfo.rating > 0 ? uInfo.rating : 1200;
         const payload = { username: uInfo.handle, rating };
         if (cfProf) payload.client_profile = cfProf.profile;
@@ -2876,16 +2888,17 @@
         if (!res.ok || !res.data || !Array.isArray(res.data.tags)) {
             return { ok: false, reason: 'backend', handle: uInfo.handle };
         }
-        return {
-            ok: true,
-            profile: {
-                ...res.data,
-                username: uInfo.handle,
-                avatar: uInfo.avatar || '',
-                rank: uInfo.rank || 'unrated',
-                rating: uInfo.rating > 0 ? uInfo.rating : rating,
-            },
+        const profile = {
+            ...res.data,
+            username: uInfo.handle,
+            avatar: uInfo.avatar || '',
+            rank: uInfo.rank || 'unrated',
+            rating: uInfo.rating > 0 ? uInfo.rating : rating,
         };
+        const entry = { profile, ts: Date.now() };
+        state.profileBundleCache.set(cacheKey, entry);
+        state.profileBundleCache.set(uInfo.handle.toLowerCase(), entry);
+        return { ok: true, profile };
     }
 
     function renderCompareEmpty() {
@@ -3327,7 +3340,7 @@
                 <div class="vs-poster">
                     <div class="vs-head-grid">
                         <div class="vs-fighter left">
-                            <div class="vs-av-ring gold"><img src="${escapeHtml(normalizeAvatar(dataA.avatar))}" alt="${escapeHtml(dataA.username)}"></div>
+                            <div class="vs-av-ring gold"><img src="${escapeHtml(proxyAvatarUrl(dataA.avatar))}" alt="${escapeHtml(dataA.username)}"></div>
                             <div class="vs-f-info">
                                 <div class="vs-f-handle gold">${escapeHtml(dataA.username)}</div>
                                 <div class="vs-f-meta">
@@ -3348,7 +3361,7 @@
                         </div>
 
                         <div class="vs-fighter right">
-                            <div class="vs-av-ring cyan"><img src="${escapeHtml(normalizeAvatar(dataB.avatar))}" alt="${escapeHtml(dataB.username)}"></div>
+                            <div class="vs-av-ring cyan"><img src="${escapeHtml(proxyAvatarUrl(dataB.avatar))}" alt="${escapeHtml(dataB.username)}"></div>
                             <div class="vs-f-info">
                                 <div class="vs-f-handle cyan">${escapeHtml(dataB.username)}</div>
                                 <div class="vs-f-meta">
@@ -4015,7 +4028,7 @@
                             return `
                                 <div class="org-member-line">
                                     <div class="org-user-cell">
-                                        <img src="${escapeHtml(normalizeAvatar(m.avatar))}" alt="">
+                                        <img src="${escapeHtml(proxyAvatarUrl(m.avatar))}" alt="">
                                         <div class="org-user-meta">
                                             <div class="org-user-name">
                                                 ${formatCfHandleHtml(m.handle, m.rating)}
@@ -4128,7 +4141,7 @@
                     <div class="org-lb-row">
                         <div class="org-rank-num ${rankCls}">#${idx + 1}</div>
                         <div class="org-user-cell">
-                            <img src="${escapeHtml(normalizeAvatar(m.avatar))}" alt="">
+                            <img src="${escapeHtml(proxyAvatarUrl(m.avatar))}" alt="">
                             <div class="org-user-meta">
                                 <div class="org-user-name">
                                     <a href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener" style="text-decoration:none">${formatCfHandleHtml(m.handle, m.rating)}</a>
@@ -4855,7 +4868,7 @@
         box.hidden = false;
         listEl.innerHTML = list.map((item, idx) => {
             const av = item.avatar
-                ? `<img class="trusted-avatar" src="${escapeHtml(normalizeAvatar(item.avatar))}" alt="">`
+                ? `<img class="trusted-avatar" src="${escapeHtml(proxyAvatarUrl(item.avatar))}" alt="">`
                 : `<span class="trusted-avatar">${escapeHtml(item.handle.slice(0, 2).toUpperCase())}</span>`;
             return `
                 <div class="trusted-item" data-td-idx="${idx}">
@@ -5386,7 +5399,7 @@
         renderFeedbackShots();
         if (!$('fbContactInput').value) {
             const h = (state.account && state.account.verified_handle) || state.handleInput || '';
-            if (h && !/^\d+$/.test(h)) $('fbContactInput').value = h;
+            if (h && !isManualRatingInput(h)) $('fbContactInput').value = h;
         }
         const snap = collectDiagnosticSnapshot();
         $('fbSnapshotPreview').textContent = JSON.stringify(snap, null, 2);
@@ -5598,7 +5611,7 @@
                 const cachedInfo = mr.handle ? state.cfInfoCache.get(mr.handle.toLowerCase()) : null;
                 const resolvedAvatar = mr.avatar || (cachedInfo && cachedInfo.data && cachedInfo.data.avatar) || '';
                 const avHtml = resolvedAvatar
-                    ? `<img class="duel-my-av" id="duelMyAvEl" src="${escapeHtml(normalizeAvatar(resolvedAvatar))}" alt="">`
+                    ? `<img class="duel-my-av" id="duelMyAvEl" src="${escapeHtml(proxyAvatarUrl(resolvedAvatar))}" alt="">`
                     : `<span class="duel-my-av" id="duelMyAvEl">${escapeHtml((mr.handle || 'CF').slice(0, 2).toUpperCase())}</span>`;
                 const streakTxt = mr.streak > 0 ? `🔥 ${mr.streak} 连胜` : (mr.streak < 0 ? `${Math.abs(mr.streak)} 连败` : '—');
                 const tierColor = (mr.tier && mr.tier.color) || '#2dd4bf';
@@ -5638,7 +5651,7 @@
                             const img = document.createElement('img');
                             img.className = 'duel-my-av';
                             img.id = 'duelMyAvEl';
-                            img.src = normalizeAvatar(info.avatar);
+                            img.src = proxyAvatarUrl(info.avatar);
                             img.alt = '';
                             slot.replaceWith(img);
                         }
@@ -5732,7 +5745,7 @@
                     ${lb.map((p) => {
                         const isMe = myH && p.handle.toLowerCase() === myH;
                         const av = p.avatar
-                            ? `<img class="trusted-avatar" src="${escapeHtml(normalizeAvatar(p.avatar))}" alt="">`
+                            ? `<img class="trusted-avatar" src="${escapeHtml(proxyAvatarUrl(p.avatar))}" alt="">`
                             : `<span class="trusted-avatar">${escapeHtml(p.handle.slice(0, 2).toUpperCase())}</span>`;
                         const stBadge = p.streak >= 2 ? `<span style="margin-left:6px;font-size:11px;color:#f59e0b">🔥${p.streak}连胜</span>` : '';
                         return `
@@ -5979,7 +5992,7 @@
         const renderFighter = (f, side) => {
             const hasUser = Boolean(f && f.handle);
             const av = hasUser && f.avatar
-                ? `<img class="duel-fighter-av" src="${escapeHtml(normalizeAvatar(f.avatar))}" alt="">`
+                ? `<img class="duel-fighter-av" src="${escapeHtml(proxyAvatarUrl(f.avatar))}" alt="">`
                 : `<span class="duel-fighter-av">${hasUser ? escapeHtml(f.handle.slice(0, 2).toUpperCase()) : '?'}</span>`;
             const deltaHtml = (d.status === 'finished' && d.elo_settled && f.elo_delta !== 0)
                 ? `<span class="duel-elo-delta ${f.elo_delta > 0 ? 'pos' : 'neg'} num" style="margin-left:4px">${f.elo_delta > 0 ? `+${f.elo_delta}` : f.elo_delta}</span>`
