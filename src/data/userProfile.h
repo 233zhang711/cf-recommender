@@ -41,8 +41,6 @@ struct UserProfile {
     std::unordered_map<std::string, int> attempted_tag_counts;    // 按去重尝试题数统计（不再按提交次数误算）
     std::unordered_map<std::string, int> failed_only_tag_counts;  // 尝试过但至今未 AC 的题目数（卡壳信号）
     std::unordered_map<std::string, int> recent_tag_counts;       // 近 30 天内 AC 分布
-    std::unordered_map<std::string, std::vector<int>> tag_solved_ratings;  // 各 tag 已 AC 题目的 rating 列表
-    std::unordered_map<std::string, std::vector<int>> tag_failed_ratings;  // 各 tag 尝试未 AC 题目的 rating 列表
     std::unordered_map<std::string, std::vector<RatedObs>> tag_solved_obs; // 带时间衰减权重的正观测
     std::unordered_map<std::string, std::vector<RatedObs>> tag_failed_obs; // 带时间衰减权重的负观测
     std::time_t updated_at = 0;
@@ -93,7 +91,7 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
 // 线程安全的用户做题记录有界 LRU + Singleflight 缓存（防 OOM 与并发缓存击穿）
 class UserProfileCache {
 public:
-    static constexpr size_t kDefaultMaxEntries = 3000;
+    static constexpr size_t kDefaultMaxEntries = 500;
 
     static UserProfileCache& Instance() {
         static UserProfileCache instance;
@@ -105,6 +103,10 @@ public:
 
     // 写入前端分流上报的用户画像摘要，避免服务端重复请求 CF API
     void PutExternalProfile(const std::string& handle, std::shared_ptr<UserProfile> profile);
+
+    // 定期清理已超过 3*TTL 的过期画像并归还空闲堆内存，防止长驻进程 RSS 持续膨胀
+    size_t SweepExpired();
+    static void SweepExpiredStatic() { Instance().SweepExpired(); }
 
 private:
     UserProfileCache() = default;
@@ -122,6 +124,7 @@ private:
     };
 
     void InsertLocked(const std::string& cache_key, std::shared_ptr<UserProfile> profile);
+    size_t EvictExpiredLocked(std::time_t now);
     std::shared_ptr<UserProfile> FetchFromCodeforces(const std::string& handle);
 
     std::mutex mutex_;

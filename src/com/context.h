@@ -76,6 +76,8 @@ public:
     std::unordered_map<size_t, double> sim_scores;        // 相似题召回分
     std::unordered_map<size_t, std::string> sim_seed_id;  // 触发该候选的最强种子题 ID
     std::unordered_set<std::string> excluded_problem_ids;
+    std::unordered_set<std::string> bookmark_problem_ids;         // 站内待补收藏题（在匹配区间内温和提权提醒）
+    std::unordered_map<std::string, int> skipped_tag_counts;      // 站内跳过行为统计（高频跳过题型温和降权）
     std::unordered_set<std::string> excluded_exact_titles;
     std::unordered_map<std::string, int> solved_base_title_max_rating;
     std::unordered_map<std::string, double> tag_abilities;          // 分 tag IRT 估算能力 theta_{u,t}

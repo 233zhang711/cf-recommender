@@ -64,10 +64,22 @@ public:
                 cf_timeout_ms_ = timeout;
             }
         }
+        if (doc.HasMember("cf_problemset_timeout_ms") && doc["cf_problemset_timeout_ms"].IsInt()) {
+            int ptimeout = doc["cf_problemset_timeout_ms"].GetInt();
+            if (ptimeout >= 5000) {
+                cf_problemset_timeout_ms_ = ptimeout;
+            }
+        }
         if (doc.HasMember("user_cache_ttl_sec") && doc["user_cache_ttl_sec"].IsInt()) {
             int ttl = doc["user_cache_ttl_sec"].GetInt();
             if (ttl >= 0) {
                 user_cache_ttl_sec_ = ttl;
+            }
+        }
+        if (doc.HasMember("user_cache_max_entries") && doc["user_cache_max_entries"].IsInt()) {
+            int cap = doc["user_cache_max_entries"].GetInt();
+            if (cap >= 50 && cap <= 5000) {
+                user_cache_max_entries_ = static_cast<size_t>(cap);
             }
         }
         if (doc.HasMember("redis_ip_port") && doc["redis_ip_port"].IsString()) {
@@ -87,7 +99,9 @@ public:
     int refresh_interval_ms() const { return refresh_interval_ms_; }
     const std::string& cf_api_host() const { return cf_api_host_; }
     int cf_timeout_ms() const { return cf_timeout_ms_; }
+    int cf_problemset_timeout_ms() const { return cf_problemset_timeout_ms_; }
     int user_cache_ttl_sec() const { return user_cache_ttl_sec_; }
+    size_t user_cache_max_entries() const { return user_cache_max_entries_; }
     const std::string& redis_ip_port() const { return redis_ip_port_; }
 
     void set_cache_file_path(const std::string& path) { cache_file_path_ = path; }
@@ -105,7 +119,9 @@ private:
     int refresh_interval_ms_ = 7200000;  // 2 hours
     std::string cf_api_host_ = "https://codeforces.com";
     int cf_timeout_ms_ = 10000;
+    int cf_problemset_timeout_ms_ = 25000;
     int user_cache_ttl_sec_ = 300;       // 5 minutes
+    size_t user_cache_max_entries_ = 500;
     std::string redis_ip_port_;
 };
 

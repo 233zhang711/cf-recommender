@@ -22,9 +22,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Syntax & unit test gate
+        run: |
+          python3 -m py_compile cloud_api/*.py
+          python3 -m unittest -v cloud_api/tests/test_core_hardening.py
+
       - name: Package release archive
         run: |
-          tar -czf /tmp/cfrec_staging.tar.gz web JS/codeforces.js cloud_api/app.py
+          tar --exclude='cloud_api/__pycache__' --exclude='cloud_api/.venv' --exclude='cloud_api/tests' \
+            -czf /tmp/cfrec_staging.tar.gz web JS/codeforces.js cloud_api/*.py
 
       - name: Setup SSH key
         env:

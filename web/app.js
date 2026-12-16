@@ -220,6 +220,7 @@
         activeDuel: null,
         duelPollTimer: null,
         duelClockTimer: null,
+        duelEventSource: null,
         duelPendingAcceptCode: '',
         duelCreateCount: 4,
         duelCreateDur: 45,
@@ -1424,6 +1425,7 @@
             state.attemptedSet = new Set();
         }
 
+        const bookmarkIds = Object.keys(state.bookmarks || {}).slice(0, 80);
         const payload = {
             username,
             rating,
@@ -1433,6 +1435,8 @@
             exclude_interactive: state.excludeInteractive,
             tags: Array.from(state.selectedTags),
             exclude_ids: state.skips.slice(-200),
+            skipped_ids: state.skips.slice(-120),
+            bookmark_ids: bookmarkIds,
         };
         if (clientProfile) payload.client_profile = clientProfile;
 
@@ -5457,6 +5461,10 @@
     function stopDuelTimers() {
         if (state.duelPollTimer) { clearInterval(state.duelPollTimer); state.duelPollTimer = null; }
         if (state.duelClockTimer) { clearInterval(state.duelClockTimer); state.duelClockTimer = null; }
+        if (state.duelEventSource) {
+            try { state.duelEventSource.close(); } catch (_) {}
+            state.duelEventSource = null;
+        }
     }
 
     function formatElapsedMMSS(sec) {
@@ -5536,10 +5544,48 @@
         }
     }
 
+    function connectDuelSSE(code) {
+        if (typeof EventSource === 'undefined' || !code) return;
+        if (state.duelEventSource) {
+            try { state.duelEventSource.close(); } catch (_) {}
+            state.duelEventSource = null;
+        }
+        try {
+            const url = `${BASE_PREFIX}/api/v1/duels/${encodeURIComponent(code)}/stream`;
+            const es = new EventSource(url);
+            state.duelEventSource = es;
+            es.addEventListener('duel', (evt) => {
+                if (!evt || !evt.data || state.tab !== 'duel' || !state.activeDuel) return;
+                if ((state.activeDuel.code || '').toUpperCase() !== code.toUpperCase()) return;
+                try {
+                    const next = JSON.parse(evt.data);
+                    if (!next || !next.code) return;
+                    const prevStatus = state.activeDuel.status;
+                    state.activeDuel = next;
+                    renderDuelRoom();
+                    if (next.status !== prevStatus) {
+                        if (next.status === 'running') {
+                            startDuelTimers();
+                            showToast(`🔥 ${next.opponent.handle} 已应战，比赛开始！`, 'success');
+                        } else if (next.status === 'finished' || next.status === 'cancelled' || next.status === 'declined') {
+                            stopDuelTimers();
+                        }
+                    }
+                } catch (_) {}
+            });
+            es.onerror = () => {
+                // 静默降级至保底轮询，浏览器原生 EventSource 会自动退避重连
+            };
+        } catch (_) {}
+    }
+
     function startDuelTimers() {
         stopDuelTimers();
         const d = state.activeDuel;
         if (!d) return;
+        if (d.status === 'running' || d.status === 'pending') {
+            connectDuelSSE(d.code);
+        }
         if (d.status === 'running') {
             const updateClock = () => {
                 const el = $('duelLiveClock');
@@ -5553,13 +5599,14 @@
             };
             updateClock();
             state.duelClockTimer = setInterval(updateClock, 1000);
+            // 有 SSE 实时推送承接油猴秒级回传，浏览器端探测周期拉宽至 12s，降低无效请求
             state.duelPollTimer = setInterval(() => {
                 if (state.tab === 'duel' && state.activeDuel && state.activeDuel.status === 'running') {
                     probeDuelFromBrowser();
                 }
-            }, 8500);
+            }, 12000);
         } else if (d.status === 'pending') {
-            // 等待对方接受时每 5 秒检查一次状态，对方一应战立刻开打！
+            // 有 SSE 实时承接应战推送，兜底轮询放宽至 12s
             state.duelPollTimer = setInterval(async () => {
                 if (state.tab !== 'duel' || !state.activeDuel || state.activeDuel.status !== 'pending') return;
                 const res = await apiCloud('GET', `/duels/${encodeURIComponent(state.activeDuel.code)}`, null, false);
@@ -5574,7 +5621,7 @@
                         }
                     }
                 }
-            }, 5000);
+            }, 12000);
         }
     }
 

@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -9,6 +10,7 @@ import random
 import re
 import secrets
 import string
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -21,8 +23,17 @@ import psycopg
 import redis
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+
+_CLOUD_API_DIR = os.path.dirname(os.path.abspath(__file__))
+if _CLOUD_API_DIR not in sys.path:
+    sys.path.insert(0, _CLOUD_API_DIR)
+
+from cf_gateway import acquire_cf_api_slot
+from db import close_pool, get_db as _pooled_get_db, get_db_tx as _pooled_get_db_tx, pool_stats
+from duel_events import iter_duel_sse_events, publish_duel_update
+from security import enforce_rate_limit, get_client_ip, parse_cors_origins, resolve_api_key_secret
 
 APP_ENV = (os.getenv("APP_ENV", "prod") or "prod").strip().lower()
 DATABASE_URL = os.getenv("DATABASE_URL", "")
@@ -40,7 +51,7 @@ CHALLENGE_TTL_SECONDS = 300
 TEMP_SESSION_HOURS = 4
 ALLOWED_LONG_TTL_DAYS = (0, 7, 30, 90)
 TRUSTED_DEVICE_DAYS = 180
-API_KEY_ENC_SECRET = os.getenv("API_KEY_ENC_SECRET", "") or DATABASE_URL or "cf-recommender-local-dev-secret"
+API_KEY_ENC_SECRET = resolve_api_key_secret(DATABASE_URL)
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 排除易混淆字符 0/O/1/I
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 CLASSIC_CE_PROBLEMS = [
@@ -55,9 +66,11 @@ redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_tim
 
 
 def get_db():
-    if not DATABASE_URL:
-        raise HTTPException(status_code=500, detail="DATABASE_URL not configured")
-    return psycopg.connect(DATABASE_URL, autocommit=True)
+    return _pooled_get_db(DATABASE_URL)
+
+
+def get_db_tx():
+    return _pooled_get_db_tx(DATABASE_URL)
 
 
 def hash_token(raw_token: str) -> str:
@@ -563,6 +576,7 @@ def issue_trusted_device(cur, account_id: str, device_label: str = "web") -> str
 
 
 def fetch_cf_api_json(endpoint: str, params: Dict[str, Any], timeout: int = 10) -> Dict[str, Any]:
+    acquire_cf_api_slot(redis_client)
     qs = urllib.parse.urlencode(params)
     url = f"https://codeforces.com/api/{endpoint}?{qs}"
     req = urllib.request.Request(
@@ -644,12 +658,15 @@ def pick_ce_challenge_problem(submissions: List[Dict[str, Any]]) -> Tuple[int, s
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_schema()
-    yield
+    try:
+        yield
+    finally:
+        close_pool()
 
 
 app = FastAPI(
     title="cf-recommender Cloud API",
-    version="1.1.0",
+    version="1.2.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -658,7 +675,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=parse_cors_origins(),
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-Admin-Key"],
 )
@@ -762,7 +779,13 @@ def health():
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
     pong = redis_client.ping()
-    return {"status": "ok", "env": APP_ENV, "postgres": True, "redis": bool(pong)}
+    return {
+        "status": "ok",
+        "env": APP_ENV,
+        "postgres": True,
+        "redis": bool(pong),
+        "db_pool": pool_stats(),
+    }
 
 
 AVATAR_CACHE_DIR = os.getenv("AVATAR_CACHE_DIR", "/tmp/cf_avatar_cache")
@@ -1035,8 +1058,16 @@ class AuthLoginKeyReq(BaseModel):
 
 
 @app.post("/api/v1/auth/login-key")
-def auth_login_key(req: AuthLoginKeyReq):
+def auth_login_key(req: AuthLoginKeyReq, request: Request):
     """使用账号专属 API Key (cfk_...) 或有效设备密钥登录，签发独立会话 Token。"""
+    enforce_rate_limit(
+        redis_client,
+        "auth_login_key",
+        get_client_ip(request),
+        limit=15,
+        window_sec=300,
+        detail="密钥登录尝试过于频繁，请 5 分钟后再试",
+    )
     raw_key = req.key.strip().strip('"').strip("'")
     with get_db() as conn:
         with conn.cursor() as cur:
@@ -1267,7 +1298,15 @@ def auth_logout(
 
 # ==================== Codeforces CE 无密码归属认证 ====================
 @app.post("/api/v1/auth/cf/challenge")
-def cf_auth_challenge(req: CfChallengeReq):
+def cf_auth_challenge(req: CfChallengeReq, request: Request):
+    enforce_rate_limit(
+        redis_client,
+        "cf_auth_challenge",
+        get_client_ip(request),
+        limit=12,
+        window_sec=600,
+        detail="发起验证过于频繁，请稍后再试",
+    )
     raw_handle = req.handle.strip()
     if not HANDLE_RE.match(raw_handle):
         raise HTTPException(status_code=400, detail="请输入有效的 Codeforces 用户名")
@@ -1801,7 +1840,15 @@ def get_room(code: str):
 
 
 @app.post("/api/v1/rooms/{code}/start")
-def start_room_timer(code: str, req: RoomStartReq):
+def start_room_timer(code: str, req: RoomStartReq, request: Request):
+    enforce_rate_limit(
+        redis_client,
+        "room_start",
+        f"{get_client_ip(request)}:{code.strip().upper()}",
+        limit=8,
+        window_sec=300,
+        detail="操作过于频繁，请稍后再试",
+    )
     clean = code.strip().upper()
     key = f"cf:room:{clean}"
     raw = redis_client.get(key)
@@ -2244,6 +2291,7 @@ def _fetch_cf_json_gzip(endpoint: str, params: Dict[str, Any], timeout: int = 16
     qs = urllib.parse.urlencode(params)
     url = f"https://codeforces.com/api/{endpoint}?{qs}"
     for attempt in range(2):
+        acquire_cf_api_slot(redis_client)
         req = urllib.request.Request(
             url,
             headers={
@@ -4174,71 +4222,75 @@ def _poll_and_update_duel(
     time_up = now_sec >= deadline_sec
     should_finish = both_ak or time_up
 
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE duels
-                SET standings_json = %s,
-                    creator_solved = %s,
-                    creator_penalty = %s,
-                    opponent_solved = %s,
-                    opponent_penalty = %s,
-                    last_polled_at = NOW()
-                WHERE id = %s AND status = 'running'
-                """,
-                (json.dumps(standings_obj, ensure_ascii=False), c_solved, c_pen, o_solved, o_pen, duel_id),
+    # 使用完整 ACID 事务保证 standings、duels.elo_settled、duel_ratings 与通知原子提交
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            """
+            UPDATE duels
+            SET standings_json = %s,
+                creator_solved = %s,
+                creator_penalty = %s,
+                opponent_solved = %s,
+                opponent_penalty = %s,
+                last_polled_at = NOW()
+            WHERE id = %s AND status = 'running'
+            """,
+            (json.dumps(standings_obj, ensure_ascii=False), c_solved, c_pen, o_solved, o_pen, duel_id),
+        )
+        updated_running = (cur.rowcount or 0) > 0
+
+        if should_finish and updated_running:
+            if c_solved != o_solved:
+                winner = "creator" if c_solved > o_solved else "opponent"
+            elif c_pen != o_pen:
+                winner = "creator" if c_pen < o_pen else "opponent"
+            elif c_last_ac != o_last_ac:
+                winner = "creator" if c_last_ac < o_last_ac else "opponent"
+            else:
+                winner = "draw"
+            reason = "completed" if both_ak else "time_up"
+            elo_res = _settle_duel_elo_locked(
+                cur,
+                duel_id,
+                c_handle,
+                row[6] or "",
+                int(row[7] or 0),
+                o_handle,
+                row[11] or "",
+                int(row[12] or 0),
+                winner,
+                reason,
+                c_solved,
+                o_solved,
+                problem_count=p_count,
+                rating_max=int(row[17] or 2000),
+                problems=problems,
+                standings=standings_obj,
             )
-
-            if should_finish:
-                if c_solved != o_solved:
-                    winner = "creator" if c_solved > o_solved else "opponent"
-                elif c_pen != o_pen:
-                    winner = "creator" if c_pen < o_pen else "opponent"
-                elif c_last_ac != o_last_ac:
-                    winner = "creator" if c_last_ac < o_last_ac else "opponent"
-                else:
-                    winner = "draw"
-                reason = "completed" if both_ak else "time_up"
-                elo_res = _settle_duel_elo_locked(
+            score_txt = f"{c_handle} {c_solved}题({c_pen}分) vs {o_handle} {o_solved}题({o_pen}分)"
+            win_label = "平局" if winner == "draw" else f"{c_handle if winner == 'creator' else o_handle} 获胜"
+            for target_hl, d_elo, perf_v in (
+                (c_handle.lower(), elo_res["creator_elo_after"] - elo_res["creator_elo_before"], elo_res.get("creator_perf", 0)),
+                (o_handle.lower(), elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"], elo_res.get("opponent_perf", 0)),
+            ):
+                sign = f"+{d_elo}" if d_elo > 0 else str(d_elo)
+                perf_txt = f" · Perf {perf_v}" if perf_v > 0 else ""
+                _push_user_notice(
                     cur,
-                    duel_id,
-                    c_handle,
-                    row[6] or "",
-                    int(row[7] or 0),
-                    o_handle,
-                    row[11] or "",
-                    int(row[12] or 0),
-                    winner,
-                    reason,
-                    c_solved,
-                    o_solved,
-                    problem_count=p_count,
-                    rating_max=int(row[17] or 2000),
-                    problems=problems,
-                    standings=standings_obj,
+                    target_hl,
+                    "duel_finished",
+                    f"⚔️ 对战结算：{win_label}",
+                    f"{score_txt} · Duel Rating {sign}{perf_txt}",
+                    {"duel_code": clean},
                 )
-                score_txt = f"{c_handle} {c_solved}题({c_pen}分) vs {o_handle} {o_solved}题({o_pen}分)"
-                win_label = "平局" if winner == "draw" else f"{c_handle if winner == 'creator' else o_handle} 获胜"
-                for target_hl, d_elo, perf_v in (
-                    (c_handle.lower(), elo_res["creator_elo_after"] - elo_res["creator_elo_before"], elo_res.get("creator_perf", 0)),
-                    (o_handle.lower(), elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"], elo_res.get("opponent_perf", 0)),
-                ):
-                    sign = f"+{d_elo}" if d_elo > 0 else str(d_elo)
-                    perf_txt = f" · Perf {perf_v}" if perf_v > 0 else ""
-                    _push_user_notice(
-                        cur,
-                        target_hl,
-                        "duel_finished",
-                        f"⚔️ 对战结算：{win_label}",
-                        f"{score_txt} · Duel Rating {sign}{perf_txt}",
-                        {"duel_code": clean},
-                    )
 
-            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
-            updated = cur.fetchone()
-            h2h = _compute_h2h(cur, c_handle, o_handle)
-            return _fix_serialize_duel(updated, h2h)
+        cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+        updated = cur.fetchone()
+        h2h = _compute_h2h(cur, c_handle, o_handle)
+        serialized = _fix_serialize_duel(updated, h2h)
+
+    publish_duel_update(redis_client, clean, serialized)
+    return serialized
 
 
 @app.get("/api/v1/duels/overview")
@@ -4580,13 +4632,36 @@ def notify_duel_submit(
     return {"ok": True, "matched": len(updated_duels), "duels": updated_duels}
 
 
+@app.get("/api/v1/duels/{code}/stream")
+async def stream_duel_updates(code: str):
+    """SSE 实时对战状态流：基于 Redis Pub/Sub，亚秒级推送应战/提交/结算事件。"""
+    initial = await asyncio.to_thread(_poll_and_update_duel, code, False, "both", False)
+    return StreamingResponse(
+        iter_duel_sse_events(REDIS_URL, code, initial),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/api/v1/duels/{code}")
 def get_duel_detail(code: str):
     return _poll_and_update_duel(code, force=False, target_side="both", fast_signal=False)
 
 
 @app.post("/api/v1/duels/{code}/refresh")
-def refresh_duel_detail(code: str, req: Optional[DuelRefreshReq] = Body(default=None)):
+def refresh_duel_detail(code: str, request: Request, req: Optional[DuelRefreshReq] = Body(default=None)):
+    enforce_rate_limit(
+        redis_client,
+        "duel_refresh",
+        f"{get_client_ip(request)}:{code.strip().upper()}",
+        limit=25,
+        window_sec=60,
+        detail="对战刷新过于频繁，请稍候几秒再试",
+    )
     side = (req.side if req else "both") or "both"
     from_probe = bool(req.from_client_probe) if req else False
     return _poll_and_update_duel(code, force=True, target_side=side, fast_signal=from_probe)
@@ -4648,90 +4723,97 @@ def accept_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
         "polled_at": int(time.time() * 1000),
     }
 
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            c_elo_row = _ensure_duel_rating_row(cur, c_handle, row[6] or "", c_cf_rating)
-            o_elo_row = _ensure_duel_rating_row(cur, o_handle, o_avatar, o_cf_rating)
+    with get_db_tx() as (_conn, cur):
+        c_elo_row = _ensure_duel_rating_row(cur, c_handle, row[6] or "", c_cf_rating)
+        o_elo_row = _ensure_duel_rating_row(cur, o_handle, o_avatar, o_cf_rating)
 
-            cur.execute(
-                """
-                UPDATE duels
-                SET status = 'running',
-                    opponent_account_id = %s,
-                    opponent_handle = %s,
-                    opponent_handle_lower = %s,
-                    opponent_avatar = %s,
-                    opponent_cf_rating = %s,
-                    rating_min = %s,
-                    rating_max = %s,
-                    problem_count = %s,
-                    problems_json = %s,
-                    standings_json = %s,
-                    creator_elo_before = %s,
-                    creator_elo_after = %s,
-                    opponent_elo_before = %s,
-                    opponent_elo_after = %s,
-                    started_at = NOW(),
-                    last_polled_at = NOW()
-                WHERE id = %s AND status = 'pending'
-                """,
-                (
-                    account["id"], o_handle, o_hl, o_avatar, o_cf_rating,
-                    rmin, rmax, len(problems),
-                    json.dumps(problems, ensure_ascii=False),
-                    json.dumps(init_standings, ensure_ascii=False),
-                    c_elo_row["elo"], c_elo_row["elo"],
-                    o_elo_row["elo"], o_elo_row["elo"],
-                    duel_id,
-                ),
-            )
-            if (cur.rowcount or 0) == 0:
-                raise HTTPException(status_code=409, detail="该对战已被接受或已取消")
+        cur.execute(
+            """
+            UPDATE duels
+            SET status = 'running',
+                opponent_account_id = %s,
+                opponent_handle = %s,
+                opponent_handle_lower = %s,
+                opponent_avatar = %s,
+                opponent_cf_rating = %s,
+                rating_min = %s,
+                rating_max = %s,
+                problem_count = %s,
+                problems_json = %s,
+                standings_json = %s,
+                creator_elo_before = %s,
+                creator_elo_after = %s,
+                opponent_elo_before = %s,
+                opponent_elo_after = %s,
+                started_at = NOW(),
+                last_polled_at = NOW()
+            WHERE id = %s AND status = 'pending'
+            """,
+            (
+                account["id"], o_handle, o_hl, o_avatar, o_cf_rating,
+                rmin, rmax, len(problems),
+                json.dumps(problems, ensure_ascii=False),
+                json.dumps(init_standings, ensure_ascii=False),
+                c_elo_row["elo"], c_elo_row["elo"],
+                o_elo_row["elo"], o_elo_row["elo"],
+                duel_id,
+            ),
+        )
+        if (cur.rowcount or 0) == 0:
+            raise HTTPException(status_code=409, detail="该对战已被接受或已取消")
 
-            _push_user_notice(
-                cur,
-                c_handle.lower(),
-                "duel_started",
-                f"🔥 {o_handle} 已应战，对战正式开打！",
-                f"房间 {clean} 已抽题并开始倒计时，快去抢占先机！",
-                {"duel_code": clean},
-            )
+        _push_user_notice(
+            cur,
+            c_handle.lower(),
+            "duel_started",
+            f"🔥 {o_handle} 已应战，对战正式开打！",
+            f"房间 {clean} 已抽题并开始倒计时，快去抢占先机！",
+            {"duel_code": clean},
+        )
 
-            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
-            updated = cur.fetchone()
-            h2h = _compute_h2h(cur, c_handle, o_handle)
-            return _fix_serialize_duel(updated, h2h)
+        cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+        updated = cur.fetchone()
+        h2h = _compute_h2h(cur, c_handle, o_handle)
+        serialized = _fix_serialize_duel(updated, h2h)
+
+    publish_duel_update(redis_client, clean, serialized)
+    return serialized
 
 
 @app.post("/api/v1/duels/{code}/decline")
 def decline_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
     clean = code.strip().upper()
     hl = account["verified_handle"].lower()
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, status, creator_handle_lower, opponent_handle_lower FROM duels WHERE UPPER(code) = %s",
-                (clean,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="对战不存在")
-            if row[1] != "pending":
-                raise HTTPException(status_code=400, detail="该约战已不在等待状态")
-            if row[3] != hl:
-                raise HTTPException(status_code=403, detail="只有被邀请方可婉拒此约战")
-            cur.execute(
-                "UPDATE duels SET status = 'declined', finish_reason = 'declined', ended_at = NOW() WHERE id = %s",
-                (row[0],),
-            )
-            _push_user_notice(
-                cur,
-                row[2],
-                "duel_declined",
-                f"{account['verified_handle']} 婉拒了你的约战",
-                f"房间 {clean} 已关闭，可以稍后再约。",
-                {"duel_code": clean},
-            )
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            "SELECT id, status, creator_handle_lower, opponent_handle_lower FROM duels WHERE UPPER(code) = %s FOR UPDATE",
+            (clean,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="对战不存在")
+        if row[1] != "pending":
+            raise HTTPException(status_code=400, detail="该约战已不在等待状态")
+        if row[3] != hl:
+            raise HTTPException(status_code=403, detail="只有被邀请方可婉拒此约战")
+        cur.execute(
+            "UPDATE duels SET status = 'declined', finish_reason = 'declined', ended_at = NOW() WHERE id = %s",
+            (row[0],),
+        )
+        _push_user_notice(
+            cur,
+            row[2],
+            "duel_declined",
+            f"{account['verified_handle']} 婉拒了你的约战",
+            f"房间 {clean} 已关闭，可以稍后再约。",
+            {"duel_code": clean},
+        )
+        cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (row[0],))
+        updated = cur.fetchone()
+        h2h = _compute_h2h(cur, updated[4], updated[9])
+        serialized = _fix_serialize_duel(updated, h2h)
+
+    publish_duel_update(redis_client, clean, serialized)
     return {"ok": True}
 
 
@@ -4739,37 +4821,42 @@ def decline_duel(code: str, account: Dict[str, Any] = Depends(require_verified_a
 def cancel_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
     clean = code.strip().upper()
     hl = account["verified_handle"].lower()
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, status, creator_handle_lower, opponent_handle_lower,
-                       creator_solved, opponent_solved,
-                       EXTRACT(EPOCH FROM started_at)::BIGINT
-                FROM duels WHERE UPPER(code) = %s
-                """,
-                (clean,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="对战不存在")
-            duel_id, status, c_hl, o_hl, cs, os_, started_sec = row
-            if status == "pending":
-                if c_hl != hl:
-                    raise HTTPException(status_code=403, detail="只有发起者可以取消等待中的约战")
-            elif status == "running":
-                if hl not in (c_hl, o_hl):
-                    raise HTTPException(status_code=403, detail="你不是本场对战参与者")
-                elapsed = int(time.time()) - int(started_sec or 0)
-                if (int(cs or 0) + int(os_ or 0)) > 0 or elapsed > 120:
-                    raise HTTPException(status_code=400, detail="开赛超过 2 分钟或已有过题时不能无责取消，请使用「认输」")
-            else:
-                raise HTTPException(status_code=400, detail="对战已结束")
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            """
+            SELECT id, status, creator_handle_lower, opponent_handle_lower,
+                   creator_solved, opponent_solved,
+                   EXTRACT(EPOCH FROM started_at)::BIGINT
+            FROM duels WHERE UPPER(code) = %s FOR UPDATE
+            """,
+            (clean,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="对战不存在")
+        duel_id, status, c_hl, o_hl, cs, os_, started_sec = row
+        if status == "pending":
+            if c_hl != hl:
+                raise HTTPException(status_code=403, detail="只有发起者可以取消等待中的约战")
+        elif status == "running":
+            if hl not in (c_hl, o_hl):
+                raise HTTPException(status_code=403, detail="你不是本场对战参与者")
+            elapsed = int(time.time()) - int(started_sec or 0)
+            if (int(cs or 0) + int(os_ or 0)) > 0 or elapsed > 120:
+                raise HTTPException(status_code=400, detail="开赛超过 2 分钟或已有过题时不能无责取消，请使用「认输」")
+        else:
+            raise HTTPException(status_code=400, detail="对战已结束")
 
-            cur.execute(
-                "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
-                (duel_id,),
-            )
+        cur.execute(
+            "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
+            (duel_id,),
+        )
+        cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (duel_id,))
+        updated = cur.fetchone()
+        h2h = _compute_h2h(cur, updated[4], updated[9])
+        serialized = _fix_serialize_duel(updated, h2h)
+
+    publish_duel_update(redis_client, clean, serialized)
     return {"ok": True}
 
 
@@ -4781,79 +4868,82 @@ def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
     # 认输前先强制同步一次最新提交，避免刚交 AC 误判
     _poll_and_update_duel(clean, force=True)
 
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s", (clean,))
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="对战不存在")
-            if row[2] != "running":
-                return _fix_serialize_duel(row, _compute_h2h(cur, row[4], row[9]) if row[9] else None)
+    # 认输与 ELO 结算包进完整 ACID 事务，防止半截状态
+    with get_db_tx() as (_conn, cur):
+        cur.execute(DUEL_SELECT_SQL + " WHERE UPPER(code) = %s FOR UPDATE", (clean,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="对战不存在")
+        if row[2] != "running":
+            return _fix_serialize_duel(row, _compute_h2h(cur, row[4], row[9]) if row[9] else None)
 
-            c_hl, o_hl = row[5], row[10]
-            if hl not in (c_hl, o_hl):
-                raise HTTPException(status_code=403, detail="只有对战双方可以认输")
+        c_hl, o_hl = row[5], row[10]
+        if hl not in (c_hl, o_hl):
+            raise HTTPException(status_code=403, detail="只有对战双方可以认输")
 
-            is_creator = hl == c_hl
-            winner_side = "opponent" if is_creator else "creator"
-            reason = "resign_creator" if is_creator else "resign_opponent"
-            c_solved = int(row[23] or 0)
-            o_solved = int(row[25] or 0)
-            started_sec = int(row[33] or 0)
-            elapsed = int(time.time()) - started_sec
+        is_creator = hl == c_hl
+        winner_side = "opponent" if is_creator else "creator"
+        reason = "resign_creator" if is_creator else "resign_opponent"
+        c_solved = int(row[23] or 0)
+        o_solved = int(row[25] or 0)
+        started_sec = int(row[33] or 0)
+        elapsed = int(time.time()) - started_sec
 
-            # 若开赛不足 60 秒且双方都还没过题，视为流局取消不计 ELO
-            if elapsed < 60 and c_solved == 0 and o_solved == 0:
-                cur.execute(
-                    "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
-                    (row[0],),
-                )
-            else:
-                try:
-                    r_probs = json.loads(row[19] or "[]")
-                except Exception:
-                    r_probs = []
-                try:
-                    r_stand = json.loads(row[20] or "{}")
-                except Exception:
-                    r_stand = {}
-                elo_res = _settle_duel_elo_locked(
-                    cur,
-                    row[0],
-                    row[4],
-                    row[6] or "",
-                    int(row[7] or 0),
-                    row[9],
-                    row[11] or "",
-                    int(row[12] or 0),
-                    winner_side,
-                    reason,
-                    c_solved,
-                    o_solved,
-                    problem_count=int(row[15] or len(r_probs) or 4),
-                    rating_max=int(row[17] or 2000),
-                    problems=r_probs,
-                    standings=r_stand,
-                )
-                other_hl = o_hl if is_creator else c_hl
-                other_delta = (
-                    elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"]
-                    if is_creator
-                    else elo_res["creator_elo_after"] - elo_res["creator_elo_before"]
-                )
-                other_perf = elo_res.get("opponent_perf", 0) if is_creator else elo_res.get("creator_perf", 0)
-                sign = f"+{other_delta}" if other_delta >= 0 else str(other_delta)
-                perf_txt = f" · Perf {other_perf}" if other_perf > 0 else ""
-                _push_user_notice(
-                    cur,
-                    other_hl,
-                    "duel_finished",
-                    f"🏆 对手 {account['verified_handle']} 认输，你赢得本场对战！",
-                    f"房间 {clean} 已结算 · Duel Rating {sign}{perf_txt}",
-                    {"duel_code": clean},
-                )
+        # 若开赛不足 60 秒且双方都还没过题，视为流局取消不计 ELO
+        if elapsed < 60 and c_solved == 0 and o_solved == 0:
+            cur.execute(
+                "UPDATE duels SET status = 'cancelled', finish_reason = 'cancelled', ended_at = NOW() WHERE id = %s",
+                (row[0],),
+            )
+        else:
+            try:
+                r_probs = json.loads(row[19] or "[]")
+            except Exception:
+                r_probs = []
+            try:
+                r_stand = json.loads(row[20] or "{}")
+            except Exception:
+                r_stand = {}
+            elo_res = _settle_duel_elo_locked(
+                cur,
+                row[0],
+                row[4],
+                row[6] or "",
+                int(row[7] or 0),
+                row[9],
+                row[11] or "",
+                int(row[12] or 0),
+                winner_side,
+                reason,
+                c_solved,
+                o_solved,
+                problem_count=int(row[15] or len(r_probs) or 4),
+                rating_max=int(row[17] or 2000),
+                problems=r_probs,
+                standings=r_stand,
+            )
+            other_hl = o_hl if is_creator else c_hl
+            other_delta = (
+                elo_res["opponent_elo_after"] - elo_res["opponent_elo_before"]
+                if is_creator
+                else elo_res["creator_elo_after"] - elo_res["creator_elo_before"]
+            )
+            other_perf = elo_res.get("opponent_perf", 0) if is_creator else elo_res.get("creator_perf", 0)
+            sign = f"+{other_delta}" if other_delta >= 0 else str(other_delta)
+            perf_txt = f" · Perf {other_perf}" if other_perf > 0 else ""
+            _push_user_notice(
+                cur,
+                other_hl,
+                "duel_finished",
+                f"🏆 对手 {account['verified_handle']} 认输，你赢得本场对战！",
+                f"房间 {clean} 已结算 · Duel Rating {sign}{perf_txt}",
+                {"duel_code": clean},
+            )
 
-            cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (row[0],))
-            updated = cur.fetchone()
-            h2h = _compute_h2h(cur, updated[4], updated[9])
-            return _fix_serialize_duel(updated, h2h)
+        cur.execute(DUEL_SELECT_SQL + " WHERE id = %s", (row[0],))
+        updated = cur.fetchone()
+        h2h = _compute_h2h(cur, updated[4], updated[9])
+        serialized = _fix_serialize_duel(updated, h2h)
+
+    publish_duel_update(redis_client, clean, serialized)
+    return serialized

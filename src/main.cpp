@@ -542,11 +542,12 @@ int main(int argc, char* argv[]) {
     suggest::CfProblemHandler::Load();
     suggest::ItemSimilarityTable::Load(suggest::Config::Instance().item_sim_file_path());
 
-    // 4. 启动时间轮异步定时刷新（默认每 2 小时刷新一次，启动时不重复触发）
+    // 4. 启动时间轮异步定时刷新（默认每 2 小时刷新一次）+ 每 10 分钟清理过期用户画像并归还堆内存
     TimeWheel time_wheel;
     time_wheel.initTimeWheel(1000, 1440);  // 1 秒步长，最大周期 24 小时
     time_wheel.createTimingEvent(suggest::Config::Instance().refresh_interval_ms(),
                                  suggest::CfProblemHandler::ForceRefresh, false);
+    time_wheel.createTimingEvent(600000, suggest::UserProfileCache::SweepExpiredStatic, false);
 
     // 5. 启动 brpc HTTP 服务
     brpc::Server server;

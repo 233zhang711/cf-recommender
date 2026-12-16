@@ -2,6 +2,9 @@
 
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -384,6 +387,12 @@ void CfProblemHandler::ForceRefresh() {
     }
 
     Set(fresh_problems);
+    current.reset();
+    disk_snapshot.reset();
+    analyzed_tags_backup.clear();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
     LOG(INFO) << "ForceRefresh completed, active problem count: "
               << fresh_problems->GetProblems().size();
 }

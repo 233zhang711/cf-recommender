@@ -104,6 +104,35 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                     }
                 }
             }
+            // 站内反馈闭环：支持传入近期跳过题（负反馈统计 tag）与待补收藏题（温和提权提醒）
+            if (query_doc.HasMember("skipped_ids") && query_doc["skipped_ids"].IsArray()) {
+                const auto& sk_arr = query_doc["skipped_ids"];
+                const auto& all_probs = ctx->cf_problems->GetProblems();
+                for (butil::rapidjson::SizeType i = 0; i < sk_arr.Size() && i < 200; ++i) {
+                    if (!sk_arr[i].IsString()) continue;
+                    std::string pid = sk_arr[i].GetString();
+                    if (pid.empty()) continue;
+                    int idx = ctx->cf_problems->FindIndexById(pid);
+                    if (idx >= 0 && static_cast<size_t>(idx) < all_probs.size()) {
+                        const auto& sp = *all_probs[static_cast<size_t>(idx)];
+                        for (int t = 0; t < sp.tag_size(); ++t) {
+                            ctx->skipped_tag_counts[sp.tag(t)]++;
+                        }
+                    }
+                    ctx->excluded_problem_ids.insert(std::move(pid));
+                }
+            }
+            if (query_doc.HasMember("bookmark_ids") && query_doc["bookmark_ids"].IsArray()) {
+                const auto& bm_arr = query_doc["bookmark_ids"];
+                for (butil::rapidjson::SizeType i = 0; i < bm_arr.Size() && i < 100; ++i) {
+                    if (bm_arr[i].IsString()) {
+                        std::string pid = bm_arr[i].GetString();
+                        if (!pid.empty()) {
+                            ctx->bookmark_problem_ids.insert(std::move(pid));
+                        }
+                    }
+                }
+            }
 
             // 解析团队成员列表
             const char* team_key = query_doc.HasMember("handles") ? "handles" : "usernames";

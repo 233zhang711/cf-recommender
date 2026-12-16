@@ -4,8 +4,10 @@
 #include <json2pb/rapidjson.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "constant/status.h"
 #include "util/config.h"
@@ -24,7 +26,7 @@ public:
         }
         options.protocol = brpc::PROTOCOL_HTTP;
         options.timeout_ms = Config::Instance().cf_timeout_ms();
-        options.connect_timeout_ms = 3000;
+        options.connect_timeout_ms = 5000;
         const std::string& host = Config::Instance().cf_api_host();
         if (codeforce_channel.Init(host.c_str(), &options) != 0) {
             LOG(ERROR) << "Fail to initialize codeforce_channel for host: " << host;
@@ -34,13 +36,21 @@ public:
         return base::Status::OK;
     }
 
-    static base::Status FetchJson(const std::string& path, butil::rapidjson::Document& out_doc) {
+    static base::Status FetchJson(const std::string& path,
+                                  butil::rapidjson::Document& out_doc,
+                                  int timeout_ms = 0) {
         if (!initialized_.load() && Init() != base::Status::OK) {
             LOG(WARNING) << "CfClient channel not initialized, skipping request: " << path;
             return base::HTTP_ERROR;
         }
         brpc::Controller cntl;
+        if (timeout_ms > 0) {
+            cntl.set_timeout_ms(timeout_ms);
+        }
         cntl.http_request().uri() = Config::Instance().cf_api_host() + path;
+        // 启用 gzip 传输压缩（bRPC 会自动解压 Content-Encoding: gzip），将 5MB+ 题库响应压缩 ~15 倍
+        cntl.http_request().SetHeader("Accept-Encoding", "gzip");
+        cntl.http_request().SetHeader("User-Agent", "cf-recommender/2.0");
         codeforce_channel.CallMethod(NULL, &cntl, NULL, NULL, NULL);
         if (cntl.ErrorCode() != 0) {
             LOG(ERROR) << "CF API error (" << path << "): code=" << cntl.ErrorCode()
@@ -57,7 +67,14 @@ public:
     }
 
     static base::Status FetchProblemset(butil::rapidjson::Document& out_doc) {
-        return FetchJson("/api/problemset.problems", out_doc);
+        const int timeout_ms = Config::Instance().cf_problemset_timeout_ms();
+        base::Status st = FetchJson("/api/problemset.problems", out_doc, timeout_ms);
+        if (st == base::HTTP_ERROR) {
+            LOG(WARNING) << "Retrying /api/problemset.problems once after 1s backoff...";
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            st = FetchJson("/api/problemset.problems", out_doc, timeout_ms);
+        }
+        return st;
     }
 
     static base::Status FetchUserSubmissions(const std::string& handle,

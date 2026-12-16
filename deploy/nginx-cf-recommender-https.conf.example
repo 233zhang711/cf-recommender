@@ -1,0 +1,24 @@
+# HTTPS 升级参考模板（绑定域名后使用 certbot --nginx 一键签发 Let's Encrypt 免费证书）
+# 替换 example.com 为你的真实域名并开启腾讯云防火墙 443 端口。
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 其余 location 块与 deploy/nginx-cf-recommender.conf 保持一致
+    # 注意：SSE 接口 (/api/v1/duels/.../stream) 需保持 proxy_buffering off; proxy_read_timeout 320s;
+}

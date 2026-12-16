@@ -9,7 +9,7 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/cf-recommender/staging/cloud_api
 Environment=APP_ENV=staging
-EnvironmentFile=/opt/cf-recommender/.env
+EnvironmentFile=/opt/cf-recommender/.env.staging
 ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8021 --workers 1
 Restart=on-failure
 RestartSec=3

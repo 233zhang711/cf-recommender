@@ -2,6 +2,9 @@
 
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -145,14 +148,13 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
     parse_int_map("recent_tag_counts", prof->recent_tag_counts);
 
     auto parse_obs_map = [&](const char* key,
-                             std::unordered_map<std::string, std::vector<RatedObs>>& dst_obs,
-                             std::unordered_map<std::string, std::vector<int>>& dst_ratings) {
+                             std::unordered_map<std::string, std::vector<RatedObs>>& dst_obs) {
         if (!obj.HasMember(key) || !obj[key].IsObject()) return;
         const auto& m = obj[key];
         for (auto it = m.MemberBegin(); it != m.MemberEnd(); ++it) {
             if (!it->value.IsArray()) continue;
             auto& ovec = dst_obs[it->name.GetString()];
-            auto& rvec = dst_ratings[it->name.GetString()];
+            ovec.reserve(it->value.Size());
             for (butil::rapidjson::SizeType i = 0; i < it->value.Size(); ++i) {
                 const auto& elem = it->value[i];
                 if (elem.IsArray() && elem.Size() >= 2 && elem[0].IsInt() && elem[1].IsNumber()) {
@@ -160,20 +162,18 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
                     double w = std::clamp(elem[1].GetDouble(), 0.05, 1.0);
                     if (r > 0) {
                         ovec.push_back(RatedObs{r, w});
-                        rvec.push_back(r);
                     }
                 } else if (elem.IsInt()) {
                     int r = elem.GetInt();
                     if (r > 0) {
                         ovec.push_back(RatedObs{r, 1.0});
-                        rvec.push_back(r);
                     }
                 }
             }
         }
     };
-    parse_obs_map("tag_solved_obs", prof->tag_solved_obs, prof->tag_solved_ratings);
-    parse_obs_map("tag_failed_obs", prof->tag_failed_obs, prof->tag_failed_ratings);
+    parse_obs_map("tag_solved_obs", prof->tag_solved_obs);
+    parse_obs_map("tag_failed_obs", prof->tag_failed_obs);
 
     return prof;
 }
@@ -318,8 +318,52 @@ const std::vector<std::string>& GetPrerequisiteTags(const std::string& tag) {
 
 }  // namespace irt
 
+size_t UserProfileCache::EvictExpiredLocked(std::time_t now) {
+    const int ttl = std::max(60, Config::Instance().user_cache_ttl_sec());
+    // 保留 3*TTL（至少 30 分钟）供上游故障降级，超过即主动淘汰释放堆内存
+    const std::time_t expire_horizon = std::max<std::time_t>(static_cast<std::time_t>(ttl) * 3, 1800);
+    size_t evicted = 0;
+    for (auto it = lru_order_.rbegin(); it != lru_order_.rend();) {
+        auto map_it = cache_.find(*it);
+        if (map_it == cache_.end() || !map_it->second.profile ||
+            (now - map_it->second.profile->updated_at) > expire_horizon) {
+            if (map_it != cache_.end()) {
+                cache_.erase(map_it);
+            }
+            auto fwd = std::next(it).base();
+            fwd = lru_order_.erase(fwd);
+            it = std::make_reverse_iterator(fwd);
+            ++evicted;
+        } else {
+            // LRU 尾部未过期时停止扫描
+            break;
+        }
+    }
+    return evicted;
+}
+
+size_t UserProfileCache::SweepExpired() {
+    size_t evicted = 0;
+    size_t remaining = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        evicted = EvictExpiredLocked(std::time(nullptr));
+        remaining = cache_.size();
+    }
+    if (evicted > 0) {
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
+        LOG(INFO) << "UserProfileCache swept " << evicted << " expired entries, remaining=" << remaining;
+    }
+    return evicted;
+}
+
 void UserProfileCache::InsertLocked(const std::string& cache_key,
                                     std::shared_ptr<UserProfile> profile) {
+    const size_t limit = Config::Instance().user_cache_max_entries();
+    max_entries_ = limit > 0 ? limit : kDefaultMaxEntries;
+
     auto it = cache_.find(cache_key);
     if (it != cache_.end()) {
         lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
@@ -526,7 +570,6 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
                 for (const auto& tag : tags) {
                     profile->solved_tag_counts[tag]++;
                     if (prob_rating > 0) {
-                        profile->tag_solved_ratings[tag].push_back(prob_rating);
                         profile->tag_solved_obs[tag].push_back(RatedObs{prob_rating, obs_weight});
                     }
                     if (is_recent) {
@@ -546,7 +589,6 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
             for (const auto& tag : kv.second.tags) {
                 profile->failed_only_tag_counts[tag]++;
                 if (kv.second.rating > 0) {
-                    profile->tag_failed_ratings[tag].push_back(kv.second.rating);
                     profile->tag_failed_obs[tag].push_back(
                         RatedObs{kv.second.rating, kv.second.latest_weight});
                 }

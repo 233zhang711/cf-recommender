@@ -1,0 +1,11 @@
+[Unit]
+Description=cf-recommender Daily PostgreSQL Backup & Avatar Cache Prune
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/opt/cf-recommender/deploy/cf-db-backup.sh
+StandardOutput=journal
+StandardError=journal

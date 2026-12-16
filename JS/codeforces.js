@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.5.0
+// @version      6.5.1
 // @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
 // @author       cf-recommender
+// @updateURL    http://122.51.68.31/codeforces.user.js
+// @downloadURL  http://122.51.68.31/codeforces.user.js
 // @match        https://codeforces.com/*
 // @match        http://122.51.68.31/*
 // @match        https://122.51.68.31/*
