@@ -3,21 +3,22 @@
 
     const IS_STAGING = window.location.pathname === '/staging' || window.location.pathname.startsWith('/staging/');
     const BASE_PREFIX = IS_STAGING ? '/staging' : '';
+    const ENV_KEY_PREFIX = IS_STAGING ? 'stg_' : '';
 
     const STORAGE = {
-        TOKEN: 'cfrec_web_cloud_token_v1',
-        HANDLE: 'cfrec_web_handle_v1',
-        TEAM: 'cfrec_web_team_v1',
-        BOOKMARKS: 'cfrec_web_bookmarks_v1',
-        SKIPS: 'cfrec_web_skips_v1',
-        ACTIVE_ROOM: 'cfrec_web_active_room_v1',
+        TOKEN: `cfrec_${ENV_KEY_PREFIX}web_cloud_token_v1`,
+        HANDLE: `cfrec_${ENV_KEY_PREFIX}web_handle_v1`,
+        TEAM: `cfrec_${ENV_KEY_PREFIX}web_team_v1`,
+        BOOKMARKS: `cfrec_${ENV_KEY_PREFIX}web_bookmarks_v1`,
+        SKIPS: `cfrec_${ENV_KEY_PREFIX}web_skips_v1`,
+        ACTIVE_ROOM: `cfrec_${ENV_KEY_PREFIX}web_active_room_v1`,
         HIDE_TAGS: 'cfrec_web_hide_tags_v1',
         THEME: 'cfrec_web_theme_v7',
-        SESSION: 'cfrec_web_session_v1',
+        SESSION: `cfrec_${ENV_KEY_PREFIX}web_session_v1`,
         BENCHMARKS: 'cfrec_tier_benchmarks_v1',
-        EXPLICIT_LOGOUT: 'cfrec_web_explicit_logout_v1',
-        TRUSTED_DEVICES: 'cfrec_web_trusted_devices_v1',
-        LOGIN_PREFS: 'cfrec_web_login_prefs_v1',
+        EXPLICIT_LOGOUT: `cfrec_${ENV_KEY_PREFIX}web_explicit_logout_v1`,
+        TRUSTED_DEVICES: `cfrec_${ENV_KEY_PREFIX}web_trusted_devices_v1`,
+        LOGIN_PREFS: `cfrec_${ENV_KEY_PREFIX}web_login_prefs_v1`,
     };
 
     const ICONS = {
@@ -160,6 +161,7 @@
         tab: 'home',
         theme: localStorage.getItem(STORAGE.THEME) || 'dark',
         token: readActiveToken(),
+        authHydrated: false,
         sessionMode: readActiveSessionMode(),
         loginMode: _savedLoginPrefs.mode,
         loginTtlDays: _savedLoginPrefs.ttlDays,
@@ -207,6 +209,7 @@
         compareFilter: 'core',
         inbox: { pending_invites: [], notifications: [], unread_count: 0 },
         myOrgs: [],
+        orgsLoading: false,
         activeOrg: null,
         orgPendingInviteCode: '',
         orgPendingInviteToken: '',
@@ -839,6 +842,8 @@
 
     async function notifyBridgeToken() {
         try {
+            // 预发环境使用独立数据库，不与正式版油猴插件互写 token，避免跨环境串号
+            if (IS_STAGING) return;
             if (!state.token || !(state.account && state.account.is_verified)) return;
             // 临时登录模式（机房/公共电脑）不同步到油猴插件
             if (state.sessionMode === 'temp' || (state.account && state.account.session_mode === 'temp')) return;
@@ -1015,14 +1020,24 @@
         if (!forcePull && now - state.lastCloudSyncMs < 30000) return;
         state.lastCloudSyncMs = now;
 
+        const prevVerified = Boolean(state.account && state.account.is_verified);
+        const prevHandle = String((state.account && state.account.verified_handle) || '').toLowerCase();
+        const wasHydrated = state.authHydrated;
+
         if (!state.token) {
             if (localStorage.getItem(STORAGE.EXPLICIT_LOGOUT) === '1') {
+                state.authHydrated = true;
                 renderAuthUI();
                 renderBookmarkCounts();
+                if (state.tab === 'orgs' && !state.activeOrg && !state.orgsLoading) renderOrgsView();
                 return;
             }
             const ok = await ensureCloudSession();
-            if (!ok) return;
+            if (!ok) {
+                state.authHydrated = true;
+                if (state.tab === 'orgs' && !state.activeOrg && !state.orgsLoading) renderOrgsView();
+                return;
+            }
         }
         const [meRes, bmRes, skipRes, wsRes] = await Promise.all([
             apiCloud('GET', '/auth/me'),
@@ -1033,12 +1048,15 @@
         if (meRes.status === 401 && state.token) {
             const wasVerified = Boolean(state.account && state.account.is_verified);
             clearActiveToken();
+            state.authHydrated = true;
             state.account = {
                 account_id: '', cf_handle: '', verified_handle: '', is_verified: false,
                 device_count: 0, trusted_device_count: 0, bookmark_count: 0,
                 api_key: '', session_mode: 'long', ttl_days: 0, expires_at_ms: null,
             };
             renderAuthUI();
+            if (state.tab === 'orgs' && !state.activeOrg) loadMyOrgs();
+            else if (state.tab === 'duel' && !state.activeDuel) loadDuelHub();
             if (wasVerified) {
                 const hasTrusted = loadTrustedDevices().length > 0;
                 showToast(
@@ -1063,6 +1081,7 @@
                 syncVerifiedModalFields();
             }
         }
+        state.authHydrated = true;
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
             state.bookmarks = bmRes.data.bookmarks;
             saveJson(STORAGE.BOOKMARKS, state.bookmarks);
@@ -1081,7 +1100,26 @@
         }
         renderAuthUI();
         renderBookmarkCounts();
-        if (state.tab === 'bookmarks') renderBookmarksView();
+
+        const curVerified = Boolean(state.account && state.account.is_verified);
+        const curHandle = String((state.account && state.account.verified_handle) || '').toLowerCase();
+        const authChanged = (!wasHydrated) || (curVerified !== prevVerified) || (curHandle !== prevHandle);
+
+        if (state.tab === 'bookmarks') {
+            renderBookmarksView();
+        } else if (state.tab === 'orgs' && authChanged) {
+            if (state.activeOrg && state.activeOrg.org && state.activeOrg.org.code) {
+                if (curVerified && !prevVerified) {
+                    openOrgDetail(state.activeOrg.org.code, state.activeOrg._inviteTokenFromUrl || '', false);
+                } else {
+                    renderOrgsView();
+                }
+            } else {
+                loadMyOrgs();
+            }
+        } else if (state.tab === 'duel' && authChanged && !state.activeDuel) {
+            loadDuelHub();
+        }
     }
 
     // ==================== 导航与身份 ====================
@@ -3573,6 +3611,7 @@
             state.inbox = res.data;
             renderInboxBadges();
             if ($('inboxModal') && !$('inboxModal').hidden) renderInboxModalBody();
+            if (state.tab === 'orgs' && !state.activeOrg && !state.orgsLoading) renderOrgsView();
         }
     }
 
@@ -3764,12 +3803,19 @@
         state.activeOrg = null;
         const root = $('orgsRoot');
         if (!state.account || !state.account.is_verified) {
+            // 页面刚刷新、本地已有 token 但 /auth/me 尚未返回时先展示骨架屏，避免误闪「先绑定 CF 账号」
+            if (!state.authHydrated && state.token) {
+                renderSkeleton(root, 3);
+                return;
+            }
             state.myOrgs = [];
             renderOrgsView();
             return;
         }
+        state.orgsLoading = true;
         renderSkeleton(root, 3);
         const res = await apiCloud('GET', '/orgs');
+        state.orgsLoading = false;
         state.myOrgs = (res.ok && res.data && Array.isArray(res.data.orgs)) ? res.data.orgs : [];
         renderOrgsView();
     }
@@ -6944,6 +6990,7 @@
         requestAnimationFrame(syncNavSlider);
 
         window.addEventListener('cfrec:bridge-token', async (e) => {
+            if (IS_STAGING) return;
             if (localStorage.getItem(STORAGE.EXPLICIT_LOGOUT) === '1') return;
             if (state.sessionMode === 'temp') return;
             const tok = e && e.detail && e.detail.token ? String(e.detail.token).trim() : '';
