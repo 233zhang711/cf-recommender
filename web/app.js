@@ -203,7 +203,7 @@
         plannerDurationDays: 0,
         plannerSelectedDay: 0,
         plannerCustomFocus: '',
-        lastRecMeta: { request_id: '', experiment_id: 'rec_v2_dyn_irt_fb', bucket: '' },
+        lastRecMeta: { request_id: '', experiment_id: 'rec_v3_gbdt_dyn_irt', bucket: '' },
         lastAttributedHandle: '',
         lastAttributedTs: 0,
         bookmarks: loadJson(STORAGE.BOOKMARKS, []),
@@ -1670,7 +1670,7 @@
             if (res.data.request_id) {
                 state.lastRecMeta = {
                     request_id: String(res.data.request_id || ''),
-                    experiment_id: String(res.data.experiment_id || 'rec_v2_dyn_irt_fb'),
+                    experiment_id: String(res.data.experiment_id || 'rec_v3_gbdt_dyn_irt'),
                     bucket: String(res.data.experiment_bucket || 'B'),
                 };
                 updateExpBucketPill();
@@ -5780,7 +5780,7 @@
         if (!meta || !meta.request_id || !Array.isArray(items) || !items.length) return;
         apiCloud('POST', '/experiments/impressions', {
             request_id: meta.request_id,
-            experiment_id: meta.experiment_id || 'rec_v2_dyn_irt_fb',
+            experiment_id: meta.experiment_id || 'rec_v3_gbdt_dyn_irt',
             bucket: meta.bucket || 'B',
             cf_handle: username || (state.account && state.account.verified_handle) || '',
             items: items.slice(0, 20).map((it) => ({

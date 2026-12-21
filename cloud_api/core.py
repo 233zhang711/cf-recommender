@@ -52,7 +52,12 @@ from fsrs import (
     init_fsrs_from_mastery,
     parse_json_list,
 )
-from observability import MetricsCollector, build_prometheus_text
+from observability import (
+    MetricsCollector,
+    build_prometheus_text,
+    collect_host_metrics,
+    evaluate_alerts,
+)
 from planner import (
     TARGET_TIERS,
     analyze_roi_weaknesses,

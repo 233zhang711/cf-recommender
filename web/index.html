@@ -13,7 +13,7 @@
             document.documentElement.style.backgroundColor = t === 'light' ? '#f3f2ee' : '#1c1c1e';
         })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=10.0.0">
+    <link rel="stylesheet" href="./styles.css?v=10.0.1">
 </head>
 <body>
     <div class="app-shell">
@@ -201,9 +201,6 @@
                             <p class="hero-sub" id="personalSub">根据你的做题记录和各专题水平，挑出最适合用来上分的题目。</p>
                         </div>
                         <div class="hero-tools">
-                            <button class="btn btn-glass btn-sm" id="btnOpenExpModal" type="button" title="查看在线 A/B 实验分桶与 7 日真实 AC 转化归因">
-                                <span id="expBucketPillText">A/B 实验</span>
-                            </button>
                             <button class="btn btn-glass btn-sm" id="btnSyncAc" type="button">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                                 <span>同步 AC</span>
@@ -905,22 +902,8 @@
         </div>
     </div>
 
-    <!-- 在线 A/B 实验与 7 日延迟 AC 归因看板弹窗 -->
-    <div class="modal-backdrop" id="expDashboardModal" hidden>
-        <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="expModalTitle">
-            <div class="modal-head">
-                <div>
-                    <h2 id="expModalTitle">在线 A/B 实验与 7 日延迟 AC 归因</h2>
-                    <p class="modal-sub">对照组 A（静态等权 IRT） vs 实验组 B（90 天衰减 + 质量加权 IRT + 行为反馈），自动归因 7 天内真实 CF AC 转化。</p>
-                </div>
-                <button class="modal-close" id="btnCloseExpModal" type="button" aria-label="关闭">&times;</button>
-            </div>
-            <div class="modal-body" id="expModalBody"></div>
-        </div>
-    </div>
-
     <div class="toast-stack" id="toastStack"></div>
 
-    <script src="./app.js?v=10.0.0" defer></script>
+    <script src="./app.js?v=10.0.1" defer></script>
 </body>
 </html>

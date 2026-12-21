@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CF-Recommender · 运维监控与实验中心</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d1117'/%3E%3Cpath d='M5 20 L11 14 L16 18 L22 9 L27 13' fill='none' stroke='%2334d399' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <style>
+        :root {
+            --bg: #111318;
+            --surface: #181b22;
+            --surface-2: #1f242e;
+            --border: rgba(255, 255, 255, 0.08);
+            --border-strong: rgba(255, 255, 255, 0.14);
+            --ink: #f1f5f9;
+            --ink-2: #94a3b8;
+            --ink-3: #64748b;
+            --blue: #3b82f6;
+            --blue-soft: rgba(59, 130, 246, 0.14);
+            --green: #10b981;
+            --green-soft: rgba(16, 185, 129, 0.14);
+            --amber: #f59e0b;
+            --amber-soft: rgba(245, 158, 11, 0.14);
+            --red: #ef4444;
+            --red-soft: rgba(239, 68, 68, 0.15);
+            --purple: #8b5cf6;
+            --purple-soft: rgba(139, 92, 246, 0.14);
+            --cyan: #06b6d4;
+            --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            --radius: 12px;
+        }
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: var(--sans);
+            font-size: 14px;
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+        }
+        a { color: #60a5fa; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+        /* Top Bar */
+        .topbar {
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            padding: 12px 24px;
+            background: rgba(17, 19, 24, 0.88);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border);
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .brand-logo {
+            width: 32px;
+            height: 32px;
+            border-radius: 9px;
+            background: linear-gradient(135deg, #1d4ed8, #0f766e);
+            display: grid;
+            place-items: center;
+            box-shadow: 0 2px 10px rgba(37, 99, 235, 0.25);
+        }
+        .brand-title {
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.01em;
+        }
+        .brand-sub {
+            font-size: 12px;
+            color: var(--ink-3);
+        }
+        .badges-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--ink-2);
+        }
+        .pill-ok { background: var(--green-soft); border-color: rgba(16, 185, 129, 0.35); color: #34d399; }
+        .pill-warn { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: #fbbf24; }
+        .pill-crit { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.4); color: #f87171; }
+        .pill-env-staging { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: #fbbf24; }
+        .pill-env-prod { background: var(--blue-soft); border-color: rgba(59, 130, 246, 0.35); color: #60a5fa; }
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: currentColor;
+            box-shadow: 0 0 8px currentColor;
+        }
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface-2);
+            color: var(--ink);
+            font-size: 12.5px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .btn:hover { background: #29303d; border-color: rgba(255, 255, 255, 0.24); text-decoration: none; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-primary {
+            background: #2563eb;
+            border-color: #3b82f6;
+            color: #fff;
+        }
+        .btn-primary:hover { background: #1d4ed8; }
+        .btn-toggle.active {
+            background: var(--green-soft);
+            border-color: rgba(16, 185, 129, 0.45);
+            color: #34d399;
+        }
+        select, input[type="text"] {
+            background: var(--surface);
+            color: var(--ink);
+            border: 1px solid var(--border-strong);
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 12.5px;
+            outline: none;
+        }
+        select:focus, input[type="text"]:focus {
+            border-color: var(--blue);
+        }
+
+        /* Main Layout */
+        .container {
+            max-width: 1420px;
+            margin: 0 auto;
+            padding: 20px 24px 48px;
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+        }
+
+        /* Dependency Strip */
+        .dep-strip {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .dep-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 12px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .dep-name { font-size: 13px; font-weight: 600; color: var(--ink); }
+        .dep-meta { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+
+        /* Section Cards */
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 16px 18px;
+        }
+        .card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 14px;
+        }
+        .card-title {
+            font-size: 14.5px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .card-sub {
+            font-size: 12px;
+            color: var(--ink-3);
+            margin-top: 2px;
+        }
+
+        /* Alert Banner */
+        .alert-ok-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 11px 14px;
+            border-radius: 10px;
+            background: rgba(16, 185, 129, 0.08);
+            border: 1px solid rgba(16, 185, 129, 0.25);
+            color: #6ee7b7;
+            font-size: 13px;
+        }
+        .alert-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 10px;
+        }
+        .alert-item {
+            border-radius: 10px;
+            padding: 12px 14px;
+            border: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .alert-item.warn {
+            background: rgba(245, 158, 11, 0.09);
+            border-color: rgba(245, 158, 11, 0.35);
+        }
+        .alert-item.critical {
+            background: rgba(239, 68, 68, 0.11);
+            border-color: rgba(239, 68, 68, 0.42);
+        }
+        .alert-item-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .alert-item-title { font-weight: 700; font-size: 13px; }
+        .alert-item-desc { font-size: 12px; color: var(--ink-2); }
+
+        /* 2-col Metrics Grid */
+        .grid-2 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .kpi-row {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+        .kpi-box {
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+        }
+        .kpi-label { font-size: 11.5px; color: var(--ink-3); }
+        .kpi-val { font-size: 20px; font-weight: 700; margin-top: 3px; letter-spacing: -0.02em; }
+        .kpi-foot { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+
+        /* Progress Bars */
+        .meter-list { display: flex; flex-direction: column; gap: 10px; }
+        .meter-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: var(--ink-2);
+            margin-bottom: 4px;
+        }
+        .meter-track {
+            height: 7px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.07);
+            overflow: hidden;
+        }
+        .meter-fill {
+            height: 100%;
+            border-radius: 999px;
+            transition: width 0.35s ease;
+        }
+
+        /* Sparkline Panel */
+        .spark-wrap {
+            margin-top: 14px;
+            background: #13161c;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+        }
+        .spark-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11.5px;
+            color: var(--ink-3);
+            margin-bottom: 6px;
+        }
+        .spark-svg {
+            width: 100%;
+            height: 72px;
+            display: block;
+        }
+
+        /* Tables */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+        }
+        th, td {
+            text-align: left;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border);
+        }
+        th {
+            color: var(--ink-3);
+            font-weight: 600;
+            font-size: 11.5px;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        tr:last-child td { border-bottom: none; }
+        .kv-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .kv-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 7px 10px;
+            border-radius: 8px;
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            font-size: 12px;
+        }
+        .kv-k { color: var(--ink-2); }
+        .kv-v { font-weight: 600; color: var(--ink); }
+
+        /* Error Tracebacks */
+        .err-item {
+            background: #14171f;
+            border: 1px solid rgba(239, 68, 68, 0.28);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+        }
+        .err-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .err-tb {
+            margin-top: 8px;
+            padding: 10px;
+            background: #0b0d12;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            color: #fca5a5;
+            font-family: var(--mono);
+            font-size: 11.5px;
+            white-space: pre-wrap;
+            word-break: break-all;
+            overflow-x: auto;
+        }
+
+        /* A/B Section */
+        .ab-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
+            margin-bottom: 14px;
+        }
+        .ab-bucket {
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            border-radius: 11px;
+            padding: 14px 16px;
+        }
+        .ab-bucket.treatment {
+            border-color: rgba(59, 130, 246, 0.45);
+            box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.25);
+        }
+        .ab-bucket-title {
+            font-size: 13.5px;
+            font-weight: 700;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .ab-metric-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 5px 0;
+            border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+            font-size: 12.5px;
+        }
+        .ab-metric-row:last-child { border-bottom: none; }
+        .ab-metric-row span:first-child { color: var(--ink-2); }
+        .ab-metric-row span:last-child { font-weight: 600; }
+
+        .flow-steps {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .flow-step {
+            background: #14171e;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            padding: 10px 12px;
+        }
+        .flow-step-num {
+            display: inline-block;
+            font-size: 11px;
+            font-weight: 700;
+            color: #60a5fa;
+            background: var(--blue-soft);
+            padding: 1px 7px;
+            border-radius: 999px;
+            margin-bottom: 5px;
+        }
+        .flow-step-title { font-size: 12.5px; font-weight: 700; margin-bottom: 3px; }
+        .flow-step-desc { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+
+        .toast {
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            z-index: 100;
+            background: #1e293b;
+            border: 1px solid rgba(148, 163, 184, 0.35);
+            color: #f8fafc;
+            padding: 10px 14px;
+            border-radius: 10px;
+            font-size: 13px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+            opacity: 0;
+            transform: translateY(10px);
+            pointer-events: none;
+            transition: opacity 0.2s, transform 0.2s;
+        }
+        .toast.show { opacity: 1; transform: translateY(0); }
+
+        @media (max-width: 1024px) {
+            .dep-strip, .grid-2, .ab-grid, .flow-steps { grid-template-columns: 1fr; }
+            .kpi-row, .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+    </style>
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-logo" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-title">CF-Recommender · 运维监控与实验中心</div>
+                <div class="brand-sub" id="lastUpdatedText">正在连接监控数据源...</div>
+            </div>
+        </div>
+
+        <div class="badges-row">
+            <span class="pill" id="envBadge">ENV: --</span>
+            <span class="pill" id="healthBadge"><span class="dot"></span>检测中</span>
+        </div>
+
+        <div class="controls">
+            <button class="btn btn-toggle active" id="btnAutoRefresh" type="button">● 每 5s 自动刷新</button>
+            <button class="btn" id="btnRefreshNow" type="button">立即刷新</button>
+            <a class="btn" id="linkPrometheus" href="#" target="_blank" rel="noopener">Prometheus 原始指标 ↗</a>
+            <a class="btn" href="./">← 返回主站</a>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- 1. 四大核心服务连通性探针 -->
+        <section class="dep-strip" aria-label="核心服务连通状态">
+            <div class="dep-card">
+                <div>
+                    <div class="dep-name">C++ 推荐引擎 (bRPC)</div>
+                    <div class="dep-meta mono" id="depCppMeta">检测中...</div>
+                </div>
+                <span class="pill" id="depCppPill">--</span>
+            </div>
+            <div class="dep-card">
+                <div>
+                    <div class="dep-name">FastAPI 业务网关</div>
+                    <div class="dep-meta mono" id="depPyMeta">检测中...</div>
+                </div>
+                <span class="pill" id="depPyPill">--</span>
+            </div>
+            <div class="dep-card">
+                <div>
+                    <div class="dep-name">PostgreSQL 数据库</div>
+                    <div class="dep-meta mono" id="depPgMeta">检测中...</div>
+                </div>
+                <span class="pill" id="depPgPill">--</span>
+            </div>
+            <div class="dep-card">
+                <div>
+                    <div class="dep-name">Redis 缓存 / 限流</div>
+                    <div class="dep-meta mono" id="depRedisMeta">检测中...</div>
+                </div>
+                <span class="pill" id="depRedisPill">--</span>
+            </div>
+        </section>
+
+        <!-- 2. 实时告警中心 -->
+        <section class="card">
+            <div class="card-head">
+                <div>
+                    <div class="card-title">实时预警与健康诊断</div>
+                    <div class="card-sub">自动巡检 C++ 存活/RSS、宿主机内存/磁盘/CPU 负载、数据库连接池、API 5xx 异常率及上游 CF 限流</div>
+                </div>
+                <span class="mono" style="font-size:12px;color:var(--ink-3)" id="alertCountText">--</span>
+            </div>
+            <div id="alertsRoot">
+                <div class="alert-ok-bar">正在拉取最新指标...</div>
+            </div>
+        </section>
+
+        <!-- 3. 宿主机资源 + C++ 核心引擎性能 -->
+        <section class="grid-2">
+            <!-- 宿主机指标 -->
+            <div class="card">
+                <div class="card-head">
+                    <div>
+                        <div class="card-title">宿主机资源水位 (CPU / 内存 / 磁盘)</div>
+                        <div class="card-sub" id="hostUptimeSub">Linux 轻量云服务器实时系统指标</div>
+                    </div>
+                </div>
+                <div class="kpi-row">
+                    <div class="kpi-box">
+                        <div class="kpi-label">1m / 5m 负载</div>
+                        <div class="kpi-val mono" id="kpiLoad">--</div>
+                        <div class="kpi-foot mono" id="kpiCores">-- 核</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">宿主机内存</div>
+                        <div class="kpi-val mono" id="kpiHostMem">--</div>
+                        <div class="kpi-foot mono" id="kpiHostMemDetail">-- / -- MB</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">根分区磁盘</div>
+                        <div class="kpi-val mono" id="kpiDisk">--</div>
+                        <div class="kpi-foot mono" id="kpiDiskDetail">-- / -- GB</div>
+                    </div>
+                </div>
+                <div class="meter-list">
+                    <div>
+                        <div class="meter-head"><span>内存使用率（≥80% 预警 / ≥90% 告急）</span><span class="mono" id="meterMemLabel">0%</span></div>
+                        <div class="meter-track"><div class="meter-fill" id="meterMemBar" style="width:0%;background:var(--green)"></div></div>
+                    </div>
+                    <div>
+                        <div class="meter-head"><span>磁盘使用率（≥80% 预警 / ≥90% 告急）</span><span class="mono" id="meterDiskLabel">0%</span></div>
+                        <div class="meter-track"><div class="meter-fill" id="meterDiskBar" style="width:0%;background:var(--blue)"></div></div>
+                    </div>
+                </div>
+                <div class="spark-wrap">
+                    <div class="spark-head">
+                        <span>宿主机内存 (%) · 近 120 次采样趋势</span>
+                        <span class="mono" id="sparkMemRange">--</span>
+                    </div>
+                    <svg class="spark-svg" id="sparkHostMem" viewBox="0 0 360 72" preserveAspectRatio="none"></svg>
+                </div>
+            </div>
+
+            <!-- C++ 核心引擎 -->
+            <div class="card">
+                <div class="card-head">
+                    <div>
+                        <div class="card-title">C++ 推荐核心引擎性能 (bRPC + RCU)</div>
+                        <div class="card-sub">无锁双缓冲快照 · 64-bit Bitmask 召回 · GBDT 在线精排</div>
+                    </div>
+                    <span class="pill" id="rerankBadge">GBDT: --</span>
+                </div>
+                <div class="kpi-row">
+                    <div class="kpi-box">
+                        <div class="kpi-label">C++ 常驻内存 RSS</div>
+                        <div class="kpi-val mono" id="kpiCppRss">--</div>
+                        <div class="kpi-foot mono">阈值 &lt; 250 MB</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">Echo 推题 P99 耗时</div>
+                        <div class="kpi-val mono" id="kpiCppP99">--</div>
+                        <div class="kpi-foot mono" id="kpiCppP50">P50: --</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">累计推荐请求 / 题数</div>
+                        <div class="kpi-val mono" id="kpiCppReq">--</div>
+                        <div class="kpi-foot mono" id="kpiCppQps">QPS: -- · 近1m: --</div>
+                    </div>
+                </div>
+                <div class="kv-grid">
+                    <div class="kv-item"><span class="kv-k">题库快照 / Elo 拟合</span><span class="kv-v mono" id="kvPool">--</span></div>
+                    <div class="kv-item"><span class="kv-k">Item-CF 倒排键 / RCU</span><span class="kv-v mono" id="kvSim">--</span></div>
+                    <div class="kv-item"><span class="kv-k">Profile LRU 命中率</span><span class="kv-v mono" id="kvCache">--</span></div>
+                    <div class="kv-item"><span class="kv-k">Singleflight 合并 / CF 报错</span><span class="kv-v mono" id="kvSf">--</span></div>
+                    <div class="kv-item"><span class="kv-k">召回通道 (Bitmask / CF / 兜底)</span><span class="kv-v mono" id="kvChannels">--</span></div>
+                    <div class="kv-item"><span class="kv-k">实时分桶调用 (A 组 / B 组)</span><span class="kv-v mono" id="kvAbCalls">--</span></div>
+                </div>
+                <div class="spark-wrap">
+                    <div class="spark-head">
+                        <span>C++ Echo P99 (µs) · 近 120 次采样趋势</span>
+                        <span class="mono" id="sparkCppRange">--</span>
+                    </div>
+                    <svg class="spark-svg" id="sparkCppP99" viewBox="0 0 360 72" preserveAspectRatio="none"></svg>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. FastAPI 网关流量 + 服务端异常与崩溃堆栈日志 -->
+        <section class="grid-2">
+            <div class="card">
+                <div class="card-head">
+                    <div>
+                        <div class="card-title">FastAPI 网关流量与延迟分布</div>
+                        <div class="card-sub">不含监控自身轮询，真实反映用户业务请求延迟与错误率</div>
+                    </div>
+                </div>
+                <div class="kpi-row">
+                    <div class="kpi-box">
+                        <div class="kpi-label">业务请求总数</div>
+                        <div class="kpi-val mono" id="kpiApiTotal">--</div>
+                        <div class="kpi-foot mono" id="kpiApiBuckets">--</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">5xx 异常 / 429 限流</div>
+                        <div class="kpi-val mono" id="kpiApiErr">--</div>
+                        <div class="kpi-foot mono" id="kpiApiErrRate">错误率: --</div>
+                    </div>
+                    <div class="kpi-box">
+                        <div class="kpi-label">延迟 P50 / P95 / P99</div>
+                        <div class="kpi-val mono" id="kpiApiLat">--</div>
+                        <div class="kpi-foot mono" id="kpiApiP50">P50: -- ms</div>
+                    </div>
+                </div>
+                <div style="margin-top:8px;max-height:240px;overflow-y:auto;">
+                    <table>
+                        <thead>
+                            <tr><th>热门业务路由 (Top Routes)</th><th style="text-align:right">累计调用</th></tr>
+                        </thead>
+                        <tbody id="topRoutesBody">
+                            <tr><td colspan="2" style="color:var(--ink-3);text-align:center">暂无请求记录</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-head">
+                    <div>
+                        <div class="card-title">最近异常与 5xx 崩溃堆栈追踪</div>
+                        <div class="card-sub">自动捕获最近 50 条未处理异常和 5xx 响应（已脱敏，不含密钥/数据库密码）</div>
+                    </div>
+                    <span class="pill" id="errCountPill">0 条异常</span>
+                </div>
+                <div id="recentErrorsRoot" style="max-height:330px;overflow-y:auto;">
+                    <div class="alert-ok-bar">进程启动以来暂无 5xx 错误或未捕获异常。</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 5. 在线 A/B 实验与 7 日延迟 AC 转化归因 -->
+        <section class="card">
+            <div class="card-head">
+                <div>
+                    <div class="card-title">在线 A/B 实验效果与 7 日延迟 AC 转化归因</div>
+                    <div class="card-sub">后台静默按 CF 用户名 FNV-1a 哈希 50/50 分桶，自动对比旧版基线 (A) 与新版动态 IRT + GBDT 精排 (B) 的真实刷题转化</div>
+                </div>
+                <div class="controls">
+                    <select id="expSelect" title="选择实验 ID">
+                        <option value="rec_v3_gbdt_dyn_irt">当前实验: rec_v3_gbdt_dyn_irt</option>
+                        <option value="all">汇总全部实验 (all)</option>
+                    </select>
+                    <select id="expDaysSelect" title="统计窗口">
+                        <option value="7">近 7 天</option>
+                        <option value="30" selected>近 30 天</option>
+                        <option value="90">近 90 天</option>
+                    </select>
+                    <input type="text" id="attrHandleInput" placeholder="输入 CF 用户名手动归因" style="width:175px">
+                    <button class="btn" id="btnAttrOne" type="button">归因该账号</button>
+                    <button class="btn btn-primary" id="btnAttrBatch" type="button">一键归因近 14 天用户</button>
+                </div>
+            </div>
+
+            <div id="abRoot">
+                <div style="padding:18px;text-align:center;color:var(--ink-3)">正在加载 A/B 实验数据...</div>
+            </div>
+
+            <!-- 实验机制速查 -->
+            <details style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+                <summary style="cursor:pointer;font-size:12.5px;color:var(--ink-2);font-weight:600;user-select:none;">
+                    查看原理：这套 A/B 实验和 7 日 AC 归因到底是怎么自动跑起来的？
+                </summary>
+                <div class="flow-steps">
+                    <div class="flow-step">
+                        <span class="flow-step-num">Step 1 · 静默分流</span>
+                        <div class="flow-step-title">FNV-1a 确定性 50/50 分桶</div>
+                        <div class="flow-step-desc">用户在「个人推题」输入 CF 用户名时，C++ 引擎对 <code class="mono">username:experiment_id</code> 计算哈希：同一用户始终落在同一组，A 组走静态等权 IRT 基线，B 组启用 90 天衰减 IRT + 站内反馈 + GBDT 精排。</div>
+                    </div>
+                    <div class="flow-step">
+                        <span class="flow-step-num">Step 2 · 曝光埋点</span>
+                        <div class="flow-step-title">记录每次推题列表</div>
+                        <div class="flow-step-desc">前端静默将本次 <code class="mono">request_id</code>、分桶 (A/B) 和推荐出的每道题排位写入 PostgreSQL 的 <code class="mono">rec_impressions</code> 表，普通用户无感知。</div>
+                    </div>
+                    <div class="flow-step">
+                        <span class="flow-step-num">Step 3 · 行为 + 延迟 AC</span>
+                        <div class="flow-step-title">实时交互 + 7 天真实做题对齐</div>
+                        <div class="flow-step-desc">用户点开题目、收藏或跳过会实时打标；之后 7 天内只要该用户在 Codeforces 上真正 AC 了推荐过的题，同步或点击归因时会自动拉取 CF 提交记录并记为一次真实 AC 转化。</div>
+                    </div>
+                    <div class="flow-step">
+                        <span class="flow-step-num">Step 4 · 统计学验收</span>
+                        <div class="flow-step-title">NDCG@6 + 双比例 Z 检验</div>
+                        <div class="flow-step-desc">按「7日 AC=3 / 收藏=2 / 点击=1」算排序质量 NDCG@6，并用双比例 Z 检验算 p-value；当两组各积累 ≥20 次曝光且 <code class="mono">p &lt; 0.05</code> 时即可科学确认新策略显著更优。</div>
+                    </div>
+                </div>
+            </details>
+        </section>
+    </main>
+
+    <div class="toast" id="toast"></div>
+
+    <script>
+    (function () {
+        const IS_STAGING = window.location.pathname.startsWith('/staging/');
+        const API_BASE = IS_STAGING ? '/staging/api/v1' : '/api/v1';
+
+        const $ = (id) => document.getElementById(id);
+        $('linkPrometheus').href = API_BASE + '/metrics/prometheus';
+
+        let autoRefresh = true;
+        let timerId = null;
+        let toastTimer = null;
+
+        function showToast(msg) {
+            const el = $('toast');
+            el.textContent = msg;
+            el.classList.add('show');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+        }
+
+        function esc(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function fmtUptime(sec) {
+            const s = Math.max(0, Math.floor(Number(sec) || 0));
+            const d = Math.floor(s / 86400);
+            const h = Math.floor((s % 86400) / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            if (d > 0) return d + '天 ' + h + '小时 ' + m + '分';
+            if (h > 0) return h + '小时 ' + m + '分';
+            return m + '分 ' + (s % 60) + '秒';
+        }
+
+        function fmtTime(ms) {
+            const d = new Date(Number(ms) || Date.now());
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        }
+
+        function meterColor(pct) {
+            if (pct >= 90) return 'var(--red)';
+            if (pct >= 80) return 'var(--amber)';
+            return 'var(--green)';
+        }
+
+        function renderSparkline(svgEl, values, color, unit, minFloor) {
+            if (!svgEl) return { min: 0, max: 0 };
+            const pts = values.filter((v) => Number.isFinite(v));
+            if (pts.length < 2) {
+                svgEl.innerHTML = `<text x="180" y="40" text-anchor="middle" fill="#64748b" font-size="11">采样点累积中（每 5 秒自动记录）...</text>`;
+                return { min: pts[0] || 0, max: pts[0] || 0 };
+            }
+            const w = 360, h = 72, pad = 6;
+            const rawMin = Math.min(...pts);
+            const rawMax = Math.max(...pts);
+            const lo = minFloor != null ? Math.min(minFloor, rawMin) : rawMin;
+            const hi = Math.max(rawMax, lo + 1e-3);
+            const span = hi - lo;
+
+            const coords = pts.map((v, idx) => {
+                const x = pad + (idx / (pts.length - 1)) * (w - pad * 2);
+                const y = h - pad - ((v - lo) / span) * (h - pad * 2);
+                return [x.toFixed(1), y.toFixed(1)];
+            });
+            const poly = coords.map((c) => c.join(',')).join(' ');
+            const area = `${coords[0][0]},${h - pad} ${poly} ${coords[coords.length - 1][0]},${h - pad}`;
+            const last = coords[coords.length - 1];
+
+            svgEl.innerHTML = `
+                <line x1="${pad}" y1="${h / 2}" x2="${w - pad}" y2="${h / 2}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3" />
+                <polygon points="${area}" fill="${color}" fill-opacity="0.14" />
+                <polyline points="${poly}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+                <circle cx="${last[0]}" cy="${last[1]}" r="3.2" fill="${color}" />
+            `;
+            return { min: rawMin, max: rawMax };
+        }
+
+        function setPill(el, kind, text) {
+            el.className = 'pill ' + (kind === 'ok' ? 'pill-ok' : kind === 'warn' ? 'pill-warn' : 'pill-crit');
+            el.innerHTML = `<span class="dot"></span>${esc(text)}`;
+        }
+
+        function renderMetrics(data) {
+            const env = String(data.env || (IS_STAGING ? 'staging' : 'prod')).toUpperCase();
+            const envBadge = $('envBadge');
+            envBadge.textContent = 'ENV: ' + env;
+            envBadge.className = 'pill ' + (env === 'STAGING' ? 'pill-env-staging' : 'pill-env-prod');
+
+            const status = data.status || 'ok';
+            const healthMap = { ok: ['ok', '系统正常'], warn: ['warn', '存在预警'], critical: ['crit', '服务异常'] };
+            const [hk, ht] = healthMap[status] || ['ok', '系统正常'];
+            setPill($('healthBadge'), hk, ht);
+            $('lastUpdatedText').textContent = `最近刷新: ${fmtTime(data.timestamp_ms)} · API 入口: ${API_BASE}`;
+
+            // Dependencies
+            const dep = data.dependencies || {};
+            const py = data.python_api || {};
+            const host = data.host || {};
+            const cpp = data.cpp_engine;
+            const pool = data.db_pool || {};
+
+            setPill($('depCppPill'), dep.cpp_ok ? 'ok' : 'crit', dep.cpp_ok ? 'ONLINE' : 'OFFLINE');
+            $('depCppMeta').textContent = dep.cpp_ok
+                ? `ping ${dep.cpp_ping_ms != null ? dep.cpp_ping_ms + ' ms' : '--'} · RSS ${cpp.rss_mb} MB`
+                : '无法连接 bRPC /HttpService/Metrics';
+
+            setPill($('depPyPill'), 'ok', 'ONLINE');
+            $('depPyMeta').textContent = `运行时长 ${fmtUptime(py.uptime_sec)} · RSS ${host.python_rss_mb || 0} MB`;
+
+            setPill($('depPgPill'), dep.pg_ok ? 'ok' : 'crit', dep.pg_ok ? 'ONLINE' : 'DOWN');
+            const poolUsed = pool.pool_available != null && pool.pool_size != null
+                ? `${Math.max(0, pool.pool_size - pool.pool_available)}/${pool.pool_size} 活跃`
+                : (pool.pool_size != null ? `池大小 ${pool.pool_size}` : '连接池正常');
+            $('depPgMeta').textContent = dep.pg_ok ? `${poolUsed} · 等待 ${pool.requests_waiting || 0}` : 'SELECT 1 探活失败';
+
+            setPill($('depRedisPill'), dep.redis_ok ? 'ok' : 'crit', dep.redis_ok ? 'ONLINE' : 'DOWN');
+            $('depRedisMeta').textContent = dep.redis_ok ? 'PING PONG 正常' : 'Redis 连接失败';
+
+            // Alerts
+            const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+            $('alertCountText').textContent = alerts.length ? `活跃告警 ${alerts.length} 项` : '0 项活跃告警';
+            if (!alerts.length) {
+                $('alertsRoot').innerHTML = `<div class="alert-ok-bar"><span>✓ 全部核心服务健康运行中，10 项系统与业务阈值均处于安全区间。</span><span class="mono">ALL CLEAR</span></div>`;
+            } else {
+                $('alertsRoot').innerHTML = `<div class="alert-list">${alerts.map((a) => `
+                    <div class="alert-item ${a.level === 'critical' ? 'critical' : 'warn'}">
+                        <div class="alert-item-top">
+                            <span class="alert-item-title">${a.level === 'critical' ? '🚨' : '⚠️'} ${esc(a.title)}</span>
+                            <span class="pill ${a.level === 'critical' ? 'pill-crit' : 'pill-warn'} mono">${esc(a.value)}</span>
+                        </div>
+                        <div class="alert-item-desc">${esc(a.detail)}</div>
+                        <div class="mono" style="font-size:11px;color:var(--ink-3)">CODE: ${esc(a.code)}</div>
+                    </div>
+                `).join('')}</div>`;
+            }
+
+            // Host
+            $('hostUptimeSub').textContent = `宿主机连续运行 ${fmtUptime(host.host_uptime_sec)} · ${host.cpu_cores || 1} vCPU`;
+            $('kpiLoad').textContent = `${host.load_1m ?? '--'} / ${host.load_5m ?? '--'}`;
+            $('kpiCores').textContent = `${host.cpu_cores || 1} 核 · 单核负载 ${host.load_per_core ?? 0}`;
+            $('kpiHostMem').textContent = `${host.mem_used_pct ?? 0}%`;
+            $('kpiHostMemDetail').textContent = `${Math.round(host.mem_used_mb || 0)} / ${Math.round(host.mem_total_mb || 0)} MB`;
+            $('kpiDisk').textContent = `${host.disk_used_pct ?? 0}%`;
+            $('kpiDiskDetail').textContent = `${host.disk_used_gb ?? 0} / ${host.disk_total_gb ?? 0} GB`;
+
+            const memPct = Number(host.mem_used_pct || 0);
+            $('meterMemLabel').textContent = `${memPct.toFixed(1)}%`;
+            $('meterMemBar').style.width = `${Math.min(100, memPct)}%`;
+            $('meterMemBar').style.background = meterColor(memPct);
+
+            const diskPct = Number(host.disk_used_pct || 0);
+            $('meterDiskLabel').textContent = `${diskPct.toFixed(1)}%`;
+            $('meterDiskBar').style.width = `${Math.min(100, diskPct)}%`;
+            $('meterDiskBar').style.background = meterColor(diskPct);
+
+            // C++ engine
+            const ts = Array.isArray(data.timeseries) ? data.timeseries : [];
+            const memStats = renderSparkline($('sparkHostMem'), ts.map((p) => Number(p.host_mem_pct)), '#34d399', '%', 0);
+            $('sparkMemRange').textContent = ts.length >= 2 ? `min ${memStats.min.toFixed(1)}% · max ${memStats.max.toFixed(1)}%` : `${ts.length} 点`;
+
+            if (cpp) {
+                const tr = cpp.traffic || {};
+                const ch = cpp.channels || {};
+                const ca = cpp.cache || {};
+                setPill($('rerankBadge'), cpp.rerank_model_loaded ? 'ok' : 'warn',
+                    cpp.rerank_model_loaded ? `GBDT ${cpp.rerank_model_trees || 0}树 (${cpp.rerank_model_version || 'on'})` : 'GBDT 未加载');
+                $('kpiCppRss').textContent = `${cpp.rss_mb ?? '--'} MB`;
+                $('kpiCppP99').textContent = `${tr.echo_p99_us ?? 0} µs`;
+                $('kpiCppP50').textContent = `P50: ${tr.echo_p50_us ?? 0} µs · 补题P99: ${tr.upsolve_p99_us ?? 0} µs`;
+                $('kpiCppReq').textContent = `${tr.requests_total ?? 0} / ${tr.feeds_returned_total ?? 0}`;
+                $('kpiCppQps').textContent = `QPS: ${tr.echo_qps ?? 0} · 近1m: ${tr.requests_1m ?? 0}`;
+
+                $('kvPool').textContent = `${cpp.problem_pool_size ?? 0} 题 (+${cpp.elo_estimated_count ?? 0} Elo)`;
+                $('kvSim').textContent = `${cpp.item_sim_keys ?? 0} 键 · RCU v${cpp.problem_rcu_version || 1}/${cpp.item_sim_rcu_version || 1}`;
+                $('kvCache').textContent = `${ca.hit_rate_pct ?? 0}% (${ca.profile_entries ?? 0} 缓存)`;
+                $('kvSf').textContent = `${ca.singleflight_coalesced ?? 0} 次合并 / ${ca.cf_api_errors ?? 0} 错`;
+                $('kvChannels').textContent = `${ch.bitmask_hits ?? 0} / ${ch.item_cf_hits ?? 0} / ${ch.fallback_hits ?? 0}`;
+                $('kvAbCalls').textContent = `A: ${ch.ab_bucket_a ?? 0} · B: ${ch.ab_bucket_b ?? 0} (精排 ${ch.rerank_model_calls ?? 0})`;
+            } else {
+                setPill($('rerankBadge'), 'crit', 'C++ 引擎离线');
+                $('kpiCppRss').textContent = 'OFFLINE';
+                $('kpiCppP99').textContent = '--';
+            }
+
+            const cppStats = renderSparkline($('sparkCppP99'), ts.map((p) => Number(p.cpp_p99_us)), '#60a5fa', 'µs', 0);
+            $('sparkCppRange').textContent = ts.length >= 2 ? `min ${Math.round(cppStats.min)}µs · max ${Math.round(cppStats.max)}µs` : `${ts.length} 点`;
+
+            // FastAPI traffic
+            $('kpiApiTotal').textContent = String(py.requests_total ?? 0);
+            const sb = py.status_buckets || {};
+            $('kpiApiBuckets').textContent = `2xx:${sb['2xx'] || 0} 4xx:${sb['4xx'] || 0} 5xx:${sb['5xx'] || 0}`;
+            $('kpiApiErr').textContent = `${py.errors_5xx_total ?? 0} / ${py.rate_limited_429_total ?? 0}`;
+            $('kpiApiErrRate').textContent = `5xx 错误率: ${py.error_rate_pct ?? 0}%`;
+            $('kpiApiLat').textContent = `${py.latency_p99_ms ?? 0} ms`;
+            $('kpiApiP50').textContent = `P50: ${py.latency_p50_ms ?? 0} · P95: ${py.latency_p95_ms ?? 0} ms`;
+
+            const routes = Array.isArray(py.top_routes) ? py.top_routes : [];
+            $('topRoutesBody').innerHTML = routes.length
+                ? routes.map((r) => `<tr><td class="mono">${esc(r.route)}</td><td class="mono" style="text-align:right;font-weight:600">${r.count}</td></tr>`).join('')
+                : `<tr><td colspan="2" style="color:var(--ink-3);text-align:center">暂无业务路由请求记录</td></tr>`;
+
+            // Recent errors
+            const errs = Array.isArray(data.recent_errors) ? data.recent_errors : [];
+            setPill($('errCountPill'), errs.length ? 'warn' : 'ok', `${errs.length} 条异常`);
+            if (!errs.length) {
+                $('recentErrorsRoot').innerHTML = `<div class="alert-ok-bar">进程启动以来暂无 5xx 错误或未捕获异常。</div>`;
+            } else {
+                $('recentErrorsRoot').innerHTML = errs.map((e) => `
+                    <div class="err-item">
+                        <div class="err-head">
+                            <div>
+                                <span class="pill pill-crit mono">${e.status_code}</span>
+                                <strong class="mono" style="margin-left:6px">${esc(e.method)} ${esc(e.path)}</strong>
+                            </div>
+                            <span class="mono" style="font-size:11.5px;color:var(--ink-3)">${fmtTime(e.ts_ms)} · ${esc(e.error_type)}</span>
+                        </div>
+                        <div style="margin-top:6px;font-size:12px;color:var(--ink-2)">${esc(e.detail)}</div>
+                        ${e.traceback ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11.5px;color:#fca5a5">展开堆栈 Traceback</summary><pre class="err-tb">${esc(e.traceback)}</pre></details>` : ''}
+                    </div>
+                `).join('');
+            }
+        }
+
+        function renderAbSummary(data) {
+            const sel = $('expSelect');
+            const currentVal = sel.value;
+            const known = new Set(['rec_v3_gbdt_dyn_irt', 'all']);
+            const avail = Array.isArray(data.available_experiments) ? data.available_experiments : [];
+            const opts = [
+                `<option value="rec_v3_gbdt_dyn_irt">当前主实验: rec_v3_gbdt_dyn_irt</option>`,
+                `<option value="all">汇总全部实验 (all)</option>`,
+            ];
+            for (const item of avail) {
+                if (item.experiment_id && !known.has(item.experiment_id)) {
+                    known.add(item.experiment_id);
+                    opts.push(`<option value="${esc(item.experiment_id)}">历史实验: ${esc(item.experiment_id)} (${item.impressions} 曝光)</option>`);
+                }
+            }
+            sel.innerHTML = opts.join('');
+            if ([...sel.options].some((o) => o.value === currentVal)) {
+                sel.value = currentVal;
+            }
+
+            const a = (data.buckets && data.buckets.A) || {};
+            const b = (data.buckets && data.buckets.B) || {};
+            const sig = data.significance || {};
+            const fmtSig = (s, lowerBetter) => {
+                if (!s) return '--';
+                const diff = Number(s.lift_abs || 0);
+                const sign = diff > 0 ? '+' : '';
+                const good = lowerBetter ? diff < 0 : diff > 0;
+                const badge = s.significant
+                    ? `<span class="pill ${good ? 'pill-ok' : 'pill-crit'}">显著 (p=${s.p_value})</span>`
+                    : `<span class="pill">样本累积中 (p=${s.p_value})</span>`;
+                return `<span class="mono" style="margin-right:8px;font-weight:700">${sign}${diff.toFixed(2)}pp</span> <span class="mono" style="color:var(--ink-3);margin-right:8px">Z=${s.z_score}</span> ${badge}`;
+            };
+
+            const renderBucketCard = (bk, isTreatment) => `
+                <div class="ab-bucket ${isTreatment ? 'treatment' : ''}">
+                    <div class="ab-bucket-title">
+                        <span>${esc(bk.label || bk.bucket)}</span>
+                        <span class="pill ${isTreatment ? 'pill-env-prod' : ''}">Bucket ${esc(bk.bucket)}</span>
+                    </div>
+                    <div class="ab-metric-row"><span>总曝光题目数 / 推荐请求数</span><span class="mono">${bk.impressions || 0} / ${bk.requests || 0}</span></div>
+                    <div class="ab-metric-row"><span>覆盖独立选手数</span><span class="mono">${bk.unique_users || 0}</span></div>
+                    <div class="ab-metric-row"><span>点击率 (CTR)</span><span class="mono">${bk.ctr_pct || 0}% (${bk.clicks || 0})</span></div>
+                    <div class="ab-metric-row"><span>收藏转化率</span><span class="mono">${bk.bookmark_rate_pct || 0}% (${bk.bookmarks || 0})</span></div>
+                    <div class="ab-metric-row"><span>跳过率（越低越好）</span><span class="mono">${bk.skip_rate_pct || 0}% (${bk.skips || 0})</span></div>
+                    <div class="ab-metric-row"><span>7 日真实 AC 转化率</span><span class="mono" style="color:#34d399">${bk.ac_7d_rate_pct || 0}% (${bk.ac_7d_count || 0})</span></div>
+                    <div class="ab-metric-row"><span>排序质量 NDCG@6</span><span class="mono">${Number(bk.ndcg_at_6 || 0).toFixed(4)}</span></div>
+                    <div class="ab-metric-row"><span>中位 AC 耗时</span><span class="mono">${bk.median_time_to_ac_min != null ? bk.median_time_to_ac_min + ' 分钟' : '—'}</span></div>
+                </div>
+            `;
+
+            $('abRoot').innerHTML = `
+                <div class="ab-grid">
+                    ${renderBucketCard(a, false)}
+                    ${renderBucketCard(b, true)}
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>双比例 Z 检验（实验组 B 相对 对照组 A）</th><th>差值与统计学显著性</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>7 日真实 AC 转化率差值（核心北极星指标）</td><td>${fmtSig(sig.ac_7d, false)}</td></tr>
+                        <tr><td>CTR 点击率差值</td><td>${fmtSig(sig.ctr, false)}</td></tr>
+                        <tr><td>跳过率差值（负值代表更贴合水平）</td><td>${fmtSig(sig.skip, true)}</td></tr>
+                    </tbody>
+                </table>
+            `;
+        }
+
+        async function refreshMetrics() {
+            try {
+                const res = await fetch(API_BASE + '/metrics', { cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+                renderMetrics(data);
+            } catch (err) {
+                setPill($('healthBadge'), 'crit', '监控接口异常');
+                $('alertsRoot').innerHTML = `<div class="alert-item critical"><div class="alert-item-title">🚨 无法读取 ${esc(API_BASE)}/metrics</div><div class="alert-item-desc">${esc(err && err.message ? err.message : err)}</div></div>`;
+            }
+        }
+
+        async function refreshExperiments() {
+            const expId = encodeURIComponent($('expSelect').value || 'rec_v3_gbdt_dyn_irt');
+            const days = encodeURIComponent($('expDaysSelect').value || '30');
+            try {
+                const res = await fetch(`${API_BASE}/experiments/summary?experiment_id=${expId}&days=${days}`, { cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+                renderAbSummary(data);
+            } catch (err) {
+                $('abRoot').innerHTML = `<div class="alert-item warn"><div class="alert-item-title">加载 A/B 实验数据失败</div><div class="alert-item-desc">${esc(err && err.message ? err.message : err)}</div></div>`;
+            }
+        }
+
+        async function refreshAll() {
+            await Promise.all([refreshMetrics(), refreshExperiments()]);
+        }
+
+        async function triggerAttribution(handle) {
+            const btn1 = $('btnAttrOne');
+            const btn2 = $('btnAttrBatch');
+            btn1.disabled = btn2.disabled = true;
+            try {
+                const res = await fetch(`${API_BASE}/experiments/attribute`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cf_handle: handle }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+                if (handle === '__all_recent__') {
+                    showToast(`批量归因完成：扫描 ${data.handles_scanned || 0} 位活跃用户，新确认 ${data.attributed || 0} 条 7 日 AC 转化`);
+                } else {
+                    showToast(`账号 ${handle} 归因完成：新确认 ${data.attributed || 0} 条 7 日 AC 转化`);
+                }
+                await refreshExperiments();
+            } catch (err) {
+                showToast('归因失败：' + (err && err.message ? err.message : err));
+            } finally {
+                btn1.disabled = btn2.disabled = false;
+            }
+        }
+
+        function resetTimer() {
+            clearInterval(timerId);
+            if (autoRefresh) {
+                timerId = setInterval(refreshMetrics, 5000);
+            }
+        }
+
+        $('btnAutoRefresh').addEventListener('click', () => {
+            autoRefresh = !autoRefresh;
+            const btn = $('btnAutoRefresh');
+            btn.classList.toggle('active', autoRefresh);
+            btn.textContent = autoRefresh ? '● 每 5s 自动刷新' : '○ 自动刷新已暂停';
+            resetTimer();
+        });
+        $('btnRefreshNow').addEventListener('click', () => {
+            refreshAll();
+            showToast('已刷新监控与实验数据');
+        });
+        $('expSelect').addEventListener('change', refreshExperiments);
+        $('expDaysSelect').addEventListener('change', refreshExperiments);
+        $('btnAttrOne').addEventListener('click', () => {
+            const h = ($('attrHandleInput').value || '').trim();
+            if (!h) {
+                showToast('请先输入要归因的 Codeforces 用户名');
+                return;
+            }
+            triggerAttribution(h);
+        });
+        $('btnAttrBatch').addEventListener('click', () => triggerAttribution('__all_recent__'));
+
+        refreshAll();
+        resetTimer();
+    })();
+    </script>
+</body>
+</html>

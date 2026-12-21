@@ -5,7 +5,7 @@ import statistics
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-DEFAULT_EXPERIMENT_ID = "rec_v2_dyn_irt_fb"
+DEFAULT_EXPERIMENT_ID = "rec_v3_gbdt_dyn_irt"
 ATTRIBUTION_WINDOW_SEC = 7 * 86400
 CLOCK_SKEW_GRACE_SEC = 120
 
@@ -18,7 +18,7 @@ def ensure_experiments_schema(cur) -> None:
             request_id TEXT NOT NULL,
             account_id TEXT NOT NULL DEFAULT '',
             cf_handle_lower TEXT NOT NULL DEFAULT '',
-            experiment_id TEXT NOT NULL DEFAULT 'rec_v2_dyn_irt_fb',
+            experiment_id TEXT NOT NULL DEFAULT 'rec_v3_gbdt_dyn_irt',
             bucket TEXT NOT NULL DEFAULT 'B',
             problem_id TEXT NOT NULL,
             rank_pos INT NOT NULL DEFAULT 1,
@@ -247,24 +247,63 @@ def compute_experiment_summary(
     exp_id = (experiment_id or DEFAULT_EXPERIMENT_ID).strip()[:64]
     win_days = max(1, min(365, int(days or 30)))
 
-    cur.execute(
-        """
-        SELECT bucket, request_id, cf_handle_lower, rank_pos,
-               clicked, bookmarked, skipped, ac_7d, time_to_ac_sec
-        FROM rec_impressions
-        WHERE experiment_id = %s
-          AND exposed_at >= NOW() - (%s || ' days')::INTERVAL
-        ORDER BY request_id, rank_pos ASC
-        """,
-        (exp_id, str(win_days)),
-    )
+    available_experiments: List[Dict[str, Any]] = []
+    try:
+        cur.execute(
+            """
+            SELECT experiment_id, COUNT(*)::BIGINT, COUNT(DISTINCT request_id)::BIGINT
+            FROM rec_impressions
+            GROUP BY experiment_id
+            ORDER BY MAX(exposed_at) DESC
+            LIMIT 20
+            """
+        )
+        for row in cur.fetchall() or []:
+            if row and row[0]:
+                available_experiments.append(
+                    {
+                        "experiment_id": str(row[0]),
+                        "impressions": int(row[1] or 0),
+                        "requests": int(row[2] or 0),
+                    }
+                )
+    except Exception:
+        available_experiments = []
+
+    if exp_id.lower() == "all":
+        cur.execute(
+            """
+            SELECT bucket, request_id, cf_handle_lower, rank_pos,
+                   clicked, bookmarked, skipped, ac_7d, time_to_ac_sec
+            FROM rec_impressions
+            WHERE exposed_at >= NOW() - (%s || ' days')::INTERVAL
+            ORDER BY request_id, rank_pos ASC
+            """,
+            (str(win_days),),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT bucket, request_id, cf_handle_lower, rank_pos,
+                   clicked, bookmarked, skipped, ac_7d, time_to_ac_sec
+            FROM rec_impressions
+            WHERE experiment_id = %s
+              AND exposed_at >= NOW() - (%s || ' days')::INTERVAL
+            ORDER BY request_id, rank_pos ASC
+            """,
+            (exp_id, str(win_days)),
+        )
     rows = cur.fetchall()
 
     buckets: Dict[str, Dict[str, Any]] = {}
     for bkt_key in ("A", "B"):
         buckets[bkt_key] = {
             "bucket": bkt_key,
-            "label": "对照组 A（静态等权 IRT 基线）" if bkt_key == "A" else "实验组 B（动态衰减 IRT + 行为反馈）",
+            "label": (
+                "对照组 A（静态等权 IRT 基线）"
+                if bkt_key == "A"
+                else "实验组 B（动态衰减 IRT + GBDT 精排 + 行为反馈）"
+            ),
             "impressions": 0,
             "requests": set(),
             "users": set(),
@@ -328,6 +367,8 @@ def compute_experiment_summary(
     b = out_buckets["B"]
     return {
         "experiment_id": exp_id,
+        "default_experiment_id": DEFAULT_EXPERIMENT_ID,
+        "available_experiments": available_experiments,
         "window_days": win_days,
         "generated_at_ms": int(time.time() * 1000),
         "buckets": out_buckets,

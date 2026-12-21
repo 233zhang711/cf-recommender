@@ -77,6 +77,33 @@ def run_experiment_attribution(
     handle = (req.cf_handle or "").strip()
     with get_db() as conn:
         with conn.cursor() as cur:
+            if handle == "__all_recent__":
+                cur.execute(
+                    """
+                    SELECT DISTINCT cf_handle_lower
+                    FROM rec_impressions
+                    WHERE cf_handle_lower <> ''
+                      AND ac_7d = FALSE
+                      AND exposed_at >= NOW() - INTERVAL '14 days'
+                    LIMIT 12
+                    """
+                )
+                handles = [str(r[0]) for r in (cur.fetchall() or []) if r and r[0]]
+                total_attr = 0
+                scanned = 0
+                for h in handles:
+                    try:
+                        solved_ts = _fetch_cf_solved_timestamps(h)
+                        total_attr += attribute_delayed_ac(cur, h, solved_ts or {})
+                        scanned += 1
+                    except Exception:
+                        continue
+                return {
+                    "ok": True,
+                    "mode": "batch_recent",
+                    "handles_scanned": scanned,
+                    "attributed": total_attr,
+                }
             if not handle and raw_tok:
                 acc = find_account_by_raw_token(cur, raw_tok)
                 if acc:

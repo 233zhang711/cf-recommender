@@ -31,29 +31,73 @@ def health():
 @router.get("/api/v1/metrics")
 def get_system_metrics():
     py_snap = metrics_collector.snapshot_python()
+    host_snap = collect_host_metrics()
+
     cpp_snap: Optional[Dict[str, Any]] = None
+    cpp_ping_ms: Optional[float] = None
+    t_cpp = time.perf_counter()
     try:
         cpp_snap = _post_brpc_json("Metrics", {}, timeout=3)
+        cpp_ping_ms = round((time.perf_counter() - t_cpp) * 1000.0, 2)
     except Exception:
         cpp_snap = None
+
+    pg_ok = True
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except Exception:
+        pg_ok = False
+
+    redis_ok = True
+    try:
+        redis_ok = bool(redis_client.ping())
+    except Exception:
+        redis_ok = False
+
+    db_stats = pool_stats()
+    metrics_collector.record_timeseries_point(py_snap, cpp_snap, host_snap)
+    alert_eval = evaluate_alerts(
+        py_snap,
+        cpp_snap,
+        host_snap,
+        db_stats,
+        redis_ok=redis_ok,
+        pg_ok=pg_ok,
+    )
+
     return {
         "env": APP_ENV,
+        "timestamp_ms": int(time.time() * 1000),
+        "status": alert_eval["status"],
+        "alerts": alert_eval["alerts"],
+        "dependencies": {
+            "cpp_ok": cpp_snap is not None,
+            "cpp_ping_ms": cpp_ping_ms,
+            "pg_ok": pg_ok,
+            "redis_ok": redis_ok,
+        },
+        "host": host_snap,
         "python_api": py_snap,
         "cpp_engine": cpp_snap,
-        "db_pool": pool_stats(),
+        "db_pool": db_stats,
+        "timeseries": metrics_collector.snapshot_timeseries(),
+        "recent_errors": metrics_collector.snapshot_recent_errors(30),
     }
 
 
 @router.get("/api/v1/metrics/prometheus", response_class=PlainTextResponse)
 def get_prometheus_metrics():
     py_snap = metrics_collector.snapshot_python()
+    host_snap = collect_host_metrics()
     cpp_snap: Optional[Dict[str, Any]] = None
     try:
         cpp_snap = _post_brpc_json("Metrics", {}, timeout=3)
     except Exception:
         cpp_snap = None
     return PlainTextResponse(
-        content=build_prometheus_text(py_snap, cpp_snap),
+        content=build_prometheus_text(py_snap, cpp_snap, host_snap),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )
 

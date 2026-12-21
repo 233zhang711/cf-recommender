@@ -5,6 +5,7 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts")))
 
+import experiments
 import fit_unrated_elo
 import observability
 import planner
@@ -99,6 +100,86 @@ class TestV10Upgrades(unittest.TestCase):
         f_lo = [0.2] + [0.0] * 13
         self.assertAlmostEqual(train_reranker.eval_tree(tree, f_hi), 0.7)
         self.assertAlmostEqual(train_reranker.eval_tree(tree, f_lo), -0.4)
+
+    def test_host_metrics_alerts_and_error_sanitization(self):
+        host = observability.collect_host_metrics()
+        self.assertGreaterEqual(host["cpu_cores"], 1)
+        self.assertGreaterEqual(host["mem_total_mb"], 0.0)
+        self.assertGreaterEqual(host["disk_total_gb"], 0.0)
+
+        col = observability.MetricsCollector()
+        col.record_error(
+            "POST",
+            "/api/v1/planner/generate?token=secret123",
+            500,
+            "RuntimeError",
+            "failed connecting postgresql://user:pass@127.0.0.1/db with Bearer abc.def",
+            "Traceback: password=my_pw",
+        )
+        errs = col.snapshot_recent_errors()
+        self.assertEqual(len(errs), 1)
+        self.assertNotIn("secret123", errs[0]["path"])
+        self.assertNotIn("user:pass", errs[0]["detail"])
+        self.assertNotIn("abc.def", errs[0]["detail"])
+        self.assertNotIn("my_pw", errs[0]["traceback"])
+
+        py_ok = {"requests_total": 50, "errors_5xx_total": 0, "error_rate_pct": 0.0, "rate_limited_429_total": 0}
+        cpp_ok = {"rss_mb": 68.0, "rerank_model_loaded": True, "cache": {"cf_api_errors": 0}, "traffic": {"echo_p99_us": 200}}
+        host_ok = {"mem_used_pct": 45.0, "disk_used_pct": 30.0, "load_per_core": 0.4, "load_1m": 0.8, "cpu_cores": 2}
+        col.record_timeseries_point(py_ok, cpp_ok, host_ok, force=True)
+        self.assertEqual(len(col.snapshot_timeseries()), 1)
+
+        ev_ok = observability.evaluate_alerts(py_ok, cpp_ok, host_ok, {"closed": False, "requests_waiting": 0})
+        self.assertEqual(ev_ok["status"], "ok")
+        self.assertEqual(ev_ok["alerts"], [])
+
+        ev_crit = observability.evaluate_alerts(
+            {"requests_total": 20, "errors_5xx_total": 3, "error_rate_pct": 15.0, "rate_limited_429_total": 0},
+            None,
+            {"mem_used_pct": 93.5, "disk_used_pct": 91.0, "load_per_core": 3.0, "load_1m": 6.0, "cpu_cores": 2},
+            {"closed": True},
+            redis_ok=False,
+            pg_ok=False,
+        )
+        self.assertEqual(ev_crit["status"], "critical")
+        codes = {a["code"] for a in ev_crit["alerts"]}
+        self.assertIn("CPP_ENGINE_DOWN", codes)
+        self.assertIn("HOST_MEM_CRIT", codes)
+        self.assertIn("HOST_DISK_CRIT", codes)
+        self.assertIn("API_5XX_RATE_CRIT", codes)
+        self.assertIn("PG_DOWN", codes)
+        self.assertIn("REDIS_DOWN", codes)
+
+        prom = observability.build_prometheus_text(py_ok, cpp_ok, host_ok)
+        self.assertIn("cfrec_cpp_up 1", prom)
+        self.assertIn("cfrec_host_memory_used_percent 45.0", prom)
+
+    def test_experiment_summary_all_and_default_id(self):
+        self.assertEqual(experiments.DEFAULT_EXPERIMENT_ID, "rec_v3_gbdt_dyn_irt")
+
+        class FakeCursor:
+            def __init__(self):
+                self._step = 0
+
+            def execute(self, _sql, _params=None):
+                self._step += 1
+
+            def fetchall(self):
+                if self._step == 1:
+                    return [("rec_v3_gbdt_dyn_irt", 4, 2)]
+                return [
+                    ("A", "req1", "alice", 1, True, False, False, False, None),
+                    ("A", "req1", "alice", 2, False, False, True, False, None),
+                    ("B", "req2", "bob", 1, True, True, False, True, 900),
+                    ("B", "req2", "bob", 2, False, False, False, False, None),
+                ]
+
+        summary = experiments.compute_experiment_summary(FakeCursor(), experiment_id="all", days=30)
+        self.assertEqual(summary["experiment_id"], "all")
+        self.assertEqual(len(summary["available_experiments"]), 1)
+        self.assertEqual(summary["buckets"]["A"]["impressions"], 2)
+        self.assertEqual(summary["buckets"]["B"]["ac_7d_count"], 1)
+        self.assertAlmostEqual(summary["buckets"]["B"]["median_time_to_ac_min"], 15.0)
 
 
 if __name__ == "__main__":
