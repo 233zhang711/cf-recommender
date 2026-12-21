@@ -69,6 +69,10 @@ public:
         std::string username;
         int rating = 1100;
         int count = 5;
+        bool variant_mode = false;
+        int target_rating = 0;
+        int rating_tolerance = 200;
+        std::vector<std::string> fallback_tags;
         std::unordered_set<std::string> exclude_ids;
         std::shared_ptr<const UserProfile> user_prof;
 
@@ -85,6 +89,24 @@ public:
             if (doc.HasMember("count") && doc["count"].IsInt()) {
                 count = std::clamp(doc["count"].GetInt(), 1, 12);
             }
+            if (doc.HasMember("variant_mode") && doc["variant_mode"].IsBool()) {
+                variant_mode = doc["variant_mode"].GetBool();
+            }
+            if (doc.HasMember("target_rating") && doc["target_rating"].IsInt() &&
+                doc["target_rating"].GetInt() > 0) {
+                target_rating = std::clamp(doc["target_rating"].GetInt(), 800, 3500);
+            }
+            if (doc.HasMember("rating_tolerance") && doc["rating_tolerance"].IsInt()) {
+                rating_tolerance = std::clamp(doc["rating_tolerance"].GetInt(), 100, 600);
+            }
+            if (doc.HasMember("tags") && doc["tags"].IsArray()) {
+                for (butil::rapidjson::SizeType i = 0; i < doc["tags"].Size(); ++i) {
+                    if (doc["tags"][i].IsString()) {
+                        std::string t = doc["tags"][i].GetString();
+                        if (!t.empty()) fallback_tags.push_back(std::move(t));
+                    }
+                }
+            }
             if (doc.HasMember("exclude_ids") && doc["exclude_ids"].IsArray()) {
                 for (butil::rapidjson::SizeType i = 0; i < doc["exclude_ids"].Size(); ++i) {
                     if (doc["exclude_ids"][i].IsString()) {
@@ -100,42 +122,112 @@ public:
         auto problems_ptr = CfProblemHandler::Get();
         auto item_sim = ItemSimilarityTable::GetSnapshot();
 
-        if (problems_ptr && item_sim && !problem_id.empty()) {
+        if (problems_ptr && !problem_id.empty()) {
             const auto& problems = problems_ptr->GetProblems();
             std::string seed_base_title;
+            std::unordered_set<std::string> seed_tags(fallback_tags.begin(), fallback_tags.end());
             int seed_idx = problems_ptr->FindIndexById(problem_id);
             if (seed_idx >= 0 && static_cast<size_t>(seed_idx) < problems.size()) {
-                seed_base_title = NormalizeBaseTitle(problems[static_cast<size_t>(seed_idx)]->title());
+                const auto& seed_p = *problems[static_cast<size_t>(seed_idx)];
+                seed_base_title = NormalizeBaseTitle(seed_p.title());
+                if (target_rating <= 0 && seed_p.rating() > 0) {
+                    target_rating = seed_p.rating();
+                }
+                for (int t = 0; t < seed_p.tag_size(); ++t) {
+                    seed_tags.insert(seed_p.tag(t));
+                }
+            }
+            if (target_rating <= 0) target_rating = rating;
+
+            std::unordered_set<std::string> used_ids;
+            used_ids.insert(problem_id);
+            std::unordered_set<std::string> used_base_titles;
+            if (!seed_base_title.empty()) {
+                used_base_titles.insert(seed_base_title);
             }
 
-            auto sit = item_sim->find(problem_id);
-            if (sit != item_sim->end()) {
-                std::unordered_set<std::string> used_base_titles;
-                if (!seed_base_title.empty()) {
-                    used_base_titles.insert(seed_base_title);
+            auto try_append = [&](const Feed& prob, const std::string& reason_prefix) -> bool {
+                if (resp.feedlist_size() >= count) return false;
+                if (used_ids.count(prob.id()) > 0 || exclude_ids.count(prob.id()) > 0) return false;
+                if (prob.rating() <= 0 || HasOfficialTag(prob, "*special")) return false;
+                if (IsSolvedByProfile(prob, user_prof)) return false;
+                const std::string base_t = NormalizeBaseTitle(prob.title());
+                if (!base_t.empty() && used_base_titles.count(base_t) > 0) return false;
+
+                used_ids.insert(prob.id());
+                if (!base_t.empty()) used_base_titles.insert(base_t);
+                auto* feed = resp.add_feedlist();
+                feed->CopyFrom(prob);
+                double prob_solve = irt::PredictSolveProb(static_cast<double>(rating),
+                                                          static_cast<double>(prob.rating()));
+                feed->set_solve_prob(std::round(prob_solve * 100.0) / 100.0);
+                int solve_pct = static_cast<int>(std::round(prob_solve * 100.0));
+                feed->set_reason(reason_prefix + " | 预计攻克率 " + std::to_string(solve_pct) + "%");
+                return true;
+            };
+
+            // 1. 优先走 Item-CF 相似题倒排表（variant_mode 下优先同难度 ±tolerance 变式）
+            if (item_sim) {
+                auto sit = item_sim->find(problem_id);
+                if (sit != item_sim->end()) {
+                    for (int pass = 0; pass < (variant_mode ? 2 : 1); ++pass) {
+                        for (const auto& nb : sit->second) {
+                            if (resp.feedlist_size() >= count) break;
+                            int idx = problems_ptr->FindIndexById(nb.problem_id);
+                            if (idx < 0 || static_cast<size_t>(idx) >= problems.size()) continue;
+                            const auto& prob = *problems[static_cast<size_t>(idx)];
+                            if (variant_mode && pass == 0 &&
+                                std::abs(prob.rating() - target_rating) > rating_tolerance) {
+                                continue;
+                            }
+                            int sim_pct = std::clamp(static_cast<int>(std::round(nb.score * 100.0)), 1, 99);
+                            std::string prefix = variant_mode
+                                ? ("FSRS 变式检验 · 与 " + problem_id + " 思路相似 " + std::to_string(sim_pct) + "%")
+                                : ("与 " + problem_id + " 相似度 " + std::to_string(sim_pct) + "%");
+                            try_append(prob, prefix);
+                        }
+                    }
                 }
+            }
 
-                for (const auto& nb : sit->second) {
+            // 2. 变式兜底：若新题尚未入相似表或同难度候选不足，按同 Tag + 同难度区间 Jaccard 重合度兜底
+            if (variant_mode && resp.feedlist_size() < count && !seed_tags.empty()) {
+                auto range_idxs = problems_ptr->QueryByRatingRange(
+                    std::max(800, target_rating - rating_tolerance),
+                    std::min(3500, target_rating + rating_tolerance));
+                struct FallbackCand {
+                    size_t idx;
+                    double score;
+                };
+                std::vector<FallbackCand> cands;
+                cands.reserve(range_idxs.size());
+                for (size_t idx : range_idxs) {
+                    if (idx >= problems.size()) continue;
+                    const auto& prob = *problems[idx];
+                    if (prob.rating() <= 0 || prob.id() == problem_id ||
+                        used_ids.count(prob.id()) > 0 || exclude_ids.count(prob.id()) > 0) {
+                        continue;
+                    }
+                    if (HasOfficialTag(prob, "*special") || IsSolvedByProfile(prob, user_prof)) continue;
+                    int overlap = 0;
+                    for (int t = 0; t < prob.tag_size(); ++t) {
+                        if (seed_tags.count(prob.tag(t)) > 0) ++overlap;
+                    }
+                    if (overlap == 0) continue;
+                    const double denom =
+                        static_cast<double>(seed_tags.size() + static_cast<size_t>(prob.tag_size()) - overlap);
+                    const double jaccard = denom > 0.0 ? (static_cast<double>(overlap) / denom) : 0.0;
+                    const double r_prox =
+                        1.0 - std::min(1.0, std::abs(prob.rating() - target_rating) /
+                                                static_cast<double>(rating_tolerance + 100));
+                    const double recency = std::clamp((static_cast<double>(prob.contest_id()) - 800.0) / 1400.0, 0.1, 1.0);
+                    cands.push_back({idx, 0.58 * jaccard + 0.27 * r_prox + 0.15 * recency});
+                }
+                std::sort(cands.begin(), cands.end(),
+                          [](const FallbackCand& a, const FallbackCand& b) { return a.score > b.score; });
+                for (const auto& c : cands) {
                     if (resp.feedlist_size() >= count) break;
-                    if (nb.problem_id == problem_id || exclude_ids.count(nb.problem_id) > 0) continue;
-                    int idx = problems_ptr->FindIndexById(nb.problem_id);
-                    if (idx < 0 || static_cast<size_t>(idx) >= problems.size()) continue;
-                    const auto& prob = *problems[static_cast<size_t>(idx)];
-                    if (prob.rating() <= 0 || HasOfficialTag(prob, "*special")) continue;
-                    if (IsSolvedByProfile(prob, user_prof)) continue;
-
-                    const std::string base_t = NormalizeBaseTitle(prob.title());
-                    if (!base_t.empty() && !used_base_titles.insert(base_t).second) continue;
-
-                    auto* feed = resp.add_feedlist();
-                    feed->CopyFrom(prob);
-                    double prob_solve = irt::PredictSolveProb(static_cast<double>(rating),
-                                                              static_cast<double>(prob.rating()));
-                    feed->set_solve_prob(std::round(prob_solve * 100.0) / 100.0);
-                    int sim_pct = std::clamp(static_cast<int>(std::round(nb.score * 100.0)), 1, 99);
-                    int solve_pct = static_cast<int>(std::round(prob_solve * 100.0));
-                    feed->set_reason("与 " + problem_id + " 相似度 " + std::to_string(sim_pct) +
-                                     "% | 预计攻克率 " + std::to_string(solve_pct) + "%");
+                    try_append(*problems[c.idx], "FSRS 同套路变式检验（题型与难度匹配 " + problem_id + "）");
                 }
             }
         }
@@ -184,6 +276,8 @@ public:
         struct TagDiag {
             std::string tag;
             int theta = 1100;
+            int static_theta = 1100;
+            int momentum = 0;
             int delta = 0;
             int solved = 0;
             int attempted = 0;
@@ -218,9 +312,14 @@ public:
                 const auto& so = so_it != user_prof->tag_solved_obs.end() ? so_it->second : kEmptyObs;
                 const auto& fo = fo_it != user_prof->tag_failed_obs.end() ? fo_it->second : kEmptyObs;
                 d.theta = static_cast<int>(
-                    std::round(irt::EstimateTagAbilityMAPWeighted(so, fo, static_cast<double>(rating))));
+                    std::round(irt::EstimateTagAbilityMAPWeighted(so, fo, static_cast<double>(rating), true)));
+                d.static_theta = static_cast<int>(
+                    std::round(irt::EstimateTagAbilityMAPWeighted(so, fo, static_cast<double>(rating), false)));
+                d.momentum = d.theta - d.static_theta;
             } else {
                 d.theta = std::clamp(rating - 100, 800, 3500);
+                d.static_theta = d.theta;
+                d.momentum = 0;
             }
             d.delta = d.theta - rating;
             double pass_rate =
@@ -249,12 +348,28 @@ public:
         out.AddMember("participated_contests",
                       user_prof ? static_cast<int>(user_prof->participated_contests.size()) : 0,
                       alloc);
+        const double first_ac_rate =
+            (user_prof && user_prof->total_solved_for_quality > 0)
+                ? std::round((static_cast<double>(user_prof->first_ac_count) * 1000.0) /
+                             static_cast<double>(user_prof->total_solved_for_quality)) /
+                      10.0
+                : 0.0;
+        const double avg_wa_per_ac =
+            (user_prof && user_prof->total_solved_for_quality > 0)
+                ? std::round((static_cast<double>(user_prof->total_wa_before_ac) * 100.0) /
+                             static_cast<double>(user_prof->total_solved_for_quality)) /
+                      100.0
+                : 0.0;
+        out.AddMember("first_ac_rate", first_ac_rate, alloc);
+        out.AddMember("avg_wa_per_ac", avg_wa_per_ac, alloc);
 
         butil::rapidjson::Value tags_arr(butil::rapidjson::kArrayType);
         for (const auto& d : diags) {
             butil::rapidjson::Value item(butil::rapidjson::kObjectType);
             item.AddMember("tag", butil::rapidjson::Value(d.tag.c_str(), alloc), alloc);
             item.AddMember("theta", d.theta, alloc);
+            item.AddMember("static_theta", d.static_theta, alloc);
+            item.AddMember("momentum", d.momentum, alloc);
             item.AddMember("delta", d.delta, alloc);
             item.AddMember("solved", d.solved, alloc);
             item.AddMember("attempted", d.attempted, alloc);
@@ -542,12 +657,13 @@ int main(int argc, char* argv[]) {
     suggest::CfProblemHandler::Load();
     suggest::ItemSimilarityTable::Load(suggest::Config::Instance().item_sim_file_path());
 
-    // 4. 启动时间轮异步定时刷新（默认每 2 小时刷新一次）+ 每 10 分钟清理过期用户画像并归还堆内存
+    // 4. 启动时间轮异步定时刷新：2 小时刷题库 + 10 分钟清过期画像 + 30 分钟检测相似表文件变更零停机热重载
     TimeWheel time_wheel;
     time_wheel.initTimeWheel(1000, 1440);  // 1 秒步长，最大周期 24 小时
     time_wheel.createTimingEvent(suggest::Config::Instance().refresh_interval_ms(),
                                  suggest::CfProblemHandler::ForceRefresh, false);
     time_wheel.createTimingEvent(600000, suggest::UserProfileCache::SweepExpiredStatic, false);
+    time_wheel.createTimingEvent(1800000, suggest::ItemSimilarityTable::ReloadIfChangedStatic, false);
 
     // 5. 启动 brpc HTTP 服务
     brpc::Server server;

@@ -159,7 +159,7 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
                 const auto& elem = it->value[i];
                 if (elem.IsArray() && elem.Size() >= 2 && elem[0].IsInt() && elem[1].IsNumber()) {
                     int r = elem[0].GetInt();
-                    double w = std::clamp(elem[1].GetDouble(), 0.05, 1.0);
+                    double w = std::clamp(elem[1].GetDouble(), 0.10, 1.60);
                     if (r > 0) {
                         ovec.push_back(RatedObs{r, w});
                     }
@@ -175,6 +175,16 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
     parse_obs_map("tag_solved_obs", prof->tag_solved_obs);
     parse_obs_map("tag_failed_obs", prof->tag_failed_obs);
 
+    if (obj.HasMember("first_ac_count") && obj["first_ac_count"].IsInt()) {
+        prof->first_ac_count = std::max(0, obj["first_ac_count"].GetInt());
+    }
+    if (obj.HasMember("total_solved_for_quality") && obj["total_solved_for_quality"].IsInt()) {
+        prof->total_solved_for_quality = std::max(0, obj["total_solved_for_quality"].GetInt());
+    }
+    if (obj.HasMember("total_wa_before_ac") && obj["total_wa_before_ac"].IsInt()) {
+        prof->total_wa_before_ac = std::max(0, obj["total_wa_before_ac"].GetInt());
+    }
+
     return prof;
 }
 
@@ -182,7 +192,8 @@ namespace irt {
 
 double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
                                      const std::vector<RatedObs>& failed_obs,
-                                     double global_rating) {
+                                     double global_rating,
+                                     bool use_weights) {
     if (solved_obs.empty() && failed_obs.empty()) {
         // 未练过的 tag 从略低于全局水平起步，避免冷启动劝退
         return std::clamp(global_rating - 100.0, 800.0, 4000.0);
@@ -195,9 +206,10 @@ double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
         sorted.reserve(solved_obs.size());
         double total_w = 0.0;
         for (const auto& obs : solved_obs) {
-            if (obs.rating > 0 && obs.weight > 0.0) {
-                sorted.push_back(obs);
-                total_w += obs.weight;
+            const double w = use_weights ? obs.weight : 1.0;
+            if (obs.rating > 0 && w > 0.0) {
+                sorted.push_back(RatedObs{obs.rating, w});
+                total_w += w;
             }
         }
         if (!sorted.empty() && total_w > 0.0) {
@@ -230,16 +242,18 @@ double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
         double hess = -kInvVar;  // 严格小于 0（严格凹函数）
 
         for (const auto& obs : solved_obs) {
-            if (obs.rating <= 0 || obs.weight <= 0.0) continue;
+            const double w = use_weights ? obs.weight : 1.0;
+            if (obs.rating <= 0 || w <= 0.0) continue;
             const double p = PredictSolveProb(theta, static_cast<double>(obs.rating));
-            grad += obs.weight * kCfEloAlpha * (1.0 - p);
-            hess -= obs.weight * kAlpha2 * p * (1.0 - p);
+            grad += w * kCfEloAlpha * (1.0 - p);
+            hess -= w * kAlpha2 * p * (1.0 - p);
         }
         for (const auto& obs : failed_obs) {
-            if (obs.rating <= 0 || obs.weight <= 0.0) continue;
+            const double w = use_weights ? obs.weight : 1.0;
+            if (obs.rating <= 0 || w <= 0.0) continue;
             const double p = PredictSolveProb(theta, static_cast<double>(obs.rating));
-            grad -= obs.weight * kCfEloAlpha * p;
-            hess -= obs.weight * kAlpha2 * p * (1.0 - p);
+            grad -= w * kCfEloAlpha * p;
+            hess -= w * kAlpha2 * p * (1.0 - p);
         }
         for (const auto& pf : pseudo_fails) {
             const double p = PredictSolveProb(theta, pf.first);
@@ -476,7 +490,8 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
     profile->updated_at = std::time(nullptr);
 
     constexpr std::time_t kRecentWindowSec = 30 * 24 * 3600;
-    constexpr double kHalfLifeDays = 180.0;
+    // 动态技能轨迹：90 天半衰期指数衰减 + 做题质量权重（1A 速度加成 / 多发 WA 阻尼）
+    constexpr double kHalfLifeDays = 90.0;
     constexpr double kMinDecayWeight = 0.25;
     constexpr size_t kMaxRecentSeeds = 15;
 
@@ -487,12 +502,20 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         return std::max(kMinDecayWeight, std::exp(-std::log(2.0) * age_days / kHalfLifeDays));
     };
 
-    struct AttemptedMeta {
+    struct ProblemSubmissionAgg {
         int rating = 0;
-        double latest_weight = 1.0;
+        std::string name;
         std::vector<std::string> tags;
+        bool solved = false;
+        int64_t latest_sub_time = 0;
+        int64_t first_ac_time = 0;
+        int64_t best_contest_rel_sec = -1;
+        bool in_contest_ac = false;
+        int wa_total = 0;
+        std::vector<int64_t> non_ac_times;
     };
-    std::unordered_map<std::string, AttemptedMeta> attempted_problems;
+    std::unordered_map<std::string, ProblemSubmissionAgg> prob_agg;
+    prob_agg.reserve(512);
 
     const auto& submissions = doc["result"];
     for (butil::rapidjson::SizeType i = 0; i < submissions.Size(); ++i) {
@@ -522,17 +545,13 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         if (sub.HasMember("creationTimeSeconds") && sub["creationTimeSeconds"].IsInt64()) {
             creation_time = sub["creationTimeSeconds"].GetInt64();
         }
-        const bool is_recent =
-            creation_time > 0 &&
-            (profile->updated_at - static_cast<std::time_t>(creation_time)) <= kRecentWindowSec;
-        const double obs_weight = compute_recency_weight(creation_time);
+        int64_t rel_sec = -1;
+        if (sub.HasMember("relativeTimeSeconds") && sub["relativeTimeSeconds"].IsInt64()) {
+            rel_sec = sub["relativeTimeSeconds"].GetInt64();
+        }
 
-        std::vector<std::string> tags;
-        utils::get_rapidjon_vector_string(prob, "tags", tags);
-
-        // 记录正式/虚拟参赛场次，供 Upsolve 赛后补题模式使用
+        std::string ptype;
         if (sub.HasMember("author") && sub["author"].IsObject()) {
-            std::string ptype;
             if (utils::get_rapidjon_string(sub["author"], "participantType", ptype, false)) {
                 if (ptype == "CONTESTANT" || ptype == "VIRTUAL" ||
                     ptype == "OUT_OF_COMPETITION") {
@@ -540,64 +559,134 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
                 }
             }
         }
+        const bool is_contest_sub = (ptype == "CONTESTANT" || ptype == "VIRTUAL");
 
-        // submissions 按时间倒序，首次见到该题即为最近一次提交
         profile->attempted_ids.insert(problem_id);
-        if (attempted_problems.find(problem_id) == attempted_problems.end()) {
-            attempted_problems[problem_id] = {prob_rating, obs_weight, tags};
+        auto& agg = prob_agg[problem_id];
+        if (agg.tags.empty()) {
+            agg.rating = prob_rating;
+            agg.name = prob_name;
+            utils::get_rapidjon_vector_string(prob, "tags", agg.tags);
+            agg.latest_sub_time = creation_time;
+        } else if (prob_rating > agg.rating) {
+            agg.rating = prob_rating;
+        }
+        if (creation_time > agg.latest_sub_time) {
+            agg.latest_sub_time = creation_time;
         }
 
         if (verdict == "OK") {
-            if (profile->solved_ids.insert(problem_id).second) {
-                if (!prob_name.empty()) {
-                    const std::string exact_title = NormalizeExactTitle(prob_name);
-                    if (!exact_title.empty()) {
-                        profile->solved_exact_titles.insert(exact_title);
-                    }
-                    const std::string base_title = NormalizeBaseTitle(prob_name);
-                    if (!base_title.empty()) {
-                        auto it = profile->solved_base_title_max_rating.find(base_title);
-                        if (it == profile->solved_base_title_max_rating.end()) {
-                            profile->solved_base_title_max_rating[base_title] = prob_rating;
-                        } else if (prob_rating > it->second) {
-                            it->second = prob_rating;
-                        }
-                    }
-                }
+            if (!agg.solved) {
+                agg.solved = true;
                 if (profile->recent_solved_ids.size() < kMaxRecentSeeds) {
                     profile->recent_solved_ids.push_back(problem_id);
                 }
-                for (const auto& tag : tags) {
-                    profile->solved_tag_counts[tag]++;
-                    if (prob_rating > 0) {
-                        profile->tag_solved_obs[tag].push_back(RatedObs{prob_rating, obs_weight});
-                    }
-                    if (is_recent) {
-                        profile->recent_tag_counts[tag]++;
-                    }
+            }
+            if (creation_time > 0 && (agg.first_ac_time == 0 || creation_time < agg.first_ac_time)) {
+                agg.first_ac_time = creation_time;
+            }
+            if (is_contest_sub) {
+                agg.in_contest_ac = true;
+                if (rel_sec >= 0 && rel_sec < 100000000 &&
+                    (agg.best_contest_rel_sec < 0 || rel_sec < agg.best_contest_rel_sec)) {
+                    agg.best_contest_rel_sec = rel_sec;
                 }
+            }
+        } else if (!verdict.empty() && verdict != "COMPILATION_ERROR") {
+            agg.wa_total++;
+            if (creation_time > 0 && agg.non_ac_times.size() < 20) {
+                agg.non_ac_times.push_back(creation_time);
             }
         }
     }
 
-    // 按去重题数统计 attempted_tag_counts 与尝试未 AC 的卡壳题目，避免多次 WA 后 AC 被误判为卡壳
-    for (const auto& kv : attempted_problems) {
-        for (const auto& tag : kv.second.tags) {
+    // 汇总每题的动态时间衰减 + 做题质量权重（区分赛中速 1A 与赛后反复 WA）
+    for (const auto& kv : prob_agg) {
+        const std::string& pid = kv.first;
+        const auto& agg = kv.second;
+        for (const auto& tag : agg.tags) {
             profile->attempted_tag_counts[tag]++;
         }
-        if (profile->solved_ids.count(kv.first) == 0) {
-            for (const auto& tag : kv.second.tags) {
+
+        if (agg.solved) {
+            profile->solved_ids.insert(pid);
+            if (!agg.name.empty()) {
+                const std::string exact_title = NormalizeExactTitle(agg.name);
+                if (!exact_title.empty()) {
+                    profile->solved_exact_titles.insert(exact_title);
+                }
+                const std::string base_title = NormalizeBaseTitle(agg.name);
+                if (!base_title.empty()) {
+                    auto it = profile->solved_base_title_max_rating.find(base_title);
+                    if (it == profile->solved_base_title_max_rating.end()) {
+                        profile->solved_base_title_max_rating[base_title] = agg.rating;
+                    } else if (agg.rating > it->second) {
+                        it->second = agg.rating;
+                    }
+                }
+            }
+
+            int wa_before = 0;
+            if (agg.first_ac_time > 0 && !agg.non_ac_times.empty()) {
+                for (int64_t t : agg.non_ac_times) {
+                    if (t <= agg.first_ac_time) wa_before++;
+                }
+            } else {
+                wa_before = agg.wa_total;
+            }
+            profile->total_solved_for_quality++;
+            profile->total_wa_before_ac += wa_before;
+            if (wa_before == 0) {
+                profile->first_ac_count++;
+            }
+
+            double q_mult = 1.0;
+            if (wa_before == 0) {
+                q_mult = 1.12;
+            } else if (wa_before >= 5) {
+                q_mult = 0.62;
+            } else if (wa_before >= 3) {
+                q_mult = 0.80;
+            }
+            if (agg.in_contest_ac && agg.best_contest_rel_sec >= 0) {
+                if (agg.best_contest_rel_sec <= 1500) {
+                    q_mult *= 1.14;  // 赛中 25 分钟内快切
+                } else if (agg.best_contest_rel_sec <= 3600) {
+                    q_mult *= 1.07;  // 赛中 1 小时内过题
+                }
+            }
+
+            const int64_t ref_time = agg.first_ac_time > 0 ? agg.first_ac_time : agg.latest_sub_time;
+            const double obs_w = std::clamp(compute_recency_weight(ref_time) * q_mult, 0.15, 1.50);
+            const bool is_recent =
+                ref_time > 0 && (profile->updated_at - static_cast<std::time_t>(ref_time)) <= kRecentWindowSec;
+
+            for (const auto& tag : agg.tags) {
+                profile->solved_tag_counts[tag]++;
+                if (agg.rating > 0) {
+                    profile->tag_solved_obs[tag].push_back(RatedObs{agg.rating, obs_w});
+                }
+                if (is_recent) {
+                    profile->recent_tag_counts[tag]++;
+                }
+            }
+        } else {
+            // 多次提交仍未 AC：适度放大负观测权重以突出真实卡壳短板
+            const double struggle_mult =
+                std::min(1.35, 1.0 + 0.12 * static_cast<double>(std::max(0, agg.wa_total - 1)));
+            const double fail_w =
+                std::clamp(compute_recency_weight(agg.latest_sub_time) * struggle_mult, 0.20, 1.45);
+            for (const auto& tag : agg.tags) {
                 profile->failed_only_tag_counts[tag]++;
-                if (kv.second.rating > 0) {
-                    profile->tag_failed_obs[tag].push_back(
-                        RatedObs{kv.second.rating, kv.second.latest_weight});
+                if (agg.rating > 0) {
+                    profile->tag_failed_obs[tag].push_back(RatedObs{agg.rating, fail_w});
                 }
             }
         }
     }
 
     LOG(INFO) << "Cached profile for " << handle << ": solved=" << profile->solved_ids.size()
-              << ", recent_seeds=" << profile->recent_solved_ids.size()
+              << ", 1A=" << profile->first_ac_count << ", recent_seeds=" << profile->recent_solved_ids.size()
               << ", tags=" << profile->solved_tag_counts.size();
     return profile;
 }

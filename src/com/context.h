@@ -86,6 +86,13 @@ public:
     std::unordered_set<std::string> struggled_tags;                 // 明确卡壳（多次未 AC）的 tag
     std::unordered_map<std::string, MemberTagProfile> member_tag_profiles;  // 团队分队员独立画像（key 为小写 handle）
 
+    // 在线 A/B 实验分桶与链路追踪
+    std::string experiment_id = "rec_v2_dyn_irt_fb";
+    std::string experiment_bucket = "B";  // "A" = control_static | "B" = treatment_dyn_fb
+    std::string request_id;
+    bool use_dynamic_irt = true;
+    bool use_station_feedback = true;
+
     // 最终输出态
     std::vector<size_t> selected_indices;
     std::unordered_map<size_t, double> selected_solve_probs;

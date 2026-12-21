@@ -2,6 +2,10 @@
 
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
+#include <sys/stat.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "util/jsonFileUtils.h"
 
@@ -9,9 +13,18 @@ namespace suggest {
 
 std::mutex ItemSimilarityTable::mutex_;
 std::shared_ptr<const ItemSimMap> ItemSimilarityTable::table_ptr_ = nullptr;
+std::string ItemSimilarityTable::filepath_;
+std::time_t ItemSimilarityTable::last_mtime_ = 0;
+long long ItemSimilarityTable::last_size_ = 0;
 
 bool ItemSimilarityTable::Load(const std::string& filepath) {
-    if (!utils::FileUtils::FileExists(filepath)) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        filepath_ = filepath;
+    }
+
+    struct stat st {};
+    if (stat(filepath.c_str(), &st) != 0) {
         LOG(INFO) << "Item similarity file not found (optional): " << filepath;
         return false;
     }
@@ -54,14 +67,48 @@ bool ItemSimilarityTable::Load(const std::string& filepath) {
         }
     }
 
+    std::shared_ptr<const ItemSimMap> old_map;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        old_map = std::move(table_ptr_);
         table_ptr_ = new_map;
+        last_mtime_ = st.st_mtime;
+        last_size_ = static_cast<long long>(st.st_size);
+    }
+    if (old_map) {
+        old_map.reset();
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
     }
 
     LOG(INFO) << "Loaded item similarity table for " << new_map->size() << " problems from "
               << filepath;
     return !new_map->empty();
+}
+
+bool ItemSimilarityTable::ReloadIfChanged() {
+    std::string path;
+    std::time_t prev_mtime = 0;
+    long long prev_size = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        path = filepath_;
+        prev_mtime = last_mtime_;
+        prev_size = last_size_;
+    }
+    if (path.empty()) {
+        return false;
+    }
+    struct stat st {};
+    if (stat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    if (st.st_mtime == prev_mtime && static_cast<long long>(st.st_size) == prev_size) {
+        return false;
+    }
+    LOG(INFO) << "Detected updated item similarity file (" << path << "), hot-reloading...";
+    return Load(path);
 }
 
 }  // namespace suggest

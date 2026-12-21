@@ -24,6 +24,9 @@ message HttpRequest {};
 message HttpResponse {
    repeated Feed feedList= 1;
    int32 rating = 2;
+   string experiment_id = 3;
+   string experiment_bucket = 4;
+   string request_id = 5;
 };
 
 service HttpService {

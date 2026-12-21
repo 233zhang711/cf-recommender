@@ -41,8 +41,11 @@ struct UserProfile {
     std::unordered_map<std::string, int> attempted_tag_counts;    // 按去重尝试题数统计（不再按提交次数误算）
     std::unordered_map<std::string, int> failed_only_tag_counts;  // 尝试过但至今未 AC 的题目数（卡壳信号）
     std::unordered_map<std::string, int> recent_tag_counts;       // 近 30 天内 AC 分布
-    std::unordered_map<std::string, std::vector<RatedObs>> tag_solved_obs; // 带时间衰减权重的正观测
-    std::unordered_map<std::string, std::vector<RatedObs>> tag_failed_obs; // 带时间衰减权重的负观测
+    std::unordered_map<std::string, std::vector<RatedObs>> tag_solved_obs; // 带时间衰减与做题质量权重的正观测
+    std::unordered_map<std::string, std::vector<RatedObs>> tag_failed_obs; // 带时间衰减与卡壳权重的负观测
+    int first_ac_count = 0;            // 一次 AC（1A）题数
+    int total_solved_for_quality = 0;  // 参与做题质量统计的 AC 题数
+    int total_wa_before_ac = 0;        // AC 前累计非 OK 提交次数
     std::time_t updated_at = 0;
 };
 
@@ -62,10 +65,11 @@ inline double PredictSolveProb(double theta, double problem_rating) {
     return z / (1.0 + z);
 }
 
-// 带时间衰减权重的 MAP 能力估计：近期记录权重大，远古入门题权重衰减（下限 0.25）
+// 带时间衰减与做题质量权重的 MAP 能力估计：use_weights=false 时退化为经典静态等权 MAP（供 A/B 对照与动量计算）
 double EstimateTagAbilityMAPWeighted(const std::vector<RatedObs>& solved_obs,
                                      const std::vector<RatedObs>& failed_obs,
-                                     double global_rating);
+                                     double global_rating,
+                                     bool use_weights = true);
 
 // 基于 CF 官方 Rasch/Elo 模型的最大后验概率估计（MAP）：
 // 利用用户在某 tag 下已 AC (y=1) 与尝试未过 (y=0) 的题目难度序列 + 高斯先验 N(global_rating, 280^2)

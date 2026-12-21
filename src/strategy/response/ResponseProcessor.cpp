@@ -13,6 +13,15 @@ base::Status ResponseProcessor::Exec(Context* ctx) {
 
     const auto& problems = ctx->cf_problems->GetProblems();
     ctx->resp_->set_rating(ctx->rating);
+    if (!ctx->experiment_id.empty()) {
+        ctx->resp_->set_experiment_id(ctx->experiment_id);
+    }
+    if (!ctx->experiment_bucket.empty()) {
+        ctx->resp_->set_experiment_bucket(ctx->experiment_bucket);
+    }
+    if (!ctx->request_id.empty()) {
+        ctx->resp_->set_request_id(ctx->request_id);
+    }
 
     for (size_t idx : ctx->selected_indices) {
         if (idx >= problems.size()) {

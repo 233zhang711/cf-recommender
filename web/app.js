@@ -192,6 +192,18 @@
         diagFilter: 'core',
         bmFilter: 'all',
         bmQuery: '',
+        stuckTagCatalog: ['状态设计', '数据结构维护', '边界写挂', '读错题', '超时卡常', '数学推导', '贪心结论', '图论建模'],
+        fsrsActiveCard: null,
+        fsrsVariant: null,
+        fsrsAlternatives: [],
+        fsrsSelectedStuck: [],
+        fsrsRevealVariantTags: false,
+        trainingPlan: null,
+        plannerTierKey: '',
+        plannerDurationDays: 7,
+        lastRecMeta: { request_id: '', experiment_id: 'rec_v2_dyn_irt_fb', bucket: '' },
+        lastAttributedHandle: '',
+        lastAttributedTs: 0,
         bookmarks: loadJson(STORAGE.BOOKMARKS, []),
         skips: loadJson(STORAGE.SKIPS, []),
         teamMembers: loadJson(STORAGE.TEAM, []),
@@ -697,10 +709,10 @@
         const recentTagCounts = {};
         const tagSolvedObs = {};
         const tagFailedObs = {};
+        const solvedTimestamps = {};
 
         const nowSec = Math.floor(Date.now() / 1000);
-        const solvedMeta = new Map();
-        const failedMeta = new Map();
+        const probAgg = new Map();
 
         for (const sub of subs) {
             if (!sub || !sub.problem || !sub.problem.contestId || !sub.problem.index) continue;
@@ -709,61 +721,121 @@
             const rating = Number(sub.problem.rating) || 0;
             const tags = Array.isArray(sub.problem.tags) ? sub.problem.tags : [];
             const ts = Number(sub.creationTimeSeconds) || nowSec;
+            const relSec = Number.isFinite(Number(sub.relativeTimeSeconds)) ? Number(sub.relativeTimeSeconds) : -1;
             const author = sub.author || {};
-            if (cid > 0 && cid < 100000 && ['CONTESTANT', 'OUT_OF_COMPETITION', 'VIRTUAL'].includes(author.participantType)) {
+            const ptype = String(author.participantType || '');
+            if (cid > 0 && cid < 100000 && ['CONTESTANT', 'OUT_OF_COMPETITION', 'VIRTUAL'].includes(ptype)) {
                 participatedContests.add(cid);
+            }
+            const isContestSub = ptype === 'CONTESTANT' || ptype === 'VIRTUAL';
+
+            let agg = probAgg.get(pid);
+            if (!agg) {
+                agg = {
+                    rating,
+                    name: sub.problem.name || '',
+                    tags,
+                    solved: false,
+                    latestTs: ts,
+                    firstAcTs: 0,
+                    inContestAc: false,
+                    bestContestRelSec: -1,
+                    waTotal: 0,
+                    nonAcTimes: [],
+                };
+                probAgg.set(pid, agg);
+            } else {
+                if (rating > agg.rating) agg.rating = rating;
+                if (ts > agg.latestTs) agg.latestTs = ts;
             }
 
             if (sub.verdict === 'OK') {
-                if (!solvedIds.has(pid)) {
-                    solvedIds.add(pid);
+                if (!agg.solved) {
+                    agg.solved = true;
                     if (recentSolvedIds.length < 15) recentSolvedIds.push(pid);
-                    if (sub.problem.name) {
-                        solvedExactTitles.add(normalizeExactTitle(sub.problem.name));
-                        const base = normalizeBaseTitle(sub.problem.name);
-                        if (base) solvedBaseTitleMaxRating[base] = Math.max(solvedBaseTitleMaxRating[base] || 0, rating);
+                }
+                if (ts > 0 && (agg.firstAcTs === 0 || ts < agg.firstAcTs)) {
+                    agg.firstAcTs = ts;
+                }
+                if (isContestSub) {
+                    agg.inContestAc = true;
+                    if (relSec >= 0 && relSec < 100000000 && (agg.bestContestRelSec < 0 || relSec < agg.bestContestRelSec)) {
+                        agg.bestContestRelSec = relSec;
                     }
-                    solvedMeta.set(pid, { rating, tags, ts });
                 }
             } else if (sub.verdict && sub.verdict !== 'COMPILATION_ERROR') {
-                attemptedIds.add(pid);
-                if (!failedMeta.has(pid)) failedMeta.set(pid, { rating, tags, ts });
+                agg.waTotal += 1;
+                if (ts > 0 && agg.nonAcTimes.length < 20) agg.nonAcTimes.push(ts);
             }
         }
 
-        for (const pid of solvedIds) attemptedIds.delete(pid);
-
+        // 与 C++ 后端一致的 90 天半衰期指数衰减 + 做题质量权重（1A 速度加成 / 多发 WA 阻尼）
         const decayWeight = (ts) => {
+            if (!ts || ts <= 0) return 0.7;
             const days = Math.max(0, (nowSec - ts) / 86400);
-            return Math.max(0.2, Math.round(Math.exp(-days / 240) * 1000) / 1000);
+            return Math.max(0.25, Math.exp(-Math.LN2 * days / 90.0));
         };
 
-        for (const [pid, meta] of solvedMeta.entries()) {
-            const w = decayWeight(meta.ts);
-            const isRecent = (nowSec - meta.ts) <= 30 * 86400;
-            for (const tag of meta.tags) {
-                solvedTagCounts[tag] = (solvedTagCounts[tag] || 0) + 1;
-                if (!attemptedTagSets[tag]) attemptedTagSets[tag] = new Set();
-                attemptedTagSets[tag].add(pid);
-                if (isRecent) recentTagCounts[tag] = (recentTagCounts[tag] || 0) + 1;
-                if (meta.rating > 0) {
-                    if (!tagSolvedObs[tag]) tagSolvedObs[tag] = [];
-                    tagSolvedObs[tag].push([meta.rating, w]);
-                }
-            }
-        }
+        let firstAcCount = 0;
+        let totalSolvedForQuality = 0;
+        let totalWaBeforeAc = 0;
 
-        for (const [pid, meta] of failedMeta.entries()) {
-            if (solvedIds.has(pid)) continue;
-            const w = decayWeight(meta.ts);
-            for (const tag of meta.tags) {
-                if (!attemptedTagSets[tag]) attemptedTagSets[tag] = new Set();
-                attemptedTagSets[tag].add(pid);
-                if (!failedOnlyTagSets[tag]) failedOnlyTagSets[tag] = new Set();
-                failedOnlyTagSets[tag].add(pid);
-                if (meta.rating > 0) {
-                    if (!tagFailedObs[tag]) tagFailedObs[tag] = [];
-                    tagFailedObs[tag].push([meta.rating, w]);
+        for (const [pid, agg] of probAgg.entries()) {
+            if (agg.solved) {
+                solvedIds.add(pid);
+                if (agg.firstAcTs > 0) solvedTimestamps[pid.toUpperCase()] = agg.firstAcTs;
+                if (agg.name) {
+                    solvedExactTitles.add(normalizeExactTitle(agg.name));
+                    const base = normalizeBaseTitle(agg.name);
+                    if (base) solvedBaseTitleMaxRating[base] = Math.max(solvedBaseTitleMaxRating[base] || 0, agg.rating);
+                }
+                let waBefore = 0;
+                if (agg.firstAcTs > 0 && agg.nonAcTimes.length) {
+                    for (const t of agg.nonAcTimes) {
+                        if (t <= agg.firstAcTs) waBefore += 1;
+                    }
+                } else {
+                    waBefore = agg.waTotal;
+                }
+                totalSolvedForQuality += 1;
+                totalWaBeforeAc += waBefore;
+                if (waBefore === 0) firstAcCount += 1;
+
+                let qMult = 1.0;
+                if (waBefore === 0) qMult = 1.12;
+                else if (waBefore >= 5) qMult = 0.62;
+                else if (waBefore >= 3) qMult = 0.80;
+                if (agg.inContestAc && agg.bestContestRelSec >= 0) {
+                    if (agg.bestContestRelSec <= 1500) qMult *= 1.14;
+                    else if (agg.bestContestRelSec <= 3600) qMult *= 1.07;
+                }
+
+                const refTs = agg.firstAcTs > 0 ? agg.firstAcTs : agg.latestTs;
+                const w = Math.round(Math.min(1.5, Math.max(0.15, decayWeight(refTs) * qMult)) * 1000) / 1000;
+                const isRecent = (nowSec - refTs) <= 30 * 86400;
+                for (const tag of agg.tags) {
+                    solvedTagCounts[tag] = (solvedTagCounts[tag] || 0) + 1;
+                    if (!attemptedTagSets[tag]) attemptedTagSets[tag] = new Set();
+                    attemptedTagSets[tag].add(pid);
+                    if (isRecent) recentTagCounts[tag] = (recentTagCounts[tag] || 0) + 1;
+                    if (agg.rating > 0) {
+                        if (!tagSolvedObs[tag]) tagSolvedObs[tag] = [];
+                        tagSolvedObs[tag].push([agg.rating, w]);
+                    }
+                }
+            } else {
+                attemptedIds.add(pid);
+                const struggleMult = Math.min(1.35, 1.0 + 0.12 * Math.max(0, agg.waTotal - 1));
+                const w = Math.round(Math.min(1.45, Math.max(0.2, decayWeight(agg.latestTs) * struggleMult)) * 1000) / 1000;
+                for (const tag of agg.tags) {
+                    if (!attemptedTagSets[tag]) attemptedTagSets[tag] = new Set();
+                    attemptedTagSets[tag].add(pid);
+                    if (!failedOnlyTagSets[tag]) failedOnlyTagSets[tag] = new Set();
+                    failedOnlyTagSets[tag].add(pid);
+                    if (agg.rating > 0) {
+                        if (!tagFailedObs[tag]) tagFailedObs[tag] = [];
+                        tagFailedObs[tag].push([agg.rating, w]);
+                    }
                 }
             }
         }
@@ -788,9 +860,13 @@
                 recent_tag_counts: recentTagCounts,
                 tag_solved_obs: tagSolvedObs,
                 tag_failed_obs: tagFailedObs,
+                first_ac_count: firstAcCount,
+                total_solved_for_quality: totalSolvedForQuality,
+                total_wa_before_ac: totalWaBeforeAc,
             },
             solvedSet: solvedIds,
             attemptedSet: attemptedIds,
+            solvedTimestamps,
         };
     }
 
@@ -1084,6 +1160,9 @@
         state.authHydrated = true;
         if (bmRes.ok && bmRes.data && Array.isArray(bmRes.data.bookmarks)) {
             state.bookmarks = bmRes.data.bookmarks;
+            if (Array.isArray(bmRes.data.stuck_tag_catalog) && bmRes.data.stuck_tag_catalog.length) {
+                state.stuckTagCatalog = bmRes.data.stuck_tag_catalog;
+            }
             saveJson(STORAGE.BOOKMARKS, state.bookmarks);
         }
         if (skipRes.ok && skipRes.data && Array.isArray(skipRes.data.problem_ids)) {
@@ -1186,6 +1265,7 @@
         } else if (tabName === 'profile') {
             if (state.profileData) renderProfileData(state.profileData, false);
             else renderProfileEmpty();
+            loadCurrentTrainingPlan();
         } else if (tabName === 'compare') {
             if (state.compareData) renderCompareData(state.compareData, false);
             else renderCompareEmpty();
@@ -1346,6 +1426,37 @@
                 ? `<input class="note-in" type="text" value="${escapeHtml(prob.note || '')}" placeholder="随手记点思路或卡点，回车自动保存...">`
                 : '';
 
+            let fsrsHtml = '';
+            if (opts.showFsrsControls) {
+                const f = prob.fsrs || { mastery_grade: 'todo', stuck_tags: [], reps: 0, is_due: false, stability: 0 };
+                const mg = f.mastery_grade || 'todo';
+                let duePill = '<span class="fsrs-badge">未排期</span>';
+                if (f.reps > 0) {
+                    const rTxt = f.retrievability_pct != null ? `记忆 ${f.retrievability_pct}%` : '';
+                    if (f.is_due) {
+                        duePill = `<span class="fsrs-badge due">到期复习 · ${rTxt}</span>`;
+                    } else if (f.stability >= 14) {
+                        duePill = `<span class="fsrs-badge mastered">已稳固 · ${Math.max(1, Math.ceil(f.days_until_due || 1))}天后 · ${rTxt}</span>`;
+                    } else {
+                        duePill = `<span class="fsrs-badge">${Math.max(1, Math.ceil(f.days_until_due || 1))}天后复习 · ${rTxt}</span>`;
+                    }
+                }
+                const stuckHtml = (f.stuck_tags || []).map((st) => `<span class="stuck-chip">${escapeHtml(st)}</span>`).join('');
+                fsrsHtml = `
+                    <div class="fsrs-meta-strip">
+                        <select class="fsrs-grade-select" title="标注本题当初的掌握方式，自动纳入 FSRS 复习曲线">
+                            <option value="todo"${mg === 'todo' ? ' selected' : ''}>状态：待补</option>
+                            <option value="editorial_ac"${mg === 'editorial_ac' ? ' selected' : ''}>看题解 AC（1天后验）</option>
+                            <option value="hint_ac"${mg === 'hint_ac' ? ' selected' : ''}>看提示 AC（2天后验）</option>
+                            <option value="independent_ac"${mg === 'independent_ac' ? ' selected' : ''}>独立 AC（4天后验）</option>
+                        </select>
+                        ${duePill}
+                        ${stuckHtml}
+                        <button class="btn btn-primary btn-xs btn-fsrs-variant" type="button" title="用 Item-CF 抽一道同套路未做变式题验收掌握度">抽变式检验题</button>
+                    </div>
+                `;
+            }
+
             const probCellHtml = solveProb > 0
                 ? `${buildProbRingSvg(solveProb)}<span>${Math.round(solveProb * 100)}%</span>`
                 : `<span>${prob.solved ? Number(prob.solved).toLocaleString() : '—'}</span>`;
@@ -1363,6 +1474,7 @@
                     ${prob.reason ? `<div class="p-reason">${escapeHtml(prob.reason)}</div>` : ''}
                     ${fbHtml}
                     ${tagsHtml}
+                    ${fsrsHtml}
                     ${noteHtml}
                 </div>
                 <div class="p-rating" style="color:${rColor}">${prob.rating || '—'}</div>
@@ -1374,12 +1486,27 @@
                 </div>
             `;
 
+            const titleLink = row.querySelector('.p-link');
+            if (titleLink && state.tab === 'personal') {
+                titleLink.addEventListener('click', () => reportExperimentEvent('click', pid));
+            }
+
             row.addEventListener('click', (e) => {
                 if (e.target.closest('a, button, input, textarea, select, .p-acts')) return;
                 const sel = window.getSelection ? window.getSelection().toString() : '';
                 if (sel) return;
+                if (state.tab === 'personal') reportExperimentEvent('click', pid);
                 window.open(url, '_blank', 'noopener,noreferrer');
             });
+
+            const gradeSel = row.querySelector('.fsrs-grade-select');
+            if (gradeSel) {
+                gradeSel.addEventListener('change', () => updateBookmarkMasteryGrade(pid, gradeSel.value));
+            }
+            const varBtn = row.querySelector('.btn-fsrs-variant');
+            if (varBtn) {
+                varBtn.addEventListener('click', () => openFsrsReviewModal(prob));
+            }
 
             const revealBtn = row.querySelector('.btn-reveal-tags');
             if (revealBtn) {
@@ -1455,6 +1582,9 @@
                 clientProfile = cfProf.profile;
                 state.solvedSet = cfProf.solvedSet;
                 state.attemptedSet = cfProf.attemptedSet;
+                if (cfProf.solvedTimestamps && username) {
+                    maybeTriggerDelayedAttribution(username, cfProf.solvedTimestamps);
+                }
             }
         } else {
             state.activeUserInfo = null;
@@ -1463,7 +1593,9 @@
             state.attemptedSet = new Set();
         }
 
-        const bookmarkIds = Object.keys(state.bookmarks || {}).slice(0, 80);
+        const bookmarkIds = Array.isArray(state.bookmarks)
+            ? state.bookmarks.map((b) => String((b && b.id) || '')).filter(Boolean).slice(0, 80)
+            : [];
         const payload = {
             username,
             rating,
@@ -1486,8 +1618,20 @@
             return;
         }
 
-        if (isUpsolve) state.upsolveItems = res.data.feedList;
-        else state.personalItems = res.data.feedList;
+        if (isUpsolve) {
+            state.upsolveItems = res.data.feedList;
+        } else {
+            state.personalItems = res.data.feedList;
+            if (res.data.request_id) {
+                state.lastRecMeta = {
+                    request_id: String(res.data.request_id || ''),
+                    experiment_id: String(res.data.experiment_id || 'rec_v2_dyn_irt_fb'),
+                    bucket: String(res.data.experiment_bucket || 'B'),
+                };
+                updateExpBucketPill();
+                reportExperimentImpressions(state.lastRecMeta, username, res.data.feedList);
+            }
+        }
         state.personalRating = res.data.rating || rating;
         saveSessionState({ syncCloud: true });
         renderPersonalList();
@@ -2702,6 +2846,11 @@
                 ? `同段位前 10% 线（P90 = ${refLineVal}，中位 = ${Math.round(stat.bench.p50)}）`
                 : `${tier.name}上限 ${tier.ceil}`;
 
+            const mom = Number(t.momentum) || 0;
+            const momHtml = Math.abs(mom) >= 15
+                ? `<span class="momentum-badge ${mom > 0 ? 'up' : 'down'}" title="相对静态历史均值：${mom > 0 ? '+' : ''}${mom}（90天时间衰减+做题质量动量）">${mom > 0 ? `↗ +${mom}` : `↘ ${mom}`}</span>`
+                : '';
+
             return `
                 <div class="tier-row" style="--i:${Math.min(idx, 12)}" data-diag-tag="${escapeHtml(t.tag)}" title="${escapeHtml(rowTip)}">
                     <div class="tier-tag-cell">
@@ -2709,7 +2858,7 @@
                         <span class="tier-tag-name">${zhName ? `${escapeHtml(zhName)} <span style="color:var(--ink-3);font-weight:500;font-size:11.5px;font-family:var(--f-mono)">${escapeHtml(t.tag)}</span>` : escapeHtml(t.tag)}</span>
                         ${isBest ? '<span class="gold-serif tier-best-mark">best</span>' : ''}
                     </div>
-                    <div class="tier-theta" style="color:${itemCol}">${theta}</div>
+                    <div class="tier-theta" style="color:${itemCol}">${theta}${momHtml}</div>
                     <div class="tier-bar-cell">
                         <div class="tier-bar-track">
                             <span class="tier-bar-base" style="width:${baseFill.toFixed(1)}%;background:${tier.color}"></span>
@@ -2740,7 +2889,7 @@
                             <div>
                                 <div class="donk-tier-en">${escapeHtml(tier.en)}</div>
                                 <div class="donk-handle gold-solid">${escapeHtml(data.username || '—')}</div>
-                                <div class="donk-sub-meta"><span id="kpiRatingNum">${rating}</span> · AC <span id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</span> · <span id="kpiContestNum">${data.participated_contests || 0}</span> 场</div>
+                                <div class="donk-sub-meta"><span id="kpiRatingNum">${rating}</span> · AC <span id="kpiSolvedNum">${Number(data.total_solved || 0).toLocaleString()}</span> · <span id="kpiContestNum">${data.participated_contests || 0}</span> 场${data.first_ac_rate ? ` · 1A率 ${data.first_ac_rate}%` : ''}</div>
                             </div>
 
                             <div class="donk-avatar-center">
@@ -2867,6 +3016,8 @@
                 fetchPersonalOrUpsolve();
             });
         });
+
+        renderPlannerPanel();
     }
 
     async function fetchProfileDiagnosis() {
@@ -4708,6 +4859,7 @@
             tags: entry.tag,
             note: entry.note,
         });
+        if (state.tab === 'personal') reportExperimentEvent('bookmark', pid);
         showToast(res.ok ? `已加入补题本：${pid}` : `已本地收藏 ${pid}`, 'success');
     }
 
@@ -4743,6 +4895,7 @@
         saveSessionState({ syncCloud: true });
         renderPersonalList();
         if (state.token) apiCloud('POST', '/skips', { problem_ids: [pid] });
+        if (state.tab === 'personal') reportExperimentEvent('skip', pid);
         showToast(`已跳过 ${pid}`, 'info');
     }
 
@@ -4759,7 +4912,7 @@
         const bindBtn = $('btnBindFromBm');
         if (state.account && state.account.is_verified && state.account.verified_handle) {
             banner.className = 'banner-strip ok';
-            banner.textContent = `已绑定 ${state.account.verified_handle}（${state.account.device_count || 1} 台设备在线），网页和油猴插件的补题本会自动同步。`;
+            banner.textContent = `已绑定 ${state.account.verified_handle}（${state.account.device_count || 1} 台设备在线），补题本与 FSRS 变式复习曲线会自动云端同步。`;
             bindBtn.hidden = true;
         } else {
             banner.className = 'banner-strip warn';
@@ -4767,13 +4920,37 @@
             bindBtn.hidden = false;
         }
 
+        const dueItems = state.bookmarks.filter((bm) => bm.fsrs && bm.fsrs.is_due);
+        const scheduled = state.bookmarks.filter((bm) => bm.fsrs && bm.fsrs.reps > 0);
+        const mastered = scheduled.filter((bm) => (bm.fsrs.stability || 0) >= 14);
+        const avgR = scheduled.length
+            ? Math.round(scheduled.reduce((acc, x) => acc + (Number(x.fsrs.retrievability) || 0), 0) * 100 / scheduled.length)
+            : null;
+        const dueBadge = $('bmDueCountBadge');
+        if (dueBadge) dueBadge.textContent = String(dueItems.length);
+
+        const summaryBar = $('fsrsSummaryBar');
+        if (summaryBar) {
+            summaryBar.hidden = state.bookmarks.length === 0;
+            if (!summaryBar.hidden) {
+                summaryBar.innerHTML = `
+                    <div class="fsrs-kpi"><span class="fsrs-kpi-label">今日到期变式复习</span><span class="fsrs-kpi-val${dueItems.length ? ' due' : ''}">${dueItems.length} 题</span></div>
+                    <div class="fsrs-kpi"><span class="fsrs-kpi-label">已纳入 FSRS 排期</span><span class="fsrs-kpi-val">${scheduled.length} / ${state.bookmarks.length}</span></div>
+                    <div class="fsrs-kpi"><span class="fsrs-kpi-label">平均记忆保持率 R</span><span class="fsrs-kpi-val${avgR !== null && avgR >= 85 ? ' good' : ''}">${avgR !== null ? `${avgR}%` : '—'}</span></div>
+                    <div class="fsrs-kpi"><span class="fsrs-kpi-label">已稳固掌握 (S ≥ 14d)</span><span class="fsrs-kpi-val good">${mastered.length} 题</span></div>
+                `;
+            }
+        }
+
         const q = state.bmQuery.trim().toLowerCase();
         const filtered = state.bookmarks.filter((bm) => {
             const isAc = state.solvedSet.has(String(bm.id));
+            if (state.bmFilter === 'due' && !(bm.fsrs && bm.fsrs.is_due)) return false;
             if (state.bmFilter === 'todo' && isAc) return false;
             if (state.bmFilter === 'ac' && !isAc) return false;
             if (q) {
-                const hay = `${bm.id} ${bm.title} ${bm.note} ${(bm.tag || []).join(' ')}`.toLowerCase();
+                const stuckStr = (bm.fsrs && Array.isArray(bm.fsrs.stuck_tags)) ? bm.fsrs.stuck_tags.join(' ') : '';
+                const hay = `${bm.id} ${bm.title} ${bm.note} ${(bm.tag || []).join(' ')} ${stuckStr}`.toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -4781,10 +4958,502 @@
 
         const listEl = $('bookmarksList');
         if (!filtered.length) {
-            listEl.innerHTML = `<div class="empty-card"><h3>${state.bookmarks.length ? '没找到匹配的题目' : '补题本还是空的'}</h3><p>${state.bookmarks.length ? '换个关键词或筛选条件试试。' : '看到值得复盘的题，点一下右侧书签图标就能收进来记笔记。'}</p></div>`;
+            listEl.innerHTML = `<div class="empty-card"><h3>${state.bookmarks.length ? '当前筛选下没有题目' : '补题本还是空的'}</h3><p>${state.bmFilter === 'due' ? '太棒了，今日到期变式复习已清空！可以在全部列表里给做过的题标注掌握方式以开启 FSRS 排期。' : (state.bookmarks.length ? '换个关键词或筛选条件试试。' : '看到值得复盘的题，点一下右侧书签图标就能收进来记笔记、抽变式题复习。')}</p></div>`;
             return;
         }
-        renderProblemSheet(listEl, filtered, { editableNote: true, forceShowTags: true, col4Label: '通过数' });
+        renderProblemSheet(listEl, filtered, { editableNote: true, showFsrsControls: true, forceShowTags: true, col4Label: '通过数' });
+        if ($('bmFilterSeg')) syncSegSlider($('bmFilterSeg'));
+    }
+
+    // ==================== FSRS-4.5 变式检验复习 ====================
+    async function updateBookmarkMasteryGrade(pid, grade) {
+        await ensureCloudSession();
+        const target = state.bookmarks.find((b) => String(b.id) === String(pid));
+        const stuckTags = (target && target.fsrs && Array.isArray(target.fsrs.stuck_tags)) ? target.fsrs.stuck_tags : [];
+        const res = await apiCloud('POST', `/fsrs/bookmarks/${encodeURIComponent(pid)}/meta`, {
+            mastery_grade: grade,
+            stuck_tags: stuckTags,
+        });
+        if (!res.ok || !res.data || !res.data.bookmark) {
+            showToast((res.data && res.data.detail) || '更新掌握状态失败', 'error');
+            return;
+        }
+        state.bookmarks = state.bookmarks.map((b) => (String(b.id) === String(pid) ? res.data.bookmark : b));
+        saveJson(STORAGE.BOOKMARKS, state.bookmarks);
+        renderBookmarksView();
+        const nextDue = res.data.bookmark.fsrs && res.data.bookmark.fsrs.days_until_due;
+        showToast(nextDue != null ? `已纳入 FSRS 记忆排期：约 ${Math.max(1, Math.ceil(nextDue))} 天后变式复测` : `已更新 ${pid} 掌握状态`, 'success');
+    }
+
+    async function openFsrsReviewModal(bm) {
+        state.fsrsActiveCard = bm;
+        state.fsrsVariant = null;
+        state.fsrsAlternatives = [];
+        state.fsrsRevealVariantTags = false;
+        state.fsrsSelectedStuck = (bm.fsrs && Array.isArray(bm.fsrs.stuck_tags)) ? [...bm.fsrs.stuck_tags] : [];
+        $('fsrsModalTitle').textContent = `FSRS 变式检验 · ${bm.id} ${bm.title || ''}`;
+        $('fsrsReviewModal').hidden = false;
+        await loadFsrsVariantIntoModal(bm, []);
+    }
+
+    function closeFsrsReviewModal() {
+        $('fsrsReviewModal').hidden = true;
+        state.fsrsActiveCard = null;
+    }
+
+    async function loadFsrsVariantIntoModal(bm, extraExclude = []) {
+        const body = $('fsrsModalBody');
+        body.innerHTML = '<div style="padding:24px;text-align:center;color:var(--ink-3)">正在基于 Item-CF 召回同套路未做变式题...</div>';
+        await ensureCloudSession();
+        const handle = (state.account && state.account.verified_handle) || (state.activeUserInfo && state.activeUserInfo.handle) || state.handleInput || '';
+        const cleanHandle = isManualRatingInput(handle) ? '' : handle;
+        const cfProf = cleanHandle ? state.cfStatusCache.get(cleanHandle.toLowerCase()) : null;
+        const payload = {
+            username: cleanHandle,
+            rating: Number(bm.rating) || state.personalRating || 1400,
+            exclude_ids: extraExclude,
+        };
+        if (cfProf && cfProf.profile) payload.client_profile = cfProf.profile;
+
+        const res = await apiCloud('POST', `/fsrs/bookmarks/${encodeURIComponent(bm.id)}/variant`, payload);
+        if (res.ok && res.data && res.data.variant) {
+            state.fsrsVariant = res.data.variant;
+            state.fsrsAlternatives = Array.isArray(res.data.alternatives) ? res.data.alternatives : [];
+        } else {
+            state.fsrsVariant = null;
+            state.fsrsAlternatives = [];
+        }
+        renderFsrsReviewModalBody();
+    }
+
+    function renderFsrsReviewModalBody() {
+        const bm = state.fsrsActiveCard;
+        if (!bm) return;
+        const f = bm.fsrs || { stability: 0, difficulty: 5, reps: 0, lapses: 0, next_intervals: { 1: 1, 2: 2, 3: 4, 4: 10 } };
+        const ivls = f.next_intervals || { 1: 1, 2: 2, 3: 4, 4: 10 };
+        const v = state.fsrsVariant;
+
+        let variantHtml = '';
+        if (v) {
+            const vUrl = resolveProblemUrl(v);
+            const vTags = Array.isArray(v.tag) ? v.tag : [];
+            const vTagsHtml = state.fsrsRevealVariantTags
+                ? vTags.map((t) => `<span class="p-tag">${escapeHtml(t)}</span>`).join('')
+                : `<button class="link-quiet" id="btnRevealFsrsVarTags" type="button">防剧透已隐藏算法标签 · 点击揭晓</button>`;
+            variantHtml = `
+                <div class="fsrs-variant-card">
+                    <div class="fsrs-variant-head">
+                        <div>
+                            <span style="font-size:11px;color:var(--ink-3)">Item-CF 变式检验题（未做过 · 同套路）</span>
+                            <div style="margin-top:4px;font-size:15px;font-weight:700">
+                                <a href="${escapeHtml(vUrl)}" target="_blank" rel="noopener" style="color:var(--ink)">${escapeHtml(v.id)} · ${escapeHtml(v.title || '')}</a>
+                                <span style="margin-left:8px;font-family:var(--f-mono);color:${getCfRatingColor(v.rating)}">${v.rating || '—'}</span>
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px">
+                            <button class="btn btn-glass btn-xs" id="btnSwapFsrsVariant" type="button">换一道变式</button>
+                            <a class="btn btn-primary btn-xs" href="${escapeHtml(vUrl)}" target="_blank" rel="noopener">去 CF 做题 ↗</a>
+                        </div>
+                    </div>
+                    ${v.reason ? `<div class="p-reason" style="margin-bottom:6px">${escapeHtml(v.reason)}</div>` : ''}
+                    <div class="p-tags">${vTagsHtml}</div>
+                </div>
+            `;
+        } else {
+            variantHtml = `
+                <div class="fsrs-variant-card">
+                    <div style="font-size:13px;color:var(--ink-2)">暂未找到新的未做变式题，可以直接打开原题 <a href="${escapeHtml(resolveProblemUrl(bm))}" target="_blank" rel="noopener">${escapeHtml(bm.id)}</a> 口述/重敲思路后打分。</div>
+                </div>
+            `;
+        }
+
+        const stuckChipsHtml = (state.stuckTagCatalog || []).map((st) => {
+            const active = state.fsrsSelectedStuck.includes(st);
+            return `<button class="stuck-chip selectable${active ? ' active' : ''}" data-stuck="${escapeHtml(st)}" type="button">${escapeHtml(st)}</button>`;
+        }).join('');
+
+        $('fsrsModalBody').innerHTML = `
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--ink-2)">
+                <span>原题：<a href="${escapeHtml(resolveProblemUrl(bm))}" target="_blank" rel="noopener" style="color:var(--ink);font-weight:600">${escapeHtml(bm.id)} ${escapeHtml(bm.title || '')}</a> (${bm.rating || '—'})</span>
+                <span style="font-family:var(--f-mono)">已复习 ${f.reps || 0} 次 · 稳定性 S=${Number(f.stability || 0).toFixed(1)}d · 遗忘 ${f.lapses || 0} 次</span>
+            </div>
+            ${variantHtml}
+            <div style="margin-top:10px">
+                <div style="font-size:12px;color:var(--ink-2);margin-bottom:6px">卡点标签（多选，方便复盘高频失误模式）：</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px">${stuckChipsHtml}</div>
+            </div>
+            <div style="margin-top:10px">
+                <input id="fsrsReviewNoteInput" class="note-in" type="text" value="${escapeHtml(bm.note || '')}" placeholder="更新复盘笔记（例如：关键在把维度压成差分 / 注意 N=1 特判）...">
+            </div>
+            <div style="margin-top:12px;font-size:12px;color:var(--ink-2)">完成变式题后，根据真实做题体感打分（FSRS-4.5 自动计算下次复习时间）：</div>
+            <div class="fsrs-rate-grid">
+                <button class="fsrs-rate-btn r1" data-grade="1" type="button"><strong>不会 / 看题解</strong><span>${ivls['1'] || 1} 天后重测</span></button>
+                <button class="fsrs-rate-btn r2" data-grade="2" type="button"><strong>看提示才过</strong><span>${ivls['2'] || 2} 天后复测</span></button>
+                <button class="fsrs-rate-btn r3" data-grade="3" type="button"><strong>独立 AC</strong><span>${ivls['3'] || 4} 天后巩固</span></button>
+                <button class="fsrs-rate-btn r4" data-grade="4" type="button"><strong>轻松秒杀 1A</strong><span>${ivls['4'] || 10} 天后抽检</span></button>
+            </div>
+        `;
+
+        const revBtn = $('btnRevealFsrsVarTags');
+        if (revBtn) {
+            revBtn.addEventListener('click', () => {
+                state.fsrsRevealVariantTags = true;
+                renderFsrsReviewModalBody();
+            });
+        }
+        const swapBtn = $('btnSwapFsrsVariant');
+        if (swapBtn) {
+            swapBtn.addEventListener('click', () => {
+                if (state.fsrsAlternatives.length) {
+                    const prev = state.fsrsVariant;
+                    state.fsrsVariant = state.fsrsAlternatives.shift();
+                    if (prev) state.fsrsAlternatives.push(prev);
+                    state.fsrsRevealVariantTags = false;
+                    renderFsrsReviewModalBody();
+                } else {
+                    loadFsrsVariantIntoModal(bm, state.fsrsVariant ? [String(state.fsrsVariant.id)] : []);
+                }
+            });
+        }
+        $('fsrsModalBody').querySelectorAll('[data-stuck]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const tag = el.dataset.stuck;
+                if (state.fsrsSelectedStuck.includes(tag)) {
+                    state.fsrsSelectedStuck = state.fsrsSelectedStuck.filter((x) => x !== tag);
+                } else {
+                    state.fsrsSelectedStuck.push(tag);
+                }
+                renderFsrsReviewModalBody();
+            });
+        });
+        $('fsrsModalBody').querySelectorAll('[data-grade]').forEach((btn) => {
+            btn.addEventListener('click', () => submitFsrsReviewGrade(Number(btn.dataset.grade)));
+        });
+    }
+
+    async function submitFsrsReviewGrade(rating) {
+        const bm = state.fsrsActiveCard;
+        if (!bm) return;
+        const noteVal = $('fsrsReviewNoteInput') ? $('fsrsReviewNoteInput').value.trim() : bm.note;
+        const res = await apiCloud('POST', `/fsrs/bookmarks/${encodeURIComponent(bm.id)}/review`, {
+            rating,
+            variant_problem_id: state.fsrsVariant ? String(state.fsrsVariant.id || '') : '',
+            stuck_tags: state.fsrsSelectedStuck,
+            note: noteVal,
+        });
+        if (!res.ok || !res.data || !res.data.bookmark) {
+            showToast((res.data && res.data.detail) || '提交复习评分失败', 'error');
+            return;
+        }
+        state.bookmarks = state.bookmarks.map((b) => (String(b.id) === String(bm.id) ? res.data.bookmark : b));
+        saveJson(STORAGE.BOOKMARKS, state.bookmarks);
+        closeFsrsReviewModal();
+        renderBookmarksView();
+        const ivl = res.data.step && res.data.step.interval_days;
+        showToast(`FSRS 已记录本次检验！下次复习：${ivl || 1} 天后`, 'success');
+    }
+
+    // ==================== 冲分路径规划器（Rating Gain Planner） ====================
+    async function loadCurrentTrainingPlan() {
+        const root = $('plannerSectionRoot');
+        if (!root) return;
+        if (!state.token) {
+            renderPlannerPanel();
+            return;
+        }
+        const res = await apiCloud('GET', '/planner/current');
+        if (res.ok && res.data) {
+            state.trainingPlan = res.data.plan || null;
+        }
+        renderPlannerPanel();
+    }
+
+    function renderPlannerPanel() {
+        const root = $('plannerSectionRoot');
+        if (!root) return;
+        const plan = state.trainingPlan;
+        const curR = (state.profileData && Number(state.profileData.rating)) || (state.activeUserInfo && Number(state.activeUserInfo.rating)) || (plan && plan.current_rating) || 1400;
+        const defaultTier = state.plannerTierKey || (plan && plan.target_tier_key) || (curR < 1360 ? 'specialist' : curR < 1560 ? 'expert' : curR < 1860 ? 'cm' : curR < 2060 ? 'master' : 'gm');
+        const durDays = state.plannerDurationDays || (plan && plan.duration_days) || 7;
+
+        const tierOptions = [
+            ['pupil', '绿名 (1200+)'],
+            ['specialist', '青名 (1400+)'],
+            ['expert', '蓝名 (1600+)'],
+            ['cm', '紫名 (1900+)'],
+            ['master', '黄名 (2100+)'],
+            ['im', '橙名 (2300+)'],
+            ['gm', '红名 (2400+)'],
+        ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标：${lbl}</option>`).join('');
+
+        let bodyHtml = '';
+        if (!plan || !Array.isArray(plan.days) || !plan.days.length) {
+            bodyHtml = `<div style="font-size:13px;color:var(--ink-2);line-height:1.6">基于你的动态 6 维 IRT 能力值与目标段位真实基准（<code>tier_benchmarks</code>），自动锁定冲分 ROI 最高的 <strong>2 个核心短板</strong>，生成「前置筑基 → 短板爬坡 → 限时验收」结构化每日题单，并自动联动 CF 提交记录打勾。</div>`;
+        } else {
+            const focusHtml = (plan.focus_details || []).map((f, idx) => `
+                <div class="planner-focus-box">
+                    <div style="font-size:11px;color:var(--ink-3)">ROI #${idx + 1} 核心提分短板</div>
+                    <div style="font-size:14px;font-weight:700;margin:3px 0">${escapeHtml(f.zh || f.tag)} <span style="font-family:var(--f-mono);font-size:11.5px;color:var(--ink-3)">${escapeHtml(f.tag)}</span></div>
+                    <div style="font-size:12px;color:var(--ink-2);font-family:var(--f-mono)">当前 θ=${f.theta} → 目标中位 ${f.target_p50}（差 ${f.gap}）</div>
+                </div>
+            `).join('');
+
+            const daysHtml = plan.days.map((d) => {
+                const tasksHtml = (d.tasks || []).map((t) => {
+                    const tUrl = resolveProblemUrl(t);
+                    return `
+                        <div class="planner-task-row${t.solved ? ' ac' : ''}">
+                            <a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${t.solved ? '✅' : '○'} ${escapeHtml(t.id)} · ${escapeHtml(t.title || '')}</a>
+                            <span style="font-family:var(--f-mono);font-size:11.5px;color:${getCfRatingColor(t.rating)};flex-shrink:0">${t.rating || '—'}</span>
+                        </div>
+                    `;
+                }).join('');
+                return `
+                    <div class="planner-day${d.completed ? ' done' : ''}">
+                        <div class="planner-day-top">
+                            <strong style="font-size:13px">Day ${d.day}</strong>
+                            <span class="planner-phase-pill">${escapeHtml(d.phase_label || d.phase)}</span>
+                        </div>
+                        <div style="font-size:11.5px;color:var(--ink-2);margin-bottom:8px">${escapeHtml(d.goal || '')}</div>
+                        ${tasksHtml}
+                    </div>
+                `;
+            }).join('');
+
+            const pct = Number(plan.completion_pct) || 0;
+            bodyHtml = `
+                <div class="planner-focus-strip">${focusHtml}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--ink-2)">
+                    <span>${escapeHtml(plan.cf_handle || '当前账号')} · ${plan.current_rating} → ${(plan.target_tier && plan.target_tier.name) || plan.target_tier_key}（${plan.duration_days} 天计划）</span>
+                    <strong style="font-family:var(--f-mono)">${plan.completed_tasks || 0} / ${plan.total_tasks || 0} 题 (${pct}%)</strong>
+                </div>
+                <div class="planner-progress-bar"><div class="planner-progress-fill" style="width:${pct}%"></div></div>
+                <div class="planner-day-grid">${daysHtml}</div>
+            `;
+        }
+
+        root.innerHTML = `
+            <div class="planner-card">
+                <div class="planner-head">
+                    <div>
+                        <h3 style="margin:0;font-size:16px">冲分路径规划器（Rating Gain Planner）</h3>
+                        <p style="margin:3px 0 0;font-size:12.5px;color:var(--ink-2)">锁定到下一段位 ROI 最高的 2 个短板专题，生成每日结构化训练计划。</p>
+                    </div>
+                    <div class="planner-controls">
+                        <select id="plannerTierSelect" class="sleek-select">${tierOptions}</select>
+                        <select id="plannerDaysSelect" class="sleek-select">
+                            <option value="7"${durDays === 7 ? ' selected' : ''}>7 天冲刺</option>
+                            <option value="14"${durDays === 14 ? ' selected' : ''}>14 天进阶</option>
+                        </select>
+                        ${plan ? '<button class="btn btn-glass btn-sm" id="btnSyncPlanner" type="button">同步 CF 打卡</button>' : ''}
+                        <button class="btn btn-primary btn-sm" id="btnGeneratePlanner" type="button">${plan ? '重新生成计划' : '生成冲分计划'}</button>
+                    </div>
+                </div>
+                ${bodyHtml}
+            </div>
+        `;
+
+        const tierSel = $('plannerTierSelect');
+        if (tierSel) tierSel.addEventListener('change', () => { state.plannerTierKey = tierSel.value; });
+        const daysSel = $('plannerDaysSelect');
+        if (daysSel) daysSel.addEventListener('change', () => { state.plannerDurationDays = Number(daysSel.value) || 7; });
+        const genBtn = $('btnGeneratePlanner');
+        if (genBtn) genBtn.addEventListener('click', generateTrainingPlan);
+        const syncBtn = $('btnSyncPlanner');
+        if (syncBtn) syncBtn.addEventListener('click', syncTrainingPlanProgress);
+    }
+
+    async function generateTrainingPlan() {
+        const btn = $('btnGeneratePlanner');
+        if (btn) { btn.disabled = true; btn.textContent = '规划生成中...'; }
+        await ensureCloudSession();
+        const handle = (($('profileHandleInput') && $('profileHandleInput').value) || (state.profileData && state.profileData.username) || (state.account && state.account.verified_handle) || state.handleInput || '').trim();
+        const cleanHandle = isManualRatingInput(handle) ? '' : handle;
+        let curRating = (state.profileData && Number(state.profileData.rating)) || 1400;
+        let clientProfile = null;
+        if (cleanHandle) {
+            const infoRes = await fetchCfUserInfoDetailed(cleanHandle);
+            if (infoRes.status === 'ok' && infoRes.profile && infoRes.profile.rating > 0) {
+                curRating = infoRes.profile.rating;
+            }
+            const cfProf = await fetchCfClientProfile(cleanHandle);
+            if (cfProf && cfProf.profile) clientProfile = cfProf.profile;
+        }
+        const targetKey = ($('plannerTierSelect') && $('plannerTierSelect').value) || state.plannerTierKey || '';
+        const durDays = Number(($('plannerDaysSelect') && $('plannerDaysSelect').value) || state.plannerDurationDays || 7);
+        const res = await apiCloud('POST', '/planner/generate', {
+            cf_handle: cleanHandle,
+            current_rating: curRating,
+            target_tier_key: targetKey,
+            duration_days: durDays,
+            client_profile: clientProfile,
+        });
+        if (btn) { btn.disabled = false; btn.textContent = '重新生成计划'; }
+        if (!res.ok || !res.data || !res.data.plan) {
+            showToast((res.data && res.data.detail) || '生成冲分计划失败', 'error');
+            return;
+        }
+        state.trainingPlan = res.data.plan;
+        state.plannerTierKey = res.data.plan.target_tier_key;
+        state.plannerDurationDays = res.data.plan.duration_days;
+        renderPlannerPanel();
+        showToast(`已生成 ${res.data.plan.duration_days} 天冲分计划！`, 'success');
+    }
+
+    async function syncTrainingPlanProgress() {
+        const btn = $('btnSyncPlanner');
+        if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
+        const handle = (state.trainingPlan && state.trainingPlan.cf_handle) || (state.account && state.account.verified_handle) || '';
+        let solvedIds = null;
+        if (handle) {
+            const cfProf = await fetchCfClientProfile(handle, true);
+            if (cfProf && cfProf.solvedSet) {
+                solvedIds = Array.from(cfProf.solvedSet);
+                if (cfProf.solvedTimestamps) maybeTriggerDelayedAttribution(handle, cfProf.solvedTimestamps, true);
+            }
+        }
+        const res = await apiCloud('POST', '/planner/sync', { solved_ids: solvedIds });
+        if (btn) { btn.disabled = false; btn.textContent = '同步 CF 打卡'; }
+        if (!res.ok || !res.data || !res.data.plan) {
+            showToast((res.data && res.data.detail) || '同步进度失败', 'error');
+            return;
+        }
+        state.trainingPlan = res.data.plan;
+        renderPlannerPanel();
+        showToast(`进度已同步：已完成 ${res.data.plan.completed_tasks}/${res.data.plan.total_tasks} 题 (${res.data.plan.completion_pct}%)`, 'success');
+    }
+
+    // ==================== 在线 A/B 实验埋点与 7 日延迟 AC 归因看板 ====================
+    function updateExpBucketPill() {
+        const el = $('expBucketPillText');
+        if (!el) return;
+        const b = state.lastRecMeta && state.lastRecMeta.bucket;
+        if (b === 'A') el.textContent = '对照组 A · 实验看板';
+        else if (b === 'B') el.textContent = '实验组 B · 实验看板';
+        else el.textContent = 'A/B 实验';
+    }
+
+    function reportExperimentImpressions(meta, username, items) {
+        if (!meta || !meta.request_id || !Array.isArray(items) || !items.length) return;
+        apiCloud('POST', '/experiments/impressions', {
+            request_id: meta.request_id,
+            experiment_id: meta.experiment_id || 'rec_v2_dyn_irt_fb',
+            bucket: meta.bucket || 'B',
+            cf_handle: username || (state.account && state.account.verified_handle) || '',
+            items: items.slice(0, 20).map((it) => ({
+                id: String(it.id || ''),
+                rating: Number(it.rating) || 0,
+                solve_prob: Number(it.solve_prob) || 0.5,
+            })),
+        }, Boolean(state.token)).catch(() => {});
+    }
+
+    function reportExperimentEvent(eventType, problemId) {
+        if (!problemId) return;
+        const handle = (state.account && state.account.verified_handle) || (state.activeUserInfo && state.activeUserInfo.handle) || '';
+        apiCloud('POST', '/experiments/event', {
+            event_type: eventType,
+            problem_id: String(problemId),
+            request_id: (state.lastRecMeta && state.lastRecMeta.request_id) || '',
+            cf_handle: handle,
+        }, Boolean(state.token)).catch(() => {});
+    }
+
+    function maybeTriggerDelayedAttribution(handle, solvedTimestamps, force = false) {
+        const clean = String(handle || '').trim();
+        if (!clean || !solvedTimestamps) return;
+        const now = Date.now();
+        if (!force && state.lastAttributedHandle === clean.toLowerCase() && (now - state.lastAttributedTs) < 5 * 60 * 1000) {
+            return;
+        }
+        state.lastAttributedHandle = clean.toLowerCase();
+        state.lastAttributedTs = now;
+        apiCloud('POST', '/experiments/attribute', {
+            cf_handle: clean,
+            solved_timestamps: solvedTimestamps,
+        }, Boolean(state.token)).catch(() => {});
+    }
+
+    async function openExpDashboardModal() {
+        $('expDashboardModal').hidden = false;
+        $('expModalBody').innerHTML = '<div style="padding:24px;text-align:center;color:var(--ink-3)">正在加载 A/B 实验与 7 日延迟 AC 归因指标...</div>';
+        const res = await apiCloud('GET', '/experiments/summary?days=30', null, false);
+        if (!res.ok || !res.data || !res.data.buckets) {
+            $('expModalBody').innerHTML = `<div class="empty-card"><h3>加载实验数据失败</h3><p>${escapeHtml((res.data && res.data.detail) || '请稍后重试')}</p></div>`;
+            return;
+        }
+        renderExpDashboardModal(res.data);
+    }
+
+    function closeExpDashboardModal() {
+        $('expDashboardModal').hidden = true;
+    }
+
+    function renderExpDashboardModal(data) {
+        const a = data.buckets.A || {};
+        const b = data.buckets.B || {};
+        const sig = data.significance || {};
+        const acSig = sig.ac_7d || {};
+        const ctrSig = sig.ctr || {};
+        const skipSig = sig.skip || {};
+
+        const fmtSig = (s) => {
+            const diff = Number(s.lift_abs || 0);
+            const sign = diff > 0 ? '+' : '';
+            const rel = s.lift_rel_pct != null ? `（相对 ${s.lift_rel_pct > 0 ? '+' : ''}${s.lift_rel_pct}%）` : '';
+            const pTxt = s.p_value != null ? `p=${s.p_value}` : 'p=1.0';
+            return `${sign}${diff.toFixed(2)}pp ${rel} · ${pTxt}${s.significant ? ' ✅显著' : '（样本累积中）'}`;
+        };
+
+        const renderCard = (m, isTreat) => `
+            <div class="ab-card${isTreat ? ' treatment' : ''}">
+                <div style="font-size:13.5px;font-weight:700;margin-bottom:8px">${escapeHtml(m.label || m.bucket)}</div>
+                <div class="ab-metric-row"><span>总曝光题目数 / 请求数</span><strong>${m.impressions || 0} / ${m.requests || 0}</strong></div>
+                <div class="ab-metric-row"><span>覆盖独立选手</span><strong>${m.unique_users || 0}</strong></div>
+                <div class="ab-metric-row"><span>点击率 (CTR)</span><strong>${m.ctr_pct || 0}% (${m.clicks || 0})</strong></div>
+                <div class="ab-metric-row"><span>收藏转化率</span><strong>${m.bookmark_rate_pct || 0}% (${m.bookmarks || 0})</strong></div>
+                <div class="ab-metric-row"><span>跳过率 (越低越好)</span><strong>${m.skip_rate_pct || 0}% (${m.skips || 0})</strong></div>
+                <div class="ab-metric-row"><span>7 日真实 AC 转化率</span><strong style="color:var(--ok)">${m.ac_7d_rate_pct || 0}% (${m.ac_7d_count || 0})</strong></div>
+                <div class="ab-metric-row"><span>排序质量 NDCG@6</span><strong>${Number(m.ndcg_at_6 || 0).toFixed(4)}</strong></div>
+                <div class="ab-metric-row"><span>中位 AC 耗时</span><strong>${m.median_time_to_ac_min != null ? `${m.median_time_to_ac_min} min` : '—'}</strong></div>
+            </div>
+        `;
+
+        const curBkt = state.lastRecMeta && state.lastRecMeta.bucket ? `当前请求命中分桶：<strong>${state.lastRecMeta.bucket}</strong>（${state.lastRecMeta.request_id}）` : '在「个人推题」点击生成题单后即可自动分配并记录实验分桶';
+
+        $('expModalBody').innerHTML = `
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)">
+                <span>实验 ID：<code>${escapeHtml(data.experiment_id || '')}</code> · 统计窗口近 ${data.window_days || 30} 天 · ${curBkt}</span>
+                <button class="btn btn-primary btn-xs" id="btnRunAttributionNow" type="button">立即执行 7 日 AC 归因</button>
+            </div>
+            <div class="ab-grid">
+                ${renderCard(a, false)}
+                ${renderCard(b, true)}
+            </div>
+            <div class="fsrs-variant-card" style="margin-top:8px">
+                <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">双比例 Z 检验（B 相对 A）</div>
+                <div class="ab-metric-row"><span>7 日真实 AC 转化率差值</span><strong>${fmtSig(acSig)}</strong></div>
+                <div class="ab-metric-row"><span>CTR 点击率差值</span><strong>${fmtSig(ctrSig)}</strong></div>
+                <div class="ab-metric-row"><span>跳过率差值</span><strong>${fmtSig(skipSig)}</strong></div>
+            </div>
+        `;
+
+        const attrBtn = $('btnRunAttributionNow');
+        if (attrBtn) {
+            attrBtn.addEventListener('click', async () => {
+                attrBtn.disabled = true;
+                attrBtn.textContent = '归因中...';
+                const h = (state.account && state.account.verified_handle) || (state.activeUserInfo && state.activeUserInfo.handle) || (isManualRatingInput(state.handleInput) ? '' : state.handleInput) || '';
+                let solvedTs = null;
+                if (h) {
+                    const cfProf = await fetchCfClientProfile(h, true);
+                    if (cfProf && cfProf.solvedTimestamps) solvedTs = cfProf.solvedTimestamps;
+                }
+                const r = await apiCloud('POST', '/experiments/attribute', { cf_handle: h, solved_timestamps: solvedTs });
+                showToast(r.ok ? `归因完成：新匹配 ${r.data && r.data.attributed || 0} 条 7 日内真实 AC 转化` : '归因请求失败', r.ok ? 'success' : 'error');
+                await openExpDashboardModal();
+            });
+        }
     }
 
     function rerenderActiveList() {
@@ -6937,6 +7606,20 @@
         });
         $('btnImportSyncKey').addEventListener('click', importManualSyncKey);
         $('syncKeyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') importManualSyncKey(); });
+
+        if ($('btnCloseFsrsModal')) $('btnCloseFsrsModal').addEventListener('click', closeFsrsReviewModal);
+        if ($('fsrsReviewModal')) {
+            $('fsrsReviewModal').addEventListener('click', (e) => {
+                if (e.target === $('fsrsReviewModal')) closeFsrsReviewModal();
+            });
+        }
+        if ($('btnOpenExpModal')) $('btnOpenExpModal').addEventListener('click', openExpDashboardModal);
+        if ($('btnCloseExpModal')) $('btnCloseExpModal').addEventListener('click', closeExpDashboardModal);
+        if ($('expDashboardModal')) {
+            $('expDashboardModal').addEventListener('click', (e) => {
+                if (e.target === $('expDashboardModal')) closeExpDashboardModal();
+            });
+        }
     }
 
     async function init() {

@@ -33,12 +33,41 @@ if _CLOUD_API_DIR not in sys.path:
 from cf_gateway import acquire_cf_api_slot
 from db import close_pool, get_db as _pooled_get_db, get_db_tx as _pooled_get_db_tx, pool_stats
 from duel_events import iter_duel_sse_events, publish_duel_update
+from experiments import (
+    DEFAULT_EXPERIMENT_ID,
+    attribute_delayed_ac,
+    compute_experiment_summary,
+    ensure_experiments_schema,
+    log_impressions,
+    log_interaction_event,
+)
+from fsrs import (
+    MASTERY_GRADES,
+    STUCK_TAG_CATALOG,
+    compute_card_fsrs_view,
+    ensure_fsrs_schema,
+    fsrs_review_step,
+    init_fsrs_from_mastery,
+    parse_json_list,
+)
+from planner import (
+    TARGET_TIERS,
+    analyze_roi_weaknesses,
+    build_structured_plan,
+    ensure_planner_schema,
+    resolve_target_tier,
+    sync_plan_progress,
+)
 from security import enforce_rate_limit, get_client_ip, parse_cors_origins, resolve_api_key_secret
 
 APP_ENV = (os.getenv("APP_ENV", "prod") or "prod").strip().lower()
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 BRPC_PROFILE_URL = os.getenv("BRPC_PROFILE_URL", "http://127.0.0.1/HttpService/Profile")
+BRPC_BASE_URL = (
+    os.getenv("BRPC_BASE_URL", "").strip().rstrip("/")
+    or (BRPC_PROFILE_URL.rsplit("/HttpService/", 1)[0].rstrip("/") + "/HttpService")
+)
 FEEDBACK_ADMIN_KEY = os.getenv("FEEDBACK_ADMIN_KEY", "").strip()
 FEEDBACK_UPLOAD_DIR = os.getenv("FEEDBACK_UPLOAD_DIR", "/opt/cf-recommender/feedback_uploads")
 MAX_SCREENSHOTS_PER_FEEDBACK = 3
@@ -434,6 +463,9 @@ def init_schema() -> None:
                     ON duel_ratings (elo DESC, wins DESC);
                 """
             )
+            ensure_fsrs_schema(cur)
+            ensure_planner_schema(cur)
+            ensure_experiments_schema(cur)
 
 
 def find_account_by_raw_token(cur, raw_token: str) -> Optional[Dict[str, Any]]:
@@ -719,6 +751,60 @@ class BookmarkUpsertReq(BaseModel):
     solved: int = Field(default=0, ge=0)
     tags: List[str] = Field(default_factory=list, max_length=20)
     note: str = Field(default="", max_length=2000)
+    mastery_grade: Optional[str] = Field(default=None, max_length=24)
+    stuck_tags: Optional[List[str]] = Field(default=None, max_length=8)
+
+
+class FsrsMetaReq(BaseModel):
+    mastery_grade: str = Field(default="todo", max_length=24)
+    stuck_tags: List[str] = Field(default_factory=list, max_length=8)
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class FsrsVariantReq(BaseModel):
+    username: str = Field(default="", max_length=64)
+    rating: int = Field(default=1400, ge=800, le=3500)
+    exclude_ids: List[str] = Field(default_factory=list, max_length=120)
+    client_profile: Optional[Dict[str, Any]] = Field(default=None)
+
+
+class FsrsReviewReq(BaseModel):
+    rating: int = Field(..., ge=1, le=4)
+    variant_problem_id: str = Field(default="", max_length=32)
+    stuck_tags: Optional[List[str]] = Field(default=None, max_length=8)
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class PlannerGenerateReq(BaseModel):
+    cf_handle: str = Field(default="", max_length=64)
+    current_rating: int = Field(default=1200, ge=800, le=4000)
+    target_tier_key: str = Field(default="", max_length=32)
+    duration_days: int = Field(default=7, ge=7, le=14)
+    client_profile: Optional[Dict[str, Any]] = Field(default=None)
+
+
+class PlannerSyncReq(BaseModel):
+    solved_ids: Optional[List[str]] = Field(default=None, max_length=5000)
+
+
+class ExpImpressionsReq(BaseModel):
+    request_id: str = Field(..., min_length=4, max_length=80)
+    experiment_id: str = Field(default=DEFAULT_EXPERIMENT_ID, max_length=64)
+    bucket: str = Field(default="B", max_length=16)
+    cf_handle: str = Field(default="", max_length=64)
+    items: List[Dict[str, Any]] = Field(default_factory=list, max_length=25)
+
+
+class ExpEventReq(BaseModel):
+    event_type: str = Field(..., min_length=3, max_length=16)
+    problem_id: str = Field(..., min_length=2, max_length=32)
+    request_id: str = Field(default="", max_length=80)
+    cf_handle: str = Field(default="", max_length=64)
+
+
+class ExpAttributeReq(BaseModel):
+    cf_handle: str = Field(default="", max_length=64)
+    solved_timestamps: Optional[Dict[str, int]] = Field(default=None)
 
 
 class SkipSyncReq(BaseModel):
@@ -1540,55 +1626,83 @@ def cf_auth_verify(req: CfVerifyReq, authorization: Optional[str] = Header(defau
     }
 
 
-# ==================== 云端收藏夹 / 补题本（PostgreSQL） ====================
+# ==================== 云端收藏夹 / 补题本（PostgreSQL + FSRS-4.5） ====================
+def _serialize_bookmark_row(row, now_ts: Optional[float] = None) -> Dict[str, Any]:
+    tags = parse_json_list(row[5])
+    stuck_tags = parse_json_list(row[10])
+    review_hist = parse_json_list(row[19])
+    fsrs_view = compute_card_fsrs_view(
+        {
+            "mastery_grade": row[9],
+            "stuck_tags": stuck_tags,
+            "fsrs_stability": row[11],
+            "fsrs_difficulty": row[12],
+            "fsrs_reps": row[13],
+            "fsrs_lapses": row[14],
+            "fsrs_state": row[15],
+            "last_review_sec": row[16],
+            "due_sec": row[17],
+            "last_variant_id": row[18],
+            "review_history": review_hist,
+        },
+        now_ts=now_ts,
+    )
+    return {
+        "id": row[0],
+        "title": row[1],
+        "url": row[2],
+        "rating": row[3],
+        "solved": row[4],
+        "tag": tags,
+        "note": row[6],
+        "created_at": row[7] * 1000,
+        "updated_at": row[8] * 1000,
+        "fsrs": fsrs_view,
+    }
+
+
+BOOKMARK_SELECT_SQL = """
+    SELECT problem_id, title, url, rating, solved, tags_json, note,
+           EXTRACT(EPOCH FROM created_at)::BIGINT,
+           EXTRACT(EPOCH FROM updated_at)::BIGINT,
+           mastery_grade, stuck_tags_json,
+           fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses, fsrs_state,
+           EXTRACT(EPOCH FROM last_review_at)::BIGINT,
+           EXTRACT(EPOCH FROM due_at)::BIGINT,
+           last_variant_id, review_history_json
+    FROM bookmarks
+"""
+
+
 @app.get("/api/v1/bookmarks")
 def list_bookmarks(account: Dict[str, Any] = Depends(require_account)):
+    now_ts = time.time()
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                SELECT problem_id, title, url, rating, solved, tags_json, note,
-                       EXTRACT(EPOCH FROM created_at)::BIGINT,
-                       EXTRACT(EPOCH FROM updated_at)::BIGINT
-                FROM bookmarks
-                WHERE account_id = %s
-                ORDER BY updated_at DESC
-                LIMIT 300
-                """,
+                BOOKMARK_SELECT_SQL
+                + " WHERE account_id = %s ORDER BY updated_at DESC LIMIT 300",
                 (account["id"],),
             )
-            items = []
-            for row in cur.fetchall():
-                try:
-                    tags = json.loads(row[5] or "[]")
-                except Exception:
-                    tags = []
-                items.append(
-                    {
-                        "id": row[0],
-                        "title": row[1],
-                        "url": row[2],
-                        "rating": row[3],
-                        "solved": row[4],
-                        "tag": tags,
-                        "note": row[6],
-                        "created_at": row[7] * 1000,
-                        "updated_at": row[8] * 1000,
-                    }
-                )
-    return {"bookmarks": items}
+            items = [_serialize_bookmark_row(r, now_ts) for r in cur.fetchall()]
+    return {"bookmarks": items, "stuck_tag_catalog": STUCK_TAG_CATALOG}
 
 
 @app.post("/api/v1/bookmarks")
 def upsert_bookmark(req: BookmarkUpsertReq, account: Dict[str, Any] = Depends(require_account)):
     pid = req.problem_id.strip()
     tags_json = json.dumps(req.tags[:12], ensure_ascii=False)
+    mg = req.mastery_grade if req.mastery_grade in MASTERY_GRADES else None
+    st_json = json.dumps(req.stuck_tags[:8], ensure_ascii=False) if req.stuck_tags is not None else None
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO bookmarks (account_id, problem_id, title, url, rating, solved, tags_json, note, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                INSERT INTO bookmarks (
+                    account_id, problem_id, title, url, rating, solved, tags_json, note,
+                    mastery_grade, stuck_tags_json, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, 'todo'), COALESCE(%s, '[]'), NOW())
                 ON CONFLICT (account_id, problem_id)
                 DO UPDATE SET
                     title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE bookmarks.title END,
@@ -1597,9 +1711,14 @@ def upsert_bookmark(req: BookmarkUpsertReq, account: Dict[str, Any] = Depends(re
                     solved = CASE WHEN EXCLUDED.solved > 0 THEN EXCLUDED.solved ELSE bookmarks.solved END,
                     tags_json = CASE WHEN EXCLUDED.tags_json <> '[]' THEN EXCLUDED.tags_json ELSE bookmarks.tags_json END,
                     note = EXCLUDED.note,
+                    mastery_grade = COALESCE(%s, bookmarks.mastery_grade),
+                    stuck_tags_json = COALESCE(%s, bookmarks.stuck_tags_json),
                     updated_at = NOW()
                 """,
-                (account["id"], pid, req.title, req.url, req.rating, req.solved, tags_json, req.note),
+                (
+                    account["id"], pid, req.title, req.url, req.rating, req.solved, tags_json, req.note,
+                    mg, st_json, mg, st_json,
+                ),
             )
     return {"ok": True, "problem_id": pid}
 
@@ -4293,6 +4412,7 @@ def _poll_and_update_duel(
     return serialized
 
 
+
 @app.get("/api/v1/duels/overview")
 def duels_overview(authorization: Optional[str] = Header(default=None)):
     raw = extract_bearer_token(authorization)
@@ -4780,6 +4900,7 @@ def accept_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
     return serialized
 
 
+
 @app.post("/api/v1/duels/{code}/decline")
 def decline_duel(code: str, account: Dict[str, Any] = Depends(require_verified_account)):
     clean = code.strip().upper()
@@ -4947,3 +5068,633 @@ def resign_duel(code: str, account: Dict[str, Any] = Depends(require_verified_ac
 
     publish_duel_update(redis_client, clean, serialized)
     return serialized
+
+
+# ==================== bRPC 内部调用封装（供 FSRS 变式与冲分路径规划复用） ====================
+def _post_brpc_json(endpoint: str, payload: Dict[str, Any], timeout: int = 12) -> Dict[str, Any]:
+    url = f"{BRPC_BASE_URL}/{endpoint.lstrip('/')}"
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw else {}
+
+
+def _fetch_cf_solved_timestamps(handle: str) -> Dict[str, int]:
+    """从 CF user.status 拉取用户已 AC 题目的最早 AC 时间戳映射（用于计划打卡与 7 日延迟归因）。"""
+    clean = (handle or "").strip()
+    if not clean:
+        return {}
+    try:
+        data = fetch_cf_api_json("user.status", {"handle": clean, "from": 1, "count": 2000}, timeout=12)
+    except Exception:
+        return {}
+    out: Dict[str, int] = {}
+    for sub in data.get("result") or []:
+        if not isinstance(sub, dict) or sub.get("verdict") != "OK":
+            continue
+        prob = sub.get("problem") or {}
+        cid = prob.get("contestId")
+        idx = prob.get("index")
+        if not cid or not idx:
+            continue
+        pid = f"{cid}{idx}".upper()
+        ts = int(sub.get("creationTimeSeconds") or 0)
+        if ts > 0 and (pid not in out or ts < out[pid]):
+            out[pid] = ts
+    return out
+
+
+# ==================== FSRS-4.5 间隔重复复习与变式检验 ====================
+@app.get("/api/v1/fsrs/due")
+def get_fsrs_due_queue(account: Dict[str, Any] = Depends(require_account)):
+    now_ts = time.time()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                BOOKMARK_SELECT_SQL
+                + " WHERE account_id = %s ORDER BY COALESCE(due_at, updated_at) ASC LIMIT 300",
+                (account["id"],),
+            )
+            all_items = [_serialize_bookmark_row(r, now_ts) for r in cur.fetchall()]
+
+    due_items = [x for x in all_items if x["fsrs"]["is_due"]]
+    scheduled = [x for x in all_items if x["fsrs"]["reps"] > 0]
+    mastered = [x for x in scheduled if x["fsrs"]["stability"] >= 14.0]
+    avg_r = (
+        int(round(sum(x["fsrs"]["retrievability"] for x in scheduled) * 100.0 / len(scheduled)))
+        if scheduled
+        else None
+    )
+    return {
+        "due_items": due_items,
+        "due_count": len(due_items),
+        "scheduled_count": len(scheduled),
+        "mastered_count": len(mastered),
+        "avg_retrievability_pct": avg_r,
+        "stuck_tag_catalog": STUCK_TAG_CATALOG,
+    }
+
+
+@app.post("/api/v1/fsrs/bookmarks/{problem_id}/meta")
+def update_bookmark_fsrs_meta(
+    problem_id: str,
+    req: FsrsMetaReq,
+    account: Dict[str, Any] = Depends(require_account),
+):
+    pid = problem_id.strip()
+    mg = req.mastery_grade if req.mastery_grade in MASTERY_GRADES else "todo"
+    clean_tags = [str(t).strip()[:24] for t in (req.stuck_tags or []) if str(t).strip()][:8]
+    now_ts = time.time()
+
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            BOOKMARK_SELECT_SQL + " WHERE account_id = %s AND problem_id = %s FOR UPDATE",
+            (account["id"], pid),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="该题目不在补题本中，请先收藏")
+
+        init_step = init_fsrs_from_mastery(
+            mg,
+            int(row[13] or 0),
+            float(row[11] or 0.0),
+            float(row[12] or 5.0),
+            int(row[14] or 0),
+            str(row[15] or "new"),
+            row[16],
+            now_ts=now_ts,
+        )
+        note_val = req.note if req.note is not None else row[6]
+        if init_step:
+            cur.execute(
+                """
+                UPDATE bookmarks
+                SET mastery_grade = %s,
+                    stuck_tags_json = %s,
+                    note = %s,
+                    fsrs_stability = %s,
+                    fsrs_difficulty = %s,
+                    fsrs_reps = %s,
+                    fsrs_lapses = %s,
+                    fsrs_state = %s,
+                    last_review_at = to_timestamp(%s),
+                    due_at = to_timestamp(%s),
+                    updated_at = NOW()
+                WHERE account_id = %s AND problem_id = %s
+                """,
+                (
+                    mg,
+                    json.dumps(clean_tags, ensure_ascii=False),
+                    note_val,
+                    init_step["stability"],
+                    init_step["difficulty"],
+                    init_step["reps"],
+                    init_step["lapses"],
+                    init_step["state"],
+                    init_step["last_review_ts"],
+                    init_step["due_ts"],
+                    account["id"],
+                    pid,
+                ),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE bookmarks
+                SET mastery_grade = %s,
+                    stuck_tags_json = %s,
+                    note = %s,
+                    updated_at = NOW()
+                WHERE account_id = %s AND problem_id = %s
+                """,
+                (mg, json.dumps(clean_tags, ensure_ascii=False), note_val, account["id"], pid),
+            )
+
+        cur.execute(
+            BOOKMARK_SELECT_SQL + " WHERE account_id = %s AND problem_id = %s",
+            (account["id"], pid),
+        )
+        updated = _serialize_bookmark_row(cur.fetchone(), now_ts)
+    return {"ok": True, "bookmark": updated}
+
+
+@app.post("/api/v1/fsrs/bookmarks/{problem_id}/variant")
+def fetch_fsrs_variant(
+    problem_id: str,
+    req: FsrsVariantReq,
+    account: Dict[str, Any] = Depends(require_account),
+):
+    """基于 Item-CF + 同题型同难度兜底，为到期复习题抽取未做过的「变式检验题」。"""
+    pid = problem_id.strip()
+    bm_rating = int(req.rating or 1400)
+    bm_tags: List[str] = []
+    hist_variants: List[str] = []
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT rating, tags_json, last_variant_id, review_history_json FROM bookmarks WHERE account_id = %s AND problem_id = %s",
+                (account["id"], pid),
+            )
+            row = cur.fetchone()
+            if row:
+                if int(row[0] or 0) > 0:
+                    bm_rating = int(row[0])
+                bm_tags = parse_json_list(row[1])
+                if row[2]:
+                    hist_variants.append(str(row[2]))
+                for h in parse_json_list(row[3])[-10:]:
+                    if isinstance(h, dict) and h.get("variant_id"):
+                        hist_variants.append(str(h["variant_id"]))
+
+    exclude_all = list(dict.fromkeys([pid] + list(req.exclude_ids or []) + hist_variants))[:160]
+    handle = (req.username or account.get("verified_handle") or account.get("cf_handle") or "").strip()
+    brpc_payload: Dict[str, Any] = {
+        "problem_id": pid,
+        "username": handle,
+        "rating": int(req.rating or bm_rating or 1400),
+        "target_rating": bm_rating,
+        "rating_tolerance": 200,
+        "variant_mode": True,
+        "count": 3,
+        "tags": bm_tags[:6],
+        "exclude_ids": exclude_all,
+    }
+    if req.client_profile:
+        brpc_payload["client_profile"] = req.client_profile
+
+    try:
+        res = _post_brpc_json("Similar", brpc_payload, timeout=10)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"变式召回引擎暂不可用: {e}")
+
+    cands = res.get("feedList") or []
+    if not cands and exclude_all:
+        # 放宽历史已抽过变式排除重试一次
+        brpc_payload["exclude_ids"] = [pid]
+        brpc_payload["rating_tolerance"] = 350
+        try:
+            res = _post_brpc_json("Similar", brpc_payload, timeout=10)
+            cands = res.get("feedList") or []
+        except Exception:
+            cands = []
+
+    if not cands:
+        raise HTTPException(status_code=404, detail="暂未找到合适的未做变式题，请直接复盘原题后打分")
+
+    return {"ok": True, "source_problem_id": pid, "variant": cands[0], "alternatives": cands[1:3]}
+
+
+@app.post("/api/v1/fsrs/bookmarks/{problem_id}/review")
+def submit_fsrs_review(
+    problem_id: str,
+    req: FsrsReviewReq,
+    account: Dict[str, Any] = Depends(require_account),
+):
+    """提交一次 FSRS 复习/变式检验评分，更新稳定性 S、难度 D 与下次到期时间。"""
+    pid = problem_id.strip()
+    now_ts = time.time()
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            BOOKMARK_SELECT_SQL + " WHERE account_id = %s AND problem_id = %s FOR UPDATE",
+            (account["id"], pid),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="补题本中找不到该题目")
+
+        step = fsrs_review_step(
+            float(row[11] or 0.0),
+            float(row[12] or 5.0),
+            int(row[13] or 0),
+            int(row[14] or 0),
+            str(row[15] or "new"),
+            row[16],
+            req.rating,
+            now_ts=now_ts,
+        )
+        history = parse_json_list(row[19])
+        history.append(
+            {
+                "ts": int(now_ts * 1000),
+                "rating": int(req.rating),
+                "variant_id": (req.variant_problem_id or "").strip(),
+                "interval_days": step["interval_days"],
+                "stability": step["stability"],
+            }
+        )
+        history = history[-20:]
+
+        grade_from_review = {1: "editorial_ac", 2: "hint_ac", 3: "independent_ac", 4: "independent_ac"}[int(req.rating)]
+        stuck_json = (
+            json.dumps([str(t).strip()[:24] for t in req.stuck_tags if str(t).strip()][:8], ensure_ascii=False)
+            if req.stuck_tags is not None
+            else row[10]
+        )
+        note_val = req.note if req.note is not None else row[6]
+        variant_id = (req.variant_problem_id or "").strip() or (row[18] or "")
+
+        cur.execute(
+            """
+            UPDATE bookmarks
+            SET mastery_grade = %s,
+                stuck_tags_json = %s,
+                note = %s,
+                fsrs_stability = %s,
+                fsrs_difficulty = %s,
+                fsrs_reps = %s,
+                fsrs_lapses = %s,
+                fsrs_state = %s,
+                last_review_at = to_timestamp(%s),
+                due_at = to_timestamp(%s),
+                last_variant_id = %s,
+                review_history_json = %s,
+                updated_at = NOW()
+            WHERE account_id = %s AND problem_id = %s
+            """,
+            (
+                grade_from_review,
+                stuck_json,
+                note_val,
+                step["stability"],
+                step["difficulty"],
+                step["reps"],
+                step["lapses"],
+                step["state"],
+                step["last_review_ts"],
+                step["due_ts"],
+                variant_id,
+                json.dumps(history, ensure_ascii=False),
+                account["id"],
+                pid,
+            ),
+        )
+        cur.execute(
+            BOOKMARK_SELECT_SQL + " WHERE account_id = %s AND problem_id = %s",
+            (account["id"], pid),
+        )
+        updated = _serialize_bookmark_row(cur.fetchone(), now_ts)
+
+    return {"ok": True, "step": step, "bookmark": updated}
+
+
+# ==================== 冲分路径规划器（Rating Gain Planner） ====================
+@app.get("/api/v1/planner/current")
+def get_current_training_plan(account: Dict[str, Any] = Depends(require_account)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, cf_handle, current_rating, target_tier_key, target_rating,
+                       duration_days, plan_json,
+                       EXTRACT(EPOCH FROM created_at)::BIGINT,
+                       EXTRACT(EPOCH FROM updated_at)::BIGINT
+                FROM training_plans
+                WHERE account_id = %s AND status = 'active'
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (account["id"],),
+            )
+            row = cur.fetchone()
+    if not row:
+        return {"plan": None, "target_tiers": TARGET_TIERS}
+    try:
+        plan_obj = json.loads(row[6] or "{}")
+    except Exception:
+        plan_obj = {}
+    return {
+        "plan": {
+            "id": row[0],
+            "cf_handle": row[1],
+            "current_rating": row[2],
+            "target_tier_key": row[3],
+            "target_rating": row[4],
+            "duration_days": row[5],
+            "created_at": row[7] * 1000,
+            "updated_at": row[8] * 1000,
+            **plan_obj,
+        },
+        "target_tiers": TARGET_TIERS,
+    }
+
+
+@app.post("/api/v1/planner/generate")
+def generate_training_plan(
+    req: PlannerGenerateReq,
+    request: Request,
+    account: Dict[str, Any] = Depends(require_account),
+):
+    enforce_rate_limit(
+        redis_client,
+        "planner_gen",
+        account["id"],
+        limit=10,
+        window_sec=300,
+        detail="生成冲分计划过于频繁，请稍后再试",
+    )
+    handle = (req.cf_handle or account.get("verified_handle") or account.get("cf_handle") or "").strip()
+    cur_rating = int(req.current_rating or 1200)
+    target_tier = resolve_target_tier(req.target_tier_key, cur_rating)
+
+    # 1. 拉取动态 6 维 IRT 能力画像
+    prof_payload: Dict[str, Any] = {"username": handle, "rating": cur_rating}
+    if req.client_profile:
+        prof_payload["client_profile"] = req.client_profile
+    try:
+        prof_res = _post_brpc_json("Profile", prof_payload, timeout=12)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"画像服务暂不可用: {e}")
+
+    # 2. 查询目标段位真实基准（tier_benchmarks）与到期 FSRS 卡片
+    bench_map: Dict[str, Dict[str, Any]] = {}
+    due_fsrs: List[Dict[str, Any]] = []
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT tag, sample_count, p50, p75, mean_val
+                FROM tier_benchmarks
+                WHERE tier_key = %s
+                """,
+                (target_tier["key"],),
+            )
+            for tag_k, scnt, p50, p75, mval in cur.fetchall():
+                bench_map[tag_k] = {"sample_count": scnt, "p50": p50, "p75": p75, "mean": mval}
+
+            cur.execute(
+                """
+                SELECT problem_id, title, rating
+                FROM bookmarks
+                WHERE account_id = %s AND due_at IS NOT NULL AND due_at <= NOW()
+                ORDER BY due_at ASC
+                LIMIT 6
+                """,
+                (account["id"],),
+            )
+            due_fsrs = [{"id": r[0], "title": r[1], "rating": r[2]} for r in cur.fetchall()]
+
+    analysis = analyze_roi_weaknesses(prof_res.get("tags") or [], cur_rating, target_tier, bench_map)
+
+    solved_ids: set = set()
+    if req.client_profile and isinstance(req.client_profile.get("solved_ids"), list):
+        solved_ids.update(str(x) for x in req.client_profile["solved_ids"])
+
+    def _fetch_echo_batch(p: Dict[str, Any]) -> List[Dict[str, Any]]:
+        body = dict(p)
+        if handle:
+            body["username"] = handle
+        if req.client_profile:
+            body["client_profile"] = req.client_profile
+        try:
+            r = _post_brpc_json("Echo", body, timeout=10)
+            return r.get("feedList") or []
+        except Exception:
+            return []
+
+    plan_obj = build_structured_plan(
+        analysis=analysis,
+        current_rating=cur_rating,
+        duration_days=req.duration_days,
+        fetch_problems_fn=_fetch_echo_batch,
+        due_fsrs_items=due_fsrs,
+        already_excluded=solved_ids,
+    )
+    sync_plan_progress(plan_obj, solved_ids)
+
+    plan_id = f"pln_{secrets.token_hex(8)}"
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            "UPDATE training_plans SET status = 'archived', updated_at = NOW() WHERE account_id = %s AND status = 'active'",
+            (account["id"],),
+        )
+        cur.execute(
+            """
+            INSERT INTO training_plans (
+                id, account_id, cf_handle, current_rating, target_tier_key,
+                target_rating, duration_days, focus_tags_json, plan_json, status
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'active')
+            """,
+            (
+                plan_id,
+                account["id"],
+                handle,
+                cur_rating,
+                target_tier["key"],
+                int(target_tier["target_rating"]),
+                int(plan_obj["duration_days"]),
+                json.dumps(plan_obj["focus_tags"], ensure_ascii=False),
+                json.dumps(plan_obj, ensure_ascii=False),
+            ),
+        )
+
+    now_ms = int(time.time() * 1000)
+    return {
+        "ok": True,
+        "plan": {
+            "id": plan_id,
+            "cf_handle": handle,
+            "current_rating": cur_rating,
+            "target_tier_key": target_tier["key"],
+            "target_rating": int(target_tier["target_rating"]),
+            "duration_days": int(plan_obj["duration_days"]),
+            "created_at": now_ms,
+            "updated_at": now_ms,
+            **plan_obj,
+        },
+        "target_tiers": TARGET_TIERS,
+    }
+
+
+@app.post("/api/v1/planner/sync")
+def sync_training_plan(
+    req: PlannerSyncReq,
+    account: Dict[str, Any] = Depends(require_account),
+):
+    with get_db_tx() as (_conn, cur):
+        cur.execute(
+            """
+            SELECT id, cf_handle, current_rating, target_tier_key, target_rating,
+                   duration_days, plan_json, EXTRACT(EPOCH FROM created_at)::BIGINT
+            FROM training_plans
+            WHERE account_id = %s AND status = 'active'
+            ORDER BY updated_at DESC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            (account["id"],),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="当前没有进行中的冲分计划")
+
+        plan_id, handle, cur_r, tier_k, target_r, dur_days, raw_json, created_sec = row
+        plan_obj = json.loads(raw_json or "{}")
+
+        solved_set: set = set()
+        if req.solved_ids is not None:
+            solved_set = {str(x).strip().upper() for x in req.solved_ids if x}
+        elif handle:
+            solved_ts = _fetch_cf_solved_timestamps(handle)
+            solved_set = set(solved_ts.keys())
+            if solved_ts:
+                attribute_delayed_ac(cur, handle, solved_ts)
+
+        sync_plan_progress(plan_obj, solved_set)
+        cur.execute(
+            "UPDATE training_plans SET plan_json = %s, updated_at = NOW() WHERE id = %s",
+            (json.dumps(plan_obj, ensure_ascii=False), plan_id),
+        )
+
+    return {
+        "ok": True,
+        "plan": {
+            "id": plan_id,
+            "cf_handle": handle,
+            "current_rating": cur_r,
+            "target_tier_key": tier_k,
+            "target_rating": target_r,
+            "duration_days": dur_days,
+            "created_at": created_sec * 1000,
+            "updated_at": int(time.time() * 1000),
+            **plan_obj,
+        },
+    }
+
+
+# ==================== 在线 A/B 实验埋点与 7 日延迟 AC 转化归因 ====================
+@app.post("/api/v1/experiments/impressions")
+def record_experiment_impressions(
+    req: ExpImpressionsReq,
+    authorization: Optional[str] = Header(default=None),
+):
+    raw_tok = extract_bearer_token(authorization)
+    acc_id = ""
+    handle = (req.cf_handle or "").strip()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if raw_tok:
+                acc = find_account_by_raw_token(cur, raw_tok)
+                if acc:
+                    acc_id = acc["id"]
+                    if not handle:
+                        handle = acc.get("verified_handle") or acc.get("cf_handle") or ""
+            inserted = log_impressions(
+                cur,
+                account_id=acc_id,
+                cf_handle=handle,
+                request_id=req.request_id,
+                experiment_id=req.experiment_id,
+                bucket=req.bucket,
+                items=req.items,
+            )
+    return {"ok": True, "inserted": inserted}
+
+
+@app.post("/api/v1/experiments/event")
+def record_experiment_event(
+    req: ExpEventReq,
+    authorization: Optional[str] = Header(default=None),
+):
+    raw_tok = extract_bearer_token(authorization)
+    acc_id = ""
+    handle = (req.cf_handle or "").strip()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if raw_tok:
+                acc = find_account_by_raw_token(cur, raw_tok)
+                if acc:
+                    acc_id = acc["id"]
+                    if not handle:
+                        handle = acc.get("verified_handle") or acc.get("cf_handle") or ""
+            updated = log_interaction_event(
+                cur,
+                account_id=acc_id,
+                cf_handle=handle,
+                event_type=req.event_type,
+                problem_id=req.problem_id,
+                request_id=req.request_id or None,
+            )
+    return {"ok": True, "updated": updated}
+
+
+@app.post("/api/v1/experiments/attribute")
+def run_experiment_attribution(
+    req: ExpAttributeReq,
+    authorization: Optional[str] = Header(default=None),
+):
+    raw_tok = extract_bearer_token(authorization)
+    handle = (req.cf_handle or "").strip()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            if not handle and raw_tok:
+                acc = find_account_by_raw_token(cur, raw_tok)
+                if acc:
+                    handle = acc.get("verified_handle") or acc.get("cf_handle") or ""
+            if not handle:
+                return {"ok": True, "attributed": 0}
+            solved_ts = req.solved_timestamps
+            if solved_ts is None:
+                solved_ts = _fetch_cf_solved_timestamps(handle)
+            attributed = attribute_delayed_ac(cur, handle, solved_ts or {})
+    return {"ok": True, "cf_handle": handle, "attributed": attributed}
+
+
+@app.get("/api/v1/experiments/summary")
+def get_experiment_summary(
+    experiment_id: str = DEFAULT_EXPERIMENT_ID,
+    days: int = 30,
+):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            summary = compute_experiment_summary(cur, experiment_id=experiment_id, days=days)
+    return summary
+

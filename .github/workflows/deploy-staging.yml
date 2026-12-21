@@ -25,7 +25,7 @@ jobs:
       - name: Syntax & unit test gate
         run: |
           python3 -m py_compile cloud_api/*.py
-          python3 -m unittest -v cloud_api/tests/test_core_hardening.py
+          python3 -m unittest discover -s cloud_api/tests -v
 
       - name: Package release archive
         run: |

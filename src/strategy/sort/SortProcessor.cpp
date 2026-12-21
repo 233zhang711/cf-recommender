@@ -174,7 +174,7 @@ std::string BuildReasonText(size_t idx,
     }
 
     auto sim_it = ctx.sim_seed_id.find(idx);
-    if (ctx.bookmark_problem_ids.count(prob.id()) > 0) {
+    if (ctx.use_station_feedback && ctx.bookmark_problem_ids.count(prob.id()) > 0) {
         parts.push_back("待补收藏提醒");
     } else if (sim_it != ctx.sim_seed_id.end() && eval.sim_score > 0.05) {
         parts.push_back("与近期 AC " + sim_it->second + " 相似");
@@ -342,12 +342,14 @@ base::Status SortProcessor::Exec(Context* ctx) {
         eval.sim_score = (sit != ctx->sim_scores.end()) ? std::min(1.0, sit->second) : 0.0;
         eval.quality_score = ComputeRecencyQualityScore(prob);
 
-        // 站内行为反馈闭环：待补收藏题温和提权，高频跳过的题型温和降权
+        // 站内行为反馈闭环：仅在实验组 B（use_station_feedback=true）启用收藏提权与高频跳过题型降权
         double feedback_adj = 0.0;
-        if (!ctx->is_team_mode && ctx->bookmark_problem_ids.count(prob.id()) > 0) {
+        if (ctx->use_station_feedback && !ctx->is_team_mode &&
+            ctx->bookmark_problem_ids.count(prob.id()) > 0) {
             feedback_adj += 0.09;
         }
-        if (!ctx->is_team_mode && !ctx->skipped_tag_counts.empty() && prob.tag_size() > 0) {
+        if (ctx->use_station_feedback && !ctx->is_team_mode && !ctx->skipped_tag_counts.empty() &&
+            prob.tag_size() > 0) {
             int max_skip = 0;
             for (int t = 0; t < prob.tag_size(); ++t) {
                 auto skit = ctx->skipped_tag_counts.find(prob.tag(t));
@@ -360,8 +362,10 @@ base::Status SortProcessor::Exec(Context* ctx) {
             }
         }
 
-        eval.total_score = 0.40 * eval.irt_fit +
-                           0.24 * eval.tag_score +
+        const double w_irt = ctx->use_station_feedback ? 0.38 : 0.40;
+        const double w_tag = ctx->use_station_feedback ? 0.26 : 0.24;
+        eval.total_score = w_irt * eval.irt_fit +
+                           w_tag * eval.tag_score +
                            0.18 * eval.sim_score +
                            0.14 * eval.quality_score +
                            feedback_adj +

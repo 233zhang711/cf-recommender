@@ -1,0 +1,14 @@
+[Unit]
+Description=cf-recommender Weekly Incremental Item-CF Similarity Table Refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+Nice=10
+WorkingDirectory=/opt/cf-recommender
+ExecStart=/usr/bin/python3 /opt/cf-recommender/scripts/refresh_item_sim_weekly.py --problems-cache /opt/cf-recommender/cf_problems_cache.json --sim-file /opt/cf-recommender/cf_item_sim.json --max-users 60
+StandardOutput=journal
+StandardError=journal

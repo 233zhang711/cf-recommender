@@ -3,6 +3,11 @@
 #include <json2pb/rapidjson.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iomanip>
+#include <sstream>
 #include <unordered_set>
 #include <vector>
 
@@ -132,6 +137,41 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                         }
                     }
                 }
+            }
+
+            // 在线 A/B 实验分桶：支持显式指定 experiment_bucket ("A"/"B") 或按用户名确定性 FNV-1a 哈希分桶
+            if (query_doc.HasMember("experiment_bucket") && query_doc["experiment_bucket"].IsString()) {
+                std::string eb = query_doc["experiment_bucket"].GetString();
+                if (eb == "A" || eb == "a" || eb == "control") {
+                    ctx->experiment_bucket = "A";
+                } else if (eb == "B" || eb == "b" || eb == "treatment") {
+                    ctx->experiment_bucket = "B";
+                }
+            } else if (!ctx->username.empty()) {
+                std::string key = ToLowerAscii(ctx->username) + ":" + ctx->experiment_id;
+                uint64_t h = 14695981039346656037ULL;
+                for (unsigned char c : key) {
+                    h ^= static_cast<uint64_t>(c);
+                    h *= 1099511628211ULL;
+                }
+                ctx->experiment_bucket = ((h & 1ULL) == 0ULL) ? "B" : "A";
+            } else {
+                ctx->experiment_bucket = "B";
+            }
+            ctx->use_dynamic_irt = (ctx->experiment_bucket != "A");
+            ctx->use_station_feedback = (ctx->experiment_bucket != "A");
+
+            // 生成全局唯一推荐请求 ID（供前端曝光/点击/7日AC 延迟归因串联）
+            {
+                static std::atomic<uint64_t> req_seq{0};
+                const uint64_t seq = ++req_seq;
+                const uint64_t ms = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count());
+                std::ostringstream oss;
+                oss << "req_" << std::hex << ms << "_" << (seq & 0xfffffULL);
+                ctx->request_id = oss.str();
             }
 
             // 解析团队成员列表

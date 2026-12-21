@@ -34,6 +34,7 @@ bool HasTag(const Feed& prob, const std::string& target, bool include_analyzed) 
 void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& profiles,
                      double base_rating,
                      const Context* override_ctx,
+                     bool use_dynamic_weights,
                      MemberTagProfile& out) {
     std::unordered_map<std::string, int> agg_solved_cnt;
     std::unordered_map<std::string, int> agg_attempted_cnt;
@@ -119,8 +120,8 @@ void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& prof
             auto& solved_obs = agg_solved_obs[tag];
             auto& failed_obs = agg_failed_obs[tag];
             if (!failed_obs.empty() || failed_only_cnt == 0) {
-                out.tag_abilities[tag] =
-                    irt::EstimateTagAbilityMAPWeighted(solved_obs, failed_obs, base_rating);
+                out.tag_abilities[tag] = irt::EstimateTagAbilityMAPWeighted(
+                    solved_obs, failed_obs, base_rating, use_dynamic_weights);
             } else {
                 // 仅传入 failed_tags 计数覆盖而无具体难度时，构造等价负观测
                 std::vector<RatedObs> synthetic_fails;
@@ -130,8 +131,8 @@ void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& prof
                 }
                 synthetic_fails.assign(static_cast<size_t>(std::min(failed_only_cnt, 10)),
                                        RatedObs{fail_level, 1.0});
-                out.tag_abilities[tag] =
-                    irt::EstimateTagAbilityMAPWeighted(solved_obs, synthetic_fails, base_rating);
+                out.tag_abilities[tag] = irt::EstimateTagAbilityMAPWeighted(
+                    solved_obs, synthetic_fails, base_rating, use_dynamic_weights);
             }
         }
 
@@ -180,7 +181,8 @@ base::Status FilterProcessor::Exec(Context* ctx) {
 
     // 1. 构建全局（个人或统一团队）分 Tag MAP-IRT 能力与薄弱/卡壳画像
     MemberTagProfile global_profile;
-    BuildTagProfile(ctx->user_profiles, static_cast<double>(ctx->rating), ctx, global_profile);
+    BuildTagProfile(ctx->user_profiles, static_cast<double>(ctx->rating), ctx,
+                    ctx->use_dynamic_irt, global_profile);
     ctx->tag_abilities = std::move(global_profile.tag_abilities);
     ctx->tag_weakness_weights = std::move(global_profile.tag_weakness_weights);
     ctx->prereq_for_tag = std::move(global_profile.prereq_for_tag);
@@ -204,7 +206,7 @@ base::Status FilterProcessor::Exec(Context* ctx) {
                                 ? static_cast<double>(rit->second)
                                 : static_cast<double>(ctx->rating);
             MemberTagProfile mp;
-            BuildTagProfile({prof}, base_r, nullptr, mp);
+            BuildTagProfile({prof}, base_r, nullptr, ctx->use_dynamic_irt, mp);
             ctx->member_tag_profiles[low_h] = std::move(mp);
         }
     }
