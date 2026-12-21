@@ -9,6 +9,7 @@
 #include "baseStrategy.h"
 #include "data/cfProblems.h"
 #include "data/itemSimilarity.h"
+#include "data/rerankModel.h"
 #include "data/userProfile.h"
 
 namespace suggest {
@@ -23,6 +24,7 @@ struct MemberTagProfile {
     std::unordered_map<std::string, double> tag_weakness_weights;
     std::unordered_map<std::string, std::string> prereq_for_tag;
     std::unordered_set<std::string> struggled_tags;
+    std::unordered_map<std::string, std::string> tag_dominant_error;  // "tle" | "early_wa" | "late_wa"
 };
 
 class Context {
@@ -32,7 +34,8 @@ public:
           resp_(rep),
           is_team_mode(team_mode),
           cf_problems(CfProblemHandler::Get()),
-          item_sim(ItemSimilarityTable::GetSnapshot()) {}
+          item_sim(ItemSimilarityTable::GetSnapshot()),
+          rerank_model(RerankModel::GetSnapshot()) {}
 
     const HttpRequest* req_;
     HttpResponse* resp_;
@@ -63,9 +66,10 @@ public:
     std::unordered_map<std::string, std::vector<int>> override_tag_solved_ratings;
     std::unordered_map<std::string, std::vector<int>> override_tag_failed_ratings;
 
-    // 内存只读数据快照
-    std::shared_ptr<CfProblems> cf_problems;
+    // 内存只读 RCU 数据快照
+    std::shared_ptr<const CfProblems> cf_problems;
     std::shared_ptr<const ItemSimMap> item_sim;
+    std::shared_ptr<const RerankModelData> rerank_model;
 
     // 用户画像快照
     std::vector<std::shared_ptr<const UserProfile>> user_profiles;
@@ -84,14 +88,17 @@ public:
     std::unordered_map<std::string, double> tag_weakness_weights;   // 薄弱/卡壳加权
     std::unordered_map<std::string, std::string> prereq_for_tag;    // 前置 tag -> 所针对的卡壳高级 tag
     std::unordered_set<std::string> struggled_tags;                 // 明确卡壳（多次未 AC）的 tag
+    std::unordered_map<std::string, std::string> tag_dominant_error;  // 分 tag 主导错因（tle / early_wa / late_wa）
     std::unordered_map<std::string, MemberTagProfile> member_tag_profiles;  // 团队分队员独立画像（key 为小写 handle）
 
     // 在线 A/B 实验分桶与链路追踪
-    std::string experiment_id = "rec_v2_dyn_irt_fb";
-    std::string experiment_bucket = "B";  // "A" = control_static | "B" = treatment_dyn_fb
+    std::string experiment_id = "rec_v3_gbdt_dyn_irt";
+    std::string experiment_bucket = "B";  // "A" = control_static | "B" = treatment_gbdt_dyn_fb
     std::string request_id;
     bool use_dynamic_irt = true;
     bool use_station_feedback = true;
+    bool use_rerank_model = true;
+    bool deterministic_sort = false;  // 供单测/压测关闭随机抖动
 
     // 最终输出态
     std::vector<size_t> selected_indices;

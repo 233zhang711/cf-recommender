@@ -3,88 +3,107 @@
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
 #include <sys/stat.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
+
+#include <utility>
 
 #include "util/jsonFileUtils.h"
 
 namespace suggest {
 
-std::mutex ItemSimilarityTable::mutex_;
-std::shared_ptr<const ItemSimMap> ItemSimilarityTable::table_ptr_ = nullptr;
+butil::DoublyBufferedData<std::shared_ptr<const ItemSimMap>> ItemSimilarityTable::dbd_;
+std::mutex ItemSimilarityTable::write_mutex_;
+std::atomic<uint64_t> ItemSimilarityTable::version_{0};
 std::string ItemSimilarityTable::filepath_;
 std::time_t ItemSimilarityTable::last_mtime_ = 0;
 long long ItemSimilarityTable::last_size_ = 0;
 
-bool ItemSimilarityTable::Load(const std::string& filepath) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        filepath_ = filepath;
-    }
+void ItemSimilarityTable::SetSnapshotForTest(std::shared_ptr<const ItemSimMap> snap) {
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    auto fn = [](std::shared_ptr<const ItemSimMap>& bg,
+                 const std::shared_ptr<const ItemSimMap>& next) -> size_t {
+        bg = next;
+        return 1;
+    };
+    dbd_.Modify(fn, snap);
+    version_.fetch_add(1, std::memory_order_release);
+}
 
-    struct stat st {};
-    if (stat(filepath.c_str(), &st) != 0) {
-        LOG(INFO) << "Item similarity file not found (optional): " << filepath;
+bool ItemSimilarityTable::Load(const std::string& filepath) {
+    if (filepath.empty() || !utils::FileUtils::FileExists(filepath)) {
+        LOG(INFO) << "ItemSimilarityTable file not found (optional): " << filepath;
         return false;
     }
 
+    struct stat st {};
+    const bool has_stat = (stat(filepath.c_str(), &st) == 0);
+
     std::string content;
     if (!utils::FileUtils::ReadFileContent(filepath, content) || content.empty()) {
-        LOG(WARNING) << "Failed to read or empty item similarity file: " << filepath;
+        LOG(WARNING) << "ItemSimilarityTable failed to read or empty: " << filepath;
         return false;
     }
 
     butil::rapidjson::Document doc;
     if (doc.Parse(content.c_str()).HasParseError() || !doc.IsObject()) {
-        LOG(ERROR) << "Failed to parse item similarity JSON: " << filepath;
+        LOG(WARNING) << "ItemSimilarityTable invalid JSON: " << filepath;
         return false;
     }
 
-    if (!doc.HasMember("similarities") || !doc["similarities"].IsObject()) {
-        LOG(ERROR) << "Missing 'similarities' object in: " << filepath;
-        return false;
+    const butil::rapidjson::Value* items_obj = &doc;
+    if (doc.HasMember("similarities") && doc["similarities"].IsObject()) {
+        items_obj = &doc["similarities"];
+    } else if (doc.HasMember("items") && doc["items"].IsObject()) {
+        items_obj = &doc["items"];
     }
 
-    auto new_map = std::make_shared<ItemSimMap>();
-    const auto& sims = doc["similarities"];
-    new_map->reserve(sims.MemberCount());
+    auto new_table = std::make_shared<ItemSimMap>();
+    new_table->reserve(items_obj->MemberCount());
 
-    for (auto it = sims.MemberBegin(); it != sims.MemberEnd(); ++it) {
+    size_t edge_count = 0;
+    for (auto it = items_obj->MemberBegin(); it != items_obj->MemberEnd(); ++it) {
         if (!it->value.IsArray()) {
             continue;
         }
         std::vector<SimilarItem> neighbors;
         neighbors.reserve(it->value.Size());
         for (butil::rapidjson::SizeType i = 0; i < it->value.Size(); ++i) {
-            const auto& pair = it->value[i];
-            if (pair.IsArray() && pair.Size() >= 2 && pair[0].IsString() && pair[1].IsNumber()) {
-                neighbors.push_back({pair[0].GetString(), pair[1].GetDouble()});
+            const auto& elem = it->value[i];
+            if (elem.IsArray() && elem.Size() >= 2 && elem[0].IsString() && elem[1].IsNumber()) {
+                neighbors.push_back(SimilarItem{elem[0].GetString(), elem[1].GetDouble()});
+            } else if (elem.IsObject() && elem.HasMember("id") && elem["id"].IsString()) {
+                double sc = (elem.HasMember("score") && elem["score"].IsNumber())
+                                ? elem["score"].GetDouble()
+                                : 0.5;
+                neighbors.push_back(SimilarItem{elem["id"].GetString(), sc});
             }
         }
         if (!neighbors.empty()) {
-            (*new_map)[it->name.GetString()] = std::move(neighbors);
+            edge_count += neighbors.size();
+            (*new_table)[it->name.GetString()] = std::move(neighbors);
         }
     }
 
-    std::shared_ptr<const ItemSimMap> old_map;
+    std::shared_ptr<const ItemSimMap> next_snap = std::move(new_table);
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        old_map = std::move(table_ptr_);
-        table_ptr_ = new_map;
-        last_mtime_ = st.st_mtime;
-        last_size_ = static_cast<long long>(st.st_size);
-    }
-    if (old_map) {
-        old_map.reset();
-#ifdef __GLIBC__
-        malloc_trim(0);
-#endif
+        std::lock_guard<std::mutex> lock(write_mutex_);
+        auto fn = [](std::shared_ptr<const ItemSimMap>& bg,
+                     const std::shared_ptr<const ItemSimMap>& next) -> size_t {
+            bg = next;
+            return 1;
+        };
+        dbd_.Modify(fn, next_snap);
+        version_.fetch_add(1, std::memory_order_release);
+        filepath_ = filepath;
+        if (has_stat) {
+            last_mtime_ = st.st_mtime;
+            last_size_ = static_cast<long long>(st.st_size);
+        }
     }
 
-    LOG(INFO) << "Loaded item similarity table for " << new_map->size() << " problems from "
+    LOG(INFO) << "ItemSimilarityTable loaded (RCU v" << SnapshotVersion() << ") "
+              << next_snap->size() << " source problems (" << edge_count << " edges) from "
               << filepath;
-    return !new_map->empty();
+    return true;
 }
 
 bool ItemSimilarityTable::ReloadIfChanged() {
@@ -92,7 +111,7 @@ bool ItemSimilarityTable::ReloadIfChanged() {
     std::time_t prev_mtime = 0;
     long long prev_size = 0;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(write_mutex_);
         path = filepath_;
         prev_mtime = last_mtime_;
         prev_size = last_size_;
@@ -107,7 +126,7 @@ bool ItemSimilarityTable::ReloadIfChanged() {
     if (st.st_mtime == prev_mtime && static_cast<long long>(st.st_size) == prev_size) {
         return false;
     }
-    LOG(INFO) << "Detected updated item similarity file (" << path << "), hot-reloading...";
+    LOG(INFO) << "ItemSimilarityTable detected file change, hot-reloading (RCU): " << path;
     return Load(path);
 }
 

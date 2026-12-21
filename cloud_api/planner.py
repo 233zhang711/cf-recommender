@@ -64,6 +64,7 @@ def analyze_roi_weaknesses(
     current_rating: int,
     target_tier: Dict[str, Any],
     tier_bench_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    custom_focus_tags: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     结合目标段位真实基准（tier_benchmarks）与选手动态 6 维 IRT 能力值，
@@ -139,7 +140,23 @@ def analyze_roi_weaknesses(
         axis_reports.append({**x, "roi_score": roi_score})
 
     axis_reports.sort(key=lambda x: (-x["roi_score"], x["theta"]))
-    focus = axis_reports[:2]
+
+    # 支持用户显式指定 1~2 个主攻专题（仍保留完整 6 维诊断明细）
+    picked_focus: List[Dict[str, Any]] = []
+    if custom_focus_tags:
+        by_tag = {a["tag"]: a for a in axis_reports}
+        for raw_t in custom_focus_tags:
+            t_norm = str(raw_t or "").strip().lower()
+            if t_norm in by_tag and by_tag[t_norm] not in picked_focus:
+                picked_focus.append(by_tag[t_norm])
+            if len(picked_focus) >= 2:
+                break
+    for a in axis_reports:
+        if len(picked_focus) >= 2:
+            break
+        if a not in picked_focus:
+            picked_focus.append(a)
+    focus = picked_focus[:2]
     prereq_tags: List[str] = []
     for f in focus:
         for p in f["prereqs"]:
@@ -329,6 +346,118 @@ def build_structured_plan(
         "days": day_schedule,
         "fsrs_reminders": fsrs_reminders,
     }
+
+
+def swap_plan_task(
+    plan_obj: Dict[str, Any],
+    day_num: int,
+    old_problem_id: str,
+    fetch_problems_fn: Callable[[Dict[str, Any]], List[Dict[str, Any]]],
+    already_excluded: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """
+    单题局部换题：在不重置整份 7/14 天计划的前提下，将指定日期的某一道题替换为同专题、同难度带的新题。
+    """
+    days = plan_obj.get("days") or []
+    target_day = None
+    for d in days:
+        if int(d.get("day") or 0) == int(day_num):
+            target_day = d
+            break
+    if not target_day:
+        return plan_obj, None
+
+    tasks = target_day.get("tasks") or []
+    old_idx = -1
+    old_task = None
+    old_norm = str(old_problem_id or "").strip().upper()
+    for i, t in enumerate(tasks):
+        if str(t.get("id") or "").strip().upper() == old_norm:
+            old_idx = i
+            old_task = t
+            break
+    if old_idx < 0 or not old_task:
+        return plan_obj, None
+
+    axis_tag_map: Dict[str, List[str]] = {
+        "dp": ["dp"],
+        "greedy": ["greedy", "constructive algorithms"],
+        "graphs": ["graphs", "trees"],
+        "data structures": ["data structures"],
+        "math": ["math", "number theory", "combinatorics"],
+        "binary search": ["binary search", "two pointers"],
+    }
+
+    # 排除整份计划内全部已有题 + 历史换掉的题 + 用户已 AC 题
+    used_ids: Set[str] = set(already_excluded or set())
+    for d in days:
+        for t in d.get("tasks") or []:
+            pid = str(t.get("id") or "").strip()
+            if pid:
+                used_ids.add(pid)
+                used_ids.add(pid.upper())
+    used_ids.add(str(old_task.get("id") or "").strip())
+    used_ids.add(old_norm)
+
+    focus_raw = str(target_day.get("focus_tag") or "").strip()
+    focus_parts = [x.strip() for x in focus_raw.split("+") if x.strip()]
+    q_tags: List[str] = []
+    for fp in focus_parts:
+        for mapped in axis_tag_map.get(fp, [fp]):
+            if mapped not in q_tags:
+                q_tags.append(mapped)
+    req_norm = {x.lower() for x in q_tags}
+
+    cur_r = int(plan_obj.get("current_rating") or 1400)
+    target_r = int((plan_obj.get("target_tier") or {}).get("target_rating") or cur_r + 200)
+    center = int(old_task.get("rating") or cur_r)
+    center = int(max(800, min(3300, round(center / 100.0) * 100)))
+
+    replacement: Optional[Dict[str, Any]] = None
+    for slack in (100, 200):
+        if replacement is not None:
+            break
+        cur_lo = max(max(800, cur_r - 250), center - slack)
+        cur_hi = min(min(3400, target_r + 250), center + slack)
+        payload = {
+            "rating": center,
+            "min_offset": cur_lo - center,
+            "max_offset": cur_hi - center,
+            "count": 12,
+            "difficulty_mode": "moderate",
+            "tags": q_tags,
+            "min_contest_id": 1200,
+            "exclude_ids": list(used_ids)[:300],
+        }
+        raw_items = fetch_problems_fn(payload) or []
+        for it in raw_items:
+            pid = str(it.get("id") or "").strip()
+            pr = int(it.get("rating") or 0)
+            if not pid or pid in used_ids or pid.upper() in used_ids:
+                continue
+            if pr < cur_lo or pr > cur_hi:
+                continue
+            item_tags = [str(x).strip() for x in (it.get("tag") or []) if x]
+            if req_norm and not ({x.lower() for x in item_tags} & req_norm):
+                continue
+            replacement = {
+                "id": pid,
+                "title": it.get("title") or pid,
+                "url": it.get("url") or "",
+                "rating": pr,
+                "tag": item_tags[:5],
+                "reason": it.get("reason") or "",
+                "solved": False,
+            }
+            break
+
+    if replacement is None:
+        return plan_obj, None
+
+    tasks[old_idx] = replacement
+    target_day["tasks"] = tasks
+    sync_plan_progress(plan_obj, set())
+    return plan_obj, replacement
 
 
 def sync_plan_progress(plan_obj: Dict[str, Any], solved_ids: Set[str]) -> Dict[str, Any]:

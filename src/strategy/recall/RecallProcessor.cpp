@@ -15,6 +15,7 @@
 #include "constant/status.h"
 #include "data/userProfile.h"
 #include "strategy/strategy.h"
+#include "util/metricManager.h"
 
 namespace suggest {
 
@@ -160,6 +161,15 @@ base::Status RecallProcessor::Exec(Context* ctx) {
             }
             ctx->use_dynamic_irt = (ctx->experiment_bucket != "A");
             ctx->use_station_feedback = (ctx->experiment_bucket != "A");
+            ctx->use_rerank_model = (ctx->experiment_bucket != "A");
+            if (ctx->experiment_bucket == "A") {
+                utils::g_ab_bucket_a_calls << 1;
+            } else {
+                utils::g_ab_bucket_b_calls << 1;
+            }
+            if (query_doc.HasMember("deterministic") && query_doc["deterministic"].IsBool()) {
+                ctx->deterministic_sort = query_doc["deterministic"].GetBool();
+            }
 
             // 生成全局唯一推荐请求 ID（供前端曝光/点击/7日AC 延迟归因串联）
             {
@@ -459,23 +469,34 @@ base::Status RecallProcessor::Exec(Context* ctx) {
 
     std::unordered_set<size_t> candidate_set;
 
-    // === 召回通道 1：内存 Rating + Tag 倒排索引召回 ===
-    std::unordered_set<size_t> tag_matched;
+    // === 召回通道 1：连续排序数组二分切片 + 64 位 Tag Bitmask 单指令位运算召回 ===
     const bool has_pref_tags = !ctx->preferred_tags.empty();
-    if (has_pref_tags) {
+    bool all_tags_in_bitmask = true;
+    const uint64_t pref_mask =
+        has_pref_tags ? ctx->cf_problems->EncodeTagMask(ctx->preferred_tags, &all_tags_in_bitmask)
+                      : 0ULL;
+    uint64_t exclude_official_mask = 0ULL;
+    if (ctx->exclude_special) exclude_official_mask |= TagBitmaskRegistry::kBitSpecial;
+    if (ctx->exclude_interactive) exclude_official_mask |= TagBitmaskRegistry::kBitInteractive;
+
+    std::unordered_set<size_t> fallback_tag_matched;
+    const bool use_bitmask_filter = !has_pref_tags || (all_tags_in_bitmask && pref_mask != 0ULL);
+    if (has_pref_tags && !use_bitmask_filter) {
         for (const auto& tag : ctx->preferred_tags) {
             const auto* indices = ctx->cf_problems->QueryByTag(tag, ctx->include_analyzed_tags);
             if (indices != nullptr) {
-                tag_matched.insert(indices->begin(), indices->end());
+                fallback_tag_matched.insert(indices->begin(), indices->end());
             }
         }
     }
 
     auto collect_rating_range = [&](int low_r, int high_r) -> size_t {
         size_t added = 0;
-        std::vector<size_t> range_candidates = ctx->cf_problems->QueryByRatingRange(low_r, high_r);
+        std::vector<size_t> range_candidates = ctx->cf_problems->QueryByRatingAndTagMask(
+            low_r, high_r, use_bitmask_filter ? pref_mask : 0ULL, ctx->include_analyzed_tags,
+            exclude_official_mask);
         for (size_t idx : range_candidates) {
-            if (has_pref_tags && tag_matched.count(idx) == 0) {
+            if (has_pref_tags && !use_bitmask_filter && fallback_tag_matched.count(idx) == 0) {
                 continue;
             }
             if (candidate_set.insert(idx).second) {
@@ -486,21 +507,27 @@ base::Status RecallProcessor::Exec(Context* ctx) {
         return added;
     };
 
+    size_t ch1_added = 0;
     if (ctx->is_team_mode && !ctx->team_members.empty()) {
         // 团队分队员模式：为每位队员独立召回匹配其自身 Rating 段的候选，避免高/低分段被平均值拉偏
         for (const auto& member : ctx->team_members) {
             const int m_low = std::max(800, member.rating + ctx->min_rating_offset);
             const int m_high = member.rating + ctx->max_rating_offset;
             size_t added = collect_rating_range(m_low, m_high);
+            ch1_added += added;
             if (added < 15) {
-                collect_rating_range(std::max(800, m_low - 400), m_high + 300);
+                ch1_added += collect_rating_range(std::max(800, m_low - 400), m_high + 300);
             }
         }
     } else {
-        collect_rating_range(min_rating, max_rating);
+        ch1_added += collect_rating_range(min_rating, max_rating);
+    }
+    if (ch1_added > 0) {
+        utils::g_channel_bitmask_hits << 1;
     }
 
     // === 召回通道 2：Item-CF / 内容相似题召回（基于最近 AC 的最多 10 道种子题）===
+    size_t ch2_added = 0;
     if (ctx->item_sim && !ctx->recent_solved_seeds.empty()) {
         const size_t max_seeds = std::min<size_t>(10, ctx->recent_solved_seeds.size());
         for (size_t s = 0; s < max_seeds; ++s) {
@@ -525,19 +552,30 @@ base::Status RecallProcessor::Exec(Context* ctx) {
                 cur_score += contrib;
                 if (candidate_set.insert(uidx).second) {
                     ctx->candidate_indices.push_back(uidx);
+                    ++ch2_added;
                 }
             }
         }
     }
+    if (ch2_added > 0) {
+        utils::g_channel_itemcf_hits << 1;
+    }
 
     // === 兜底召回：若候选数过少，适度放宽难度区间 ===
     if (static_cast<int>(ctx->candidate_indices.size()) < ctx->count * 3) {
-        auto fallback =
-            ctx->cf_problems->QueryByRatingRange(std::max(800, min_rating - 300), max_rating + 300);
+        auto fallback = ctx->cf_problems->QueryByRatingAndTagMask(
+            std::max(800, min_rating - 300), max_rating + 300,
+            use_bitmask_filter ? pref_mask : 0ULL, ctx->include_analyzed_tags,
+            exclude_official_mask);
+        size_t fb_added = 0;
         for (size_t idx : fallback) {
             if (candidate_set.insert(idx).second) {
                 ctx->candidate_indices.push_back(idx);
+                ++fb_added;
             }
+        }
+        if (fb_added > 0) {
+            utils::g_channel_fallback_hits << 1;
         }
     }
 

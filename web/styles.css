@@ -4381,7 +4381,8 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     align-items: center;
     gap: 4px;
 }
-.rm-star-btn {
+.rm-star-btn,
+.rm-swap-btn {
     appearance: none;
     -webkit-appearance: none;
     width: 32px;
@@ -4397,9 +4398,14 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
     flex-shrink: 0;
     transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
-.rm-star-btn:hover {
+.rm-star-btn:hover,
+.rm-swap-btn:hover:not(:disabled) {
     border-color: var(--rm-outline-strong);
     color: var(--ink);
+}
+.rm-swap-btn:disabled {
+    opacity: 0.45;
+    cursor: wait;
 }
 .rm-star-btn.starred {
     color: var(--rm-gold);

@@ -42,7 +42,10 @@ cc_proto_library(
 )
 cc_library(
     name = "src",
-    srcs = glob(["src/*.cpp","src/**/*.cpp"]),
+    srcs = glob(
+        ["src/*.cpp", "src/**/*.cpp"],
+        exclude = ["src/main.cpp"],
+    ),
     hdrs = glob([
         "src/*.h",
         "src/**/*.h",
@@ -64,6 +67,36 @@ cc_binary(
         "src/main.cpp",
     ],
     visibility = ["//visibility:public"],
+    deps = [
+        ":cc_proto",
+        ":src",
+        "@apache_brpc//:brpc",
+        "@apache_brpc//:bthread",
+        "@apache_brpc//:bvar",
+        "@apache_brpc//:butil",
+    ],
+    copts = _COPTS,
+)
+
+# C++ 核心引擎单元测试（TimeWheel / RCU / Bitmask / MAP-IRT / Filter / GBDT Reranker）
+cc_test(
+    name = "engine_test",
+    srcs = ["tests/cpp/engine_test.cpp"],
+    deps = [
+        ":cc_proto",
+        ":src",
+        "@apache_brpc//:brpc",
+        "@apache_brpc//:bthread",
+        "@apache_brpc//:bvar",
+        "@apache_brpc//:butil",
+    ],
+    copts = _COPTS,
+)
+
+# 真实数据并发压测基准（Mutex+线性扫描 vs RCU无锁+64位位图二分切片）
+cc_binary(
+    name = "bench_engine",
+    srcs = ["tests/cpp/bench_engine.cpp"],
     deps = [
         ":cc_proto",
         ":src",

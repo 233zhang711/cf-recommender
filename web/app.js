@@ -202,6 +202,7 @@
         plannerTierKey: '',
         plannerDurationDays: 0,
         plannerSelectedDay: 0,
+        plannerCustomFocus: '',
         lastRecMeta: { request_id: '', experiment_id: 'rec_v2_dyn_irt_fb', bucket: '' },
         lastAttributedHandle: '',
         lastAttributedTs: 0,
@@ -742,6 +743,10 @@
                     inContestAc: false,
                     bestContestRelSec: -1,
                     waTotal: 0,
+                    tleCount: 0,
+                    earlyWaCount: 0,
+                    lateWaCount: 0,
+                    maxPassedTests: 0,
                     nonAcTimes: [],
                 };
                 probAgg.set(pid, agg);
@@ -766,6 +771,14 @@
                 }
             } else if (sub.verdict && sub.verdict !== 'COMPILATION_ERROR') {
                 agg.waTotal += 1;
+                const ptc = Number(sub.passedTestCount) || 0;
+                if (ptc > agg.maxPassedTests) agg.maxPassedTests = ptc;
+                if (sub.verdict === 'TIME_LIMIT_EXCEEDED' || sub.verdict === 'MEMORY_LIMIT_EXCEEDED') {
+                    agg.tleCount += 1;
+                } else if (sub.verdict === 'WRONG_ANSWER' || sub.verdict === 'RUNTIME_ERROR') {
+                    if (ptc <= 3) agg.earlyWaCount += 1;
+                    else agg.lateWaCount += 1;
+                }
                 if (ts > 0 && agg.nonAcTimes.length < 20) agg.nonAcTimes.push(ts);
             }
         }
@@ -780,8 +793,32 @@
         let firstAcCount = 0;
         let totalSolvedForQuality = 0;
         let totalWaBeforeAc = 0;
+        let totalTleCount = 0;
+        let totalEarlyWaCount = 0;
+        let totalLateWaCount = 0;
+        const tagTleCounts = {};
+        const tagEarlyWaCounts = {};
+        const tagLateWaCounts = {};
+        const attemptedProblemVerdicts = {};
 
         for (const [pid, agg] of probAgg.entries()) {
+            totalTleCount += agg.tleCount;
+            totalEarlyWaCount += agg.earlyWaCount;
+            totalLateWaCount += agg.lateWaCount;
+            for (const tag of agg.tags) {
+                if (agg.tleCount > 0) tagTleCounts[tag] = (tagTleCounts[tag] || 0) + agg.tleCount;
+                if (agg.earlyWaCount > 0) tagEarlyWaCounts[tag] = (tagEarlyWaCounts[tag] || 0) + agg.earlyWaCount;
+                if (agg.lateWaCount > 0) tagLateWaCounts[tag] = (tagLateWaCounts[tag] || 0) + agg.lateWaCount;
+            }
+            if (!agg.solved && agg.waTotal > 0) {
+                attemptedProblemVerdicts[pid] = {
+                    attempts: agg.waTotal,
+                    max_passed_tests: agg.maxPassedTests,
+                    has_tle: agg.tleCount > 0,
+                    has_early_wa: agg.earlyWaCount > 0,
+                    has_late_wa: agg.lateWaCount > 0,
+                };
+            }
             if (agg.solved) {
                 solvedIds.add(pid);
                 if (agg.firstAcTs > 0) solvedTimestamps[pid.toUpperCase()] = agg.firstAcTs;
@@ -864,6 +901,13 @@
                 first_ac_count: firstAcCount,
                 total_solved_for_quality: totalSolvedForQuality,
                 total_wa_before_ac: totalWaBeforeAc,
+                total_tle_count: totalTleCount,
+                total_early_wa_count: totalEarlyWaCount,
+                total_late_wa_count: totalLateWaCount,
+                tag_tle_counts: tagTleCounts,
+                tag_early_wa_counts: tagEarlyWaCounts,
+                tag_late_wa_counts: tagLateWaCounts,
+                attempted_problem_verdicts: attemptedProblemVerdicts,
             },
             solvedSet: solvedIds,
             attemptedSet: attemptedIds,
@@ -5291,6 +5335,16 @@
             ['im', '橙名 2300+'],
             ['gm', '红名 2400+'],
         ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标：${lbl}</option>`).join('');
+        const focusSelVal = state.plannerCustomFocus || '';
+        const focusOptions = [
+            ['', '主攻：自动短板'],
+            ['dp', '主攻：动态规划'],
+            ['graphs', '主攻：图论与树'],
+            ['data structures', '主攻：数据结构'],
+            ['math', '主攻：数学与数论'],
+            ['greedy', '主攻：贪心与构造'],
+            ['binary search', '主攻：二分双指针'],
+        ].map(([k, lbl]) => `<option value="${k}"${k === focusSelVal ? ' selected' : ''}>${lbl}</option>`).join('');
 
         let rangeMetaText = '基于动态 6 维 IRT 与目标段位基准定制冲分路径';
         let bodyHtml = '';
@@ -5425,7 +5479,7 @@
                             <div class="rm-quest-btns">
                                 ${t.solved
                                     ? '<span class="rm-ac-pill">✓ 已 AC</span>'
-                                    : `<a class="rm-cta-btn" href="${escapeHtml(tUrl)}" target="_blank" rel="noopener"><span>去挑战</span>${RM_ICONS.arrowOut}</a>`}
+                                    : `<button class="rm-swap-btn btn-plan-swap" data-plan-day="${activeDayObj.day}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="换一道同专题同难度题">${RM_ICONS.refresh}</button><a class="rm-cta-btn" href="${escapeHtml(tUrl)}" target="_blank" rel="noopener"><span>去挑战</span>${RM_ICONS.arrowOut}</a>`}
                                 <button class="rm-star-btn btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
                             </div>
                         </div>
@@ -5534,6 +5588,7 @@
                     </div>
                     <div class="rm-controls">
                         <select id="plannerTierSelect" class="rm-select-pill is-gold" aria-label="目标段位">${tierOptions}</select>
+                        <select id="plannerFocusSelect" class="rm-select-pill" aria-label="主攻专题">${focusOptions}</select>
                         <select id="plannerDaysSelect" class="rm-select-pill" aria-label="训练周期">
                             <option value="7"${durDays === 7 ? ' selected' : ''}>7 天</option>
                             <option value="14"${durDays === 14 ? ' selected' : ''}>14 天</option>
@@ -5548,6 +5603,8 @@
 
         const tierSel = $('plannerTierSelect');
         if (tierSel) tierSel.addEventListener('change', () => { state.plannerTierKey = tierSel.value; });
+        const focusSel = $('plannerFocusSelect');
+        if (focusSel) focusSel.addEventListener('change', () => { state.plannerCustomFocus = focusSel.value; });
         const daysSel = $('plannerDaysSelect');
         if (daysSel) daysSel.addEventListener('change', () => { state.plannerDurationDays = Number(daysSel.value) || 14; });
         const genBtn = $('btnGeneratePlanner');
@@ -5610,7 +5667,40 @@
                     }
                 });
             });
+            root.querySelectorAll('.btn-plan-swap').forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                    const dayNum = Number(btn.dataset.planDay) || state.plannerSelectedDay || 1;
+                    const pid = String(btn.dataset.planPid || '');
+                    if (!pid) return;
+                    await swapTrainingPlanTask(dayNum, pid, btn);
+                });
+            });
         }
+    }
+
+    async function swapTrainingPlanTask(dayNum, problemId, btnEl) {
+        if (btnEl) btnEl.disabled = true;
+        await ensureCloudSession();
+        const handle = (state.trainingPlan && state.trainingPlan.cf_handle) || (state.account && state.account.verified_handle) || '';
+        let clientProfile = null;
+        if (handle) {
+            const cfProf = await fetchCfClientProfile(handle);
+            if (cfProf && cfProf.profile) clientProfile = cfProf.profile;
+        }
+        const res = await apiCloud('POST', '/planner/swap', {
+            day: dayNum,
+            problem_id: problemId,
+            client_profile: clientProfile,
+        });
+        if (btnEl) btnEl.disabled = false;
+        if (!res.ok || !res.data || !res.data.plan) {
+            showToast((res.data && res.data.detail) || '暂未找到同专题同难度替代题', 'error');
+            return;
+        }
+        state.trainingPlan = res.data.plan;
+        renderPlannerPanel();
+        const rep = res.data.replacement;
+        showToast(rep ? `已替换为 ${rep.id} (${rep.rating || '—'})` : '已为你换题', 'success');
     }
 
     async function generateTrainingPlan() {
@@ -5630,12 +5720,14 @@
             if (cfProf && cfProf.profile) clientProfile = cfProf.profile;
         }
         const targetKey = ($('plannerTierSelect') && $('plannerTierSelect').value) || state.plannerTierKey || '';
+        const customFocusVal = ($('plannerFocusSelect') && $('plannerFocusSelect').value) || state.plannerCustomFocus || '';
         const durDays = Number(($('plannerDaysSelect') && $('plannerDaysSelect').value) || state.plannerDurationDays || 14);
         const res = await apiCloud('POST', '/planner/generate', {
             cf_handle: cleanHandle,
             current_rating: curRating,
             target_tier_key: targetKey,
             duration_days: durDays,
+            focus_tags: customFocusVal ? [customFocusVal] : null,
             client_profile: clientProfile,
         });
         if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }

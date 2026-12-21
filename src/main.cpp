@@ -8,8 +8,11 @@
 #include <json2pb/rapidjson.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <unordered_set>
 #include <vector>
 
@@ -17,11 +20,13 @@
 #include "com/context.h"
 #include "data/cfProblems.h"
 #include "data/itemSimilarity.h"
+#include "data/rerankModel.h"
 #include "data/userProfile.h"
 #include "handler/server.h"
 #include "proto/http.pb.h"
 #include "util/config.h"
 #include "util/jsonUtils.h"
+#include "util/metricManager.h"
 #include "util/timeWheel.h"
 
 DEFINE_string(listen_ip, "0.0.0.0", "Listen IP address (use 127.0.0.1 behind Nginx in production)");
@@ -62,6 +67,7 @@ public:
         brpc::ClosureGuard done_guard(done);
         auto* cntl = static_cast<brpc::Controller*>(cntl_base);
         if (HandleCorsAndPreflight(cntl)) return;
+        const auto t_start = std::chrono::steady_clock::now();
 
         const std::string body = cntl->request_attachment().to_string();
         butil::rapidjson::Document doc;
@@ -234,6 +240,9 @@ public:
 
         std::string json_str;
         utils::pb_2_json(resp, json_str);
+        utils::g_similar_latency << std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t_start)
+                                        .count();
         SendJsonResponse(cntl, json_str);
     }
 
@@ -244,6 +253,7 @@ public:
         brpc::ClosureGuard done_guard(done);
         auto* cntl = static_cast<brpc::Controller*>(cntl_base);
         if (HandleCorsAndPreflight(cntl)) return;
+        const auto t_start = std::chrono::steady_clock::now();
 
         const std::string body = cntl->request_attachment().to_string();
         butil::rapidjson::Document req_doc;
@@ -286,6 +296,10 @@ public:
             bool struggled = false;
             bool is_core = false;
             std::vector<std::string> prereqs;
+            int tle_count = 0;
+            int early_wa_count = 0;
+            int late_wa_count = 0;
+            std::string dominant_error;
         };
         std::unordered_set<std::string> core_lookup(kCoreTags.begin(), kCoreTags.end());
         std::vector<TagDiag> diags;
@@ -306,6 +320,21 @@ public:
                 if (fit != user_prof->failed_only_tag_counts.end()) d.failed_only = fit->second;
                 auto rit = user_prof->recent_tag_counts.find(tag);
                 if (rit != user_prof->recent_tag_counts.end()) d.recent_30d = rit->second;
+                auto tleit = user_prof->tag_tle_counts.find(tag);
+                if (tleit != user_prof->tag_tle_counts.end()) d.tle_count = tleit->second;
+                auto ewit = user_prof->tag_early_wa_counts.find(tag);
+                if (ewit != user_prof->tag_early_wa_counts.end()) d.early_wa_count = ewit->second;
+                auto lwit = user_prof->tag_late_wa_counts.find(tag);
+                if (lwit != user_prof->tag_late_wa_counts.end()) d.late_wa_count = lwit->second;
+                if (d.tle_count + d.early_wa_count + d.late_wa_count >= 3) {
+                    if (d.tle_count >= d.early_wa_count && d.tle_count >= d.late_wa_count && d.tle_count >= 2) {
+                        d.dominant_error = "tle";
+                    } else if (d.early_wa_count >= d.late_wa_count && d.early_wa_count >= 2) {
+                        d.dominant_error = "early_wa";
+                    } else if (d.late_wa_count >= 2) {
+                        d.dominant_error = "late_wa";
+                    }
+                }
 
                 auto so_it = user_prof->tag_solved_obs.find(tag);
                 auto fo_it = user_prof->tag_failed_obs.find(tag);
@@ -362,6 +391,11 @@ public:
                 : 0.0;
         out.AddMember("first_ac_rate", first_ac_rate, alloc);
         out.AddMember("avg_wa_per_ac", avg_wa_per_ac, alloc);
+        butil::rapidjson::Value err_prof(butil::rapidjson::kObjectType);
+        err_prof.AddMember("tle", user_prof ? user_prof->total_tle_count : 0, alloc);
+        err_prof.AddMember("early_wa", user_prof ? user_prof->total_early_wa_count : 0, alloc);
+        err_prof.AddMember("late_wa", user_prof ? user_prof->total_late_wa_count : 0, alloc);
+        out.AddMember("error_profile", err_prof, alloc);
 
         butil::rapidjson::Value tags_arr(butil::rapidjson::kArrayType);
         for (const auto& d : diags) {
@@ -377,6 +411,10 @@ public:
             item.AddMember("recent_30d", d.recent_30d, alloc);
             item.AddMember("struggled", d.struggled, alloc);
             item.AddMember("is_core", d.is_core, alloc);
+            item.AddMember("tle_count", d.tle_count, alloc);
+            item.AddMember("early_wa_count", d.early_wa_count, alloc);
+            item.AddMember("late_wa_count", d.late_wa_count, alloc);
+            item.AddMember("dominant_error", butil::rapidjson::Value(d.dominant_error.c_str(), alloc), alloc);
             butil::rapidjson::Value pre_arr(butil::rapidjson::kArrayType);
             for (const auto& p : d.prereqs) {
                 pre_arr.PushBack(butil::rapidjson::Value(p.c_str(), alloc), alloc);
@@ -389,6 +427,9 @@ public:
         butil::rapidjson::StringBuffer buf;
         butil::rapidjson::Writer<butil::rapidjson::StringBuffer> writer(buf);
         out.Accept(writer);
+        utils::g_profile_latency << std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t_start)
+                                        .count();
         SendJsonResponse(cntl, buf.GetString());
     }
 
@@ -399,6 +440,7 @@ public:
         brpc::ClosureGuard done_guard(done);
         auto* cntl = static_cast<brpc::Controller*>(cntl_base);
         if (HandleCorsAndPreflight(cntl)) return;
+        const auto t_start = std::chrono::steady_clock::now();
 
         const std::string body = cntl->request_attachment().to_string();
         butil::rapidjson::Document doc;
@@ -516,12 +558,18 @@ public:
                     double theta = matched_tags > 0 ? (sum_theta / matched_tags) : static_cast<double>(rating);
                     double sp = irt::PredictSolveProb(theta, static_cast<double>(prob.rating()));
 
-                    // 补题综合分：攻克率贴合度 + 近期比赛加权 + 赛时尝试过未 AC 强加权
+                    // 补题综合分：攻克率贴合度 + 近期比赛加权 + 赛时尝试过未 AC 错因优先加权
                     double dp = (sp - target_prob) / 0.22;
                     double irt_fit = std::exp(-0.5 * dp * dp);
                     double recency = std::clamp(1.0 - static_cast<double>(max_cid - cid) / 800.0, 0.25, 1.0);
                     bool attempted = user_prof->attempted_ids.count(prob.id()) > 0;
                     double attempt_bonus = attempted ? 0.22 : 0.0;
+                    auto vit = user_prof->attempted_problem_verdicts.find(prob.id());
+                    if (vit != user_prof->attempted_problem_verdicts.end()) {
+                        if (vit->second.has_tle || vit->second.has_late_wa) {
+                            attempt_bonus += 0.08;
+                        }
+                    }
 
                     double total_score = 0.52 * irt_fit + 0.26 * recency + attempt_bonus + jitter(rng);
                     cands.push_back(UpsolveCand{idx, total_score, sp, attempted});
@@ -545,7 +593,21 @@ public:
                 std::string reason = "Round #" + std::to_string(prob.contest_id()) +
                                      " 赛后补题 · 预计攻克率 " + std::to_string(pct) + "%";
                 if (c.attempted) {
-                    reason += " | 曾尝试未 AC，补题收益最高";
+                    auto vit = user_prof->attempted_problem_verdicts.find(prob.id());
+                    if (vit != user_prof->attempted_problem_verdicts.end()) {
+                        if (vit->second.has_tle) {
+                            reason += " | 赛中 TLE（重点优化复杂度与常数）";
+                        } else if (vit->second.has_late_wa) {
+                            reason += " | 通过 " + std::to_string(vit->second.max_passed_tests) +
+                                      " 组测试后 WA（重点排查边界细节）";
+                        } else if (vit->second.has_early_wa) {
+                            reason += " | 前期 WA（建议重梳题意与核心思路）";
+                        } else {
+                            reason += " | 曾尝试未 AC，补题收益最高";
+                        }
+                    } else {
+                        reason += " | 曾尝试未 AC，补题收益最高";
+                    }
                 }
                 feed->set_reason(reason);
             }
@@ -553,7 +615,94 @@ public:
 
         std::string json_str;
         utils::pb_2_json(resp, json_str);
+        utils::g_upsolve_latency << std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t_start)
+                                        .count();
         SendJsonResponse(cntl, json_str);
+    }
+
+    void Metrics(google::protobuf::RpcController* cntl_base,
+                 const HttpRequest*,
+                 HttpResponse*,
+                 google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        auto* cntl = static_cast<brpc::Controller*>(cntl_base);
+        if (HandleCorsAndPreflight(cntl)) return;
+
+        auto probs = CfProblemHandler::Get();
+        auto sim = ItemSimilarityTable::GetSnapshot();
+        auto rmodel = RerankModel::GetSnapshot();
+
+        double rss_mb = 0.0;
+        {
+            std::ifstream statm("/proc/self/statm");
+            long total_pages = 0;
+            long rss_pages = 0;
+            if (statm >> total_pages >> rss_pages) {
+                rss_mb = std::round((static_cast<double>(rss_pages) * 4096.0 / (1024.0 * 1024.0)) * 10.0) / 10.0;
+            }
+        }
+
+        const int64_t cache_hits = utils::g_profile_cache_hits.get_value();
+        const int64_t cache_misses = utils::g_profile_cache_misses.get_value();
+        const double cache_hit_rate =
+            (cache_hits + cache_misses) > 0
+                ? std::round((static_cast<double>(cache_hits) * 1000.0) /
+                             static_cast<double>(cache_hits + cache_misses)) /
+                      10.0
+                : 0.0;
+
+        butil::rapidjson::Document out;
+        out.SetObject();
+        auto& alloc = out.GetAllocator();
+
+        out.AddMember("rss_mb", rss_mb, alloc);
+        out.AddMember("problem_pool_size", probs ? static_cast<int64_t>(probs->GetProblems().size()) : 0, alloc);
+        out.AddMember("elo_estimated_count", probs ? static_cast<int64_t>(probs->EstimatedCount()) : 0, alloc);
+        out.AddMember("problem_rcu_version", static_cast<uint64_t>(CfProblemHandler::SnapshotVersion()), alloc);
+        out.AddMember("item_sim_keys", sim ? static_cast<int64_t>(sim->size()) : 0, alloc);
+        out.AddMember("item_sim_rcu_version", static_cast<uint64_t>(ItemSimilarityTable::SnapshotVersion()), alloc);
+        out.AddMember("rerank_model_loaded", rmodel != nullptr, alloc);
+        out.AddMember("rerank_model_version",
+                      butil::rapidjson::Value(rmodel ? rmodel->model_version.c_str() : "none", alloc), alloc);
+        out.AddMember("rerank_model_trees", rmodel ? static_cast<int64_t>(rmodel->trees.size()) : 0, alloc);
+        out.AddMember("rerank_rcu_version", static_cast<uint64_t>(RerankModel::SnapshotVersion()), alloc);
+
+        butil::rapidjson::Value traffic(butil::rapidjson::kObjectType);
+        traffic.AddMember("requests_total", utils::g_request_count.get_value(), alloc);
+        traffic.AddMember("requests_1m", utils::g_request_count_minute.get_value(), alloc);
+        traffic.AddMember("feeds_returned_total", utils::g_feed_returned_count.get_value(), alloc);
+        traffic.AddMember("echo_qps", utils::g_echo_latency.qps(), alloc);
+        traffic.AddMember("echo_p50_us", utils::g_echo_latency.latency_percentile(0.50), alloc);
+        traffic.AddMember("echo_p99_us", utils::g_echo_latency.latency_percentile(0.99), alloc);
+        traffic.AddMember("team_p99_us", utils::g_team_latency.latency_percentile(0.99), alloc);
+        traffic.AddMember("profile_p99_us", utils::g_profile_latency.latency_percentile(0.99), alloc);
+        traffic.AddMember("upsolve_p99_us", utils::g_upsolve_latency.latency_percentile(0.99), alloc);
+        traffic.AddMember("similar_p99_us", utils::g_similar_latency.latency_percentile(0.99), alloc);
+        out.AddMember("traffic", traffic, alloc);
+
+        butil::rapidjson::Value channels(butil::rapidjson::kObjectType);
+        channels.AddMember("bitmask_hits", utils::g_channel_bitmask_hits.get_value(), alloc);
+        channels.AddMember("item_cf_hits", utils::g_channel_itemcf_hits.get_value(), alloc);
+        channels.AddMember("fallback_hits", utils::g_channel_fallback_hits.get_value(), alloc);
+        channels.AddMember("rerank_model_calls", utils::g_rerank_model_calls.get_value(), alloc);
+        channels.AddMember("ab_bucket_a", utils::g_ab_bucket_a_calls.get_value(), alloc);
+        channels.AddMember("ab_bucket_b", utils::g_ab_bucket_b_calls.get_value(), alloc);
+        out.AddMember("channels", channels, alloc);
+
+        butil::rapidjson::Value cache_obj(butil::rapidjson::kObjectType);
+        cache_obj.AddMember("profile_entries", static_cast<int64_t>(UserProfileCache::Instance().CacheSize()), alloc);
+        cache_obj.AddMember("hits", cache_hits, alloc);
+        cache_obj.AddMember("misses", cache_misses, alloc);
+        cache_obj.AddMember("hit_rate_pct", cache_hit_rate, alloc);
+        cache_obj.AddMember("singleflight_coalesced", utils::g_profile_singleflight_coalesced.get_value(), alloc);
+        cache_obj.AddMember("cf_api_errors", utils::g_cf_api_errors.get_value(), alloc);
+        out.AddMember("cache", cache_obj, alloc);
+
+        butil::rapidjson::StringBuffer buf;
+        butil::rapidjson::Writer<butil::rapidjson::StringBuffer> writer(buf);
+        out.Accept(writer);
+        SendJsonResponse(cntl, buf.GetString());
     }
 
 private:
@@ -627,6 +776,7 @@ private:
         brpc::ClosureGuard done_guard(done);
         auto* cntl = static_cast<brpc::Controller*>(cntl_base);
         if (HandleCorsAndPreflight(cntl)) return;
+        const auto t_start = std::chrono::steady_clock::now();
 
         HttpResponse resp;
         Context ctx(req, &resp, is_team_mode);
@@ -638,6 +788,14 @@ private:
 
         std::string json_str;
         utils::pb_2_json(resp, json_str);
+        const int64_t elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                       std::chrono::steady_clock::now() - t_start)
+                                       .count();
+        if (is_team_mode) {
+            utils::g_team_latency << elapsed_us;
+        } else {
+            utils::g_echo_latency << elapsed_us;
+        }
         SendJsonResponse(cntl, json_str);
     }
 };
@@ -653,17 +811,19 @@ int main(int argc, char* argv[]) {
     // 2. 初始化 CF API 客户端
     suggest::CfClient::Init();
 
-    // 3. 立即加载一次题库缓存与离线相似题倒排表
+    // 3. 立即加载一次题库缓存、离线相似题倒排表与轻量精排模型
     suggest::CfProblemHandler::Load();
     suggest::ItemSimilarityTable::Load(suggest::Config::Instance().item_sim_file_path());
+    suggest::RerankModel::Load(suggest::Config::Instance().rerank_model_file_path());
 
-    // 4. 启动时间轮异步定时刷新：2 小时刷题库 + 10 分钟清过期画像 + 30 分钟检测相似表文件变更零停机热重载
+    // 4. 启动时间轮异步定时刷新：2 小时刷题库 + 10 分钟清过期画像 + 30 分钟检测相似表与精排模型文件变更零停机 RCU 热重载
     TimeWheel time_wheel;
     time_wheel.initTimeWheel(1000, 1440);  // 1 秒步长，最大周期 24 小时
     time_wheel.createTimingEvent(suggest::Config::Instance().refresh_interval_ms(),
                                  suggest::CfProblemHandler::ForceRefresh, false);
     time_wheel.createTimingEvent(600000, suggest::UserProfileCache::SweepExpiredStatic, false);
     time_wheel.createTimingEvent(1800000, suggest::ItemSimilarityTable::ReloadIfChangedStatic, false);
+    time_wheel.createTimingEvent(1800000, suggest::RerankModel::ReloadIfChangedStatic, false);
 
     // 5. 启动 brpc HTTP 服务
     brpc::Server server;

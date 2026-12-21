@@ -46,6 +46,18 @@ public:
                 item_sim_file_path_ = path;
             }
         }
+        if (doc.HasMember("estimated_meta_file_path") && doc["estimated_meta_file_path"].IsString()) {
+            std::string path = doc["estimated_meta_file_path"].GetString();
+            if (!path.empty()) {
+                estimated_meta_file_path_ = path;
+            }
+        }
+        if (doc.HasMember("rerank_model_file_path") && doc["rerank_model_file_path"].IsString()) {
+            std::string path = doc["rerank_model_file_path"].GetString();
+            if (!path.empty()) {
+                rerank_model_file_path_ = path;
+            }
+        }
         if (doc.HasMember("refresh_interval_ms") && doc["refresh_interval_ms"].IsInt()) {
             int interval = doc["refresh_interval_ms"].GetInt();
             if (interval >= 60000) {
@@ -96,6 +108,8 @@ public:
 
     const std::string& cache_file_path() const { return cache_file_path_; }
     const std::string& item_sim_file_path() const { return item_sim_file_path_; }
+    const std::string& estimated_meta_file_path() const { return estimated_meta_file_path_; }
+    const std::string& rerank_model_file_path() const { return rerank_model_file_path_; }
     int refresh_interval_ms() const { return refresh_interval_ms_; }
     const std::string& cf_api_host() const { return cf_api_host_; }
     int cf_timeout_ms() const { return cf_timeout_ms_; }
@@ -105,6 +119,8 @@ public:
     const std::string& redis_ip_port() const { return redis_ip_port_; }
 
     void set_cache_file_path(const std::string& path) { cache_file_path_ = path; }
+    void set_estimated_meta_file_path(const std::string& path) { estimated_meta_file_path_ = path; }
+    void set_rerank_model_file_path(const std::string& path) { rerank_model_file_path_ = path; }
 
 private:
     Config() {
@@ -116,6 +132,8 @@ private:
 
     std::string cache_file_path_ = "cf_problems_cache.json";
     std::string item_sim_file_path_ = "cf_item_sim.json";
+    std::string estimated_meta_file_path_ = "cf_estimated_meta.json";
+    std::string rerank_model_file_path_ = "cf_rerank_model.json";
     int refresh_interval_ms_ = 7200000;  // 2 hours
     std::string cf_api_host_ = "https://codeforces.com";
     int cf_timeout_ms_ = 10000;

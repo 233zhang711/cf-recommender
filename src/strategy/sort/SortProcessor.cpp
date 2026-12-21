@@ -1,6 +1,7 @@
 #include <butil/logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <random>
@@ -14,6 +15,7 @@
 #include "constant/status.h"
 #include "data/userProfile.h"
 #include "strategy/strategy.h"
+#include "util/metricManager.h"
 
 namespace suggest {
 namespace {
@@ -28,7 +30,10 @@ struct ProblemEval {
     double quality_score = 0.0;
     std::string primary_tag;
     std::string prereq_target;
+    std::string dominant_error;
     bool hit_struggle = false;
+    bool is_estimated_rating = false;
+    bool used_model_rerank = false;
 };
 
 // 估算用户对该题的有效能力 theta（支持传入分队员独立画像，避免团队薄弱/能力信号串扰）
@@ -171,6 +176,18 @@ std::string BuildReasonText(size_t idx,
         parts.push_back("卡壳短板专项补强");
     } else if (!eval.prereq_target.empty()) {
         parts.push_back("前置基础巩固（针对 " + eval.prereq_target + "）");
+    }
+
+    if (eval.dominant_error == "tle") {
+        parts.push_back("针对性优化复杂度/常数（历史 TLE 偏高）");
+    } else if (eval.dominant_error == "early_wa") {
+        parts.push_back("强化题意建模与思路拆解");
+    } else if (eval.dominant_error == "late_wa") {
+        parts.push_back("针对性打磨边界细节与对拍");
+    }
+
+    if (eval.is_estimated_rating) {
+        parts.push_back("区域赛 Elo 拟合难度 ~" + std::to_string(prob.rating()));
     }
 
     auto sim_it = ctx.sim_seed_id.find(idx);
@@ -344,10 +361,12 @@ base::Status SortProcessor::Exec(Context* ctx) {
 
         // 站内行为反馈闭环：仅在实验组 B（use_station_feedback=true）启用收藏提权与高频跳过题型降权
         double feedback_adj = 0.0;
-        if (ctx->use_station_feedback && !ctx->is_team_mode &&
-            ctx->bookmark_problem_ids.count(prob.id()) > 0) {
+        const bool is_bookmarked = (ctx->use_station_feedback && !ctx->is_team_mode &&
+                                    ctx->bookmark_problem_ids.count(prob.id()) > 0);
+        if (is_bookmarked) {
             feedback_adj += 0.09;
         }
+        double skip_pen = 0.0;
         if (ctx->use_station_feedback && !ctx->is_team_mode && !ctx->skipped_tag_counts.empty() &&
             prob.tag_size() > 0) {
             int max_skip = 0;
@@ -358,18 +377,64 @@ base::Status SortProcessor::Exec(Context* ctx) {
                 }
             }
             if (max_skip >= 3) {
-                feedback_adj -= std::min(0.10, 0.025 * static_cast<double>(max_skip - 2));
+                skip_pen = std::min(0.10, 0.025 * static_cast<double>(max_skip - 2));
+                feedback_adj -= skip_pen;
             }
         }
 
+        // 错因画像匹配与 Elo 拟合难度标记
+        const auto& dom_errors = use_member_isolation
+                                     ? (member_profile ? member_profile->tag_dominant_error
+                                                       : kEmptyMemberProfile.tag_dominant_error)
+                                     : ctx->tag_dominant_error;
+        if (!eval.primary_tag.empty()) {
+            auto eit = dom_errors.find(eval.primary_tag);
+            if (eit != dom_errors.end()) {
+                eval.dominant_error = eit->second;
+            }
+        }
+        eval.is_estimated_rating = ctx->cf_problems->IsEstimatedRating(idx);
+
         const double w_irt = ctx->use_station_feedback ? 0.38 : 0.40;
         const double w_tag = ctx->use_station_feedback ? 0.26 : 0.24;
-        eval.total_score = w_irt * eval.irt_fit +
-                           w_tag * eval.tag_score +
-                           0.18 * eval.sim_score +
-                           0.14 * eval.quality_score +
-                           feedback_adj +
-                           jitter_dist(rng);
+        const double heuristic_score = w_irt * eval.irt_fit +
+                                       w_tag * eval.tag_score +
+                                       0.18 * eval.sim_score +
+                                       0.14 * eval.quality_score;
+
+        double base_score = heuristic_score;
+        // 实验组 B 且加载了离线精排模型时，启用 14 维特征 Logistic + GBDT 融合精排
+        if (ctx->use_rerank_model && ctx->rerank_model && !ctx->is_team_mode) {
+            const double rating_diff_norm =
+                (static_cast<double>(prob.rating()) - eval.effective_theta) / 400.0;
+            const double cid = static_cast<double>(std::max(0, prob.contest_id()));
+            const double recency_f = std::clamp((cid - 200.0) / 1800.0, 0.15, 1.0);
+            const double pop_f =
+                std::min(1.0, std::log1p(static_cast<double>(std::max(0, prob.solved()))) / 10.5);
+            const std::array<double, kNumRerankFeatures> feat = {
+                eval.irt_fit,
+                eval.solve_prob,
+                rating_diff_norm,
+                std::abs(rating_diff_norm),
+                eval.tag_score,
+                eval.hit_struggle ? 1.0 : 0.0,
+                eval.prereq_target.empty() ? 0.0 : 1.0,
+                eval.sim_score,
+                recency_f,
+                pop_f,
+                is_bookmarked ? 1.0 : 0.0,
+                skip_pen * 10.0,
+                eval.is_estimated_rating ? 1.0 : 0.0,
+                eval.dominant_error.empty() ? 0.0 : 1.0,
+            };
+            const double model_prob = ctx->rerank_model->Predict(feat);
+            base_score = 0.62 * model_prob + 0.38 * heuristic_score;
+            eval.used_model_rerank = true;
+            utils::g_rerank_model_calls << 1;
+        }
+
+        const double jitter = ctx->deterministic_sort ? 0.0 : jitter_dist(rng);
+        eval.total_score = base_score + feedback_adj + jitter;
         return eval;
     };
 

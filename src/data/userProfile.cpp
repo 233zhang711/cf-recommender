@@ -16,6 +16,7 @@
 #include "client/cfClient.h"
 #include "util/config.h"
 #include "util/jsonUtils.h"
+#include "util/metricManager.h"
 
 namespace suggest {
 
@@ -183,6 +184,43 @@ std::shared_ptr<UserProfile> ParseClientProfileJson(const butil::rapidjson::Valu
     }
     if (obj.HasMember("total_wa_before_ac") && obj["total_wa_before_ac"].IsInt()) {
         prof->total_wa_before_ac = std::max(0, obj["total_wa_before_ac"].GetInt());
+    }
+    if (obj.HasMember("total_tle_count") && obj["total_tle_count"].IsInt()) {
+        prof->total_tle_count = std::max(0, obj["total_tle_count"].GetInt());
+    }
+    if (obj.HasMember("total_early_wa_count") && obj["total_early_wa_count"].IsInt()) {
+        prof->total_early_wa_count = std::max(0, obj["total_early_wa_count"].GetInt());
+    }
+    if (obj.HasMember("total_late_wa_count") && obj["total_late_wa_count"].IsInt()) {
+        prof->total_late_wa_count = std::max(0, obj["total_late_wa_count"].GetInt());
+    }
+    parse_int_map("tag_tle_counts", prof->tag_tle_counts);
+    parse_int_map("tag_early_wa_counts", prof->tag_early_wa_counts);
+    parse_int_map("tag_late_wa_counts", prof->tag_late_wa_counts);
+
+    if (obj.HasMember("attempted_problem_verdicts") && obj["attempted_problem_verdicts"].IsObject()) {
+        const auto& vm = obj["attempted_problem_verdicts"];
+        for (auto it = vm.MemberBegin(); it != vm.MemberEnd(); ++it) {
+            if (!it->value.IsObject()) continue;
+            const auto& vobj = it->value;
+            ProblemVerdictSummary vs;
+            if (vobj.HasMember("attempts") && vobj["attempts"].IsInt()) {
+                vs.attempts = std::max(0, vobj["attempts"].GetInt());
+            }
+            if (vobj.HasMember("max_passed_tests") && vobj["max_passed_tests"].IsInt()) {
+                vs.max_passed_tests = std::max(0, vobj["max_passed_tests"].GetInt());
+            }
+            if (vobj.HasMember("has_tle") && vobj["has_tle"].IsBool()) {
+                vs.has_tle = vobj["has_tle"].GetBool();
+            }
+            if (vobj.HasMember("has_early_wa") && vobj["has_early_wa"].IsBool()) {
+                vs.has_early_wa = vobj["has_early_wa"].GetBool();
+            }
+            if (vobj.HasMember("has_late_wa") && vobj["has_late_wa"].IsBool()) {
+                vs.has_late_wa = vobj["has_late_wa"].GetBool();
+            }
+            prof->attempted_problem_verdicts[it->name.GetString()] = vs;
+        }
     }
 
     return prof;
@@ -375,8 +413,12 @@ size_t UserProfileCache::SweepExpired() {
 
 void UserProfileCache::InsertLocked(const std::string& cache_key,
                                     std::shared_ptr<UserProfile> profile) {
-    const size_t limit = Config::Instance().user_cache_max_entries();
-    max_entries_ = limit > 0 ? limit : kDefaultMaxEntries;
+    if (test_max_entries_override_ > 0) {
+        max_entries_ = test_max_entries_override_;
+    } else {
+        const size_t limit = Config::Instance().user_cache_max_entries();
+        max_entries_ = limit > 0 ? limit : kDefaultMaxEntries;
+    }
 
     auto it = cache_.find(cache_key);
     if (it != cache_.end()) {
@@ -427,15 +469,18 @@ std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::s
         if (it != cache_.end()) {
             if (ttl > 0 && (now - it->second.profile->updated_at) < ttl) {
                 lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+                utils::g_profile_cache_hits << 1;
                 return it->second.profile;
             }
             stale_entry = it->second.profile;
         }
+        utils::g_profile_cache_misses << 1;
 
         // Singleflight：同 handle 并发未命中时只放行 1 个请求去拉 CF，其余线程复用结果
         auto fit = in_flight_.find(cache_key);
         if (fit != in_flight_.end()) {
             call = fit->second;
+            utils::g_profile_singleflight_coalesced << 1;
         } else {
             call = std::make_shared<InFlightCall>();
             in_flight_[cache_key] = call;
@@ -471,6 +516,7 @@ std::shared_ptr<const UserProfile> UserProfileCache::GetUserProfile(const std::s
 std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::string& handle) {
     butil::rapidjson::Document doc;
     if (CfClient::FetchUserSubmissions(handle, doc) != base::OK) {
+        utils::g_cf_api_errors << 1;
         LOG(WARNING) << "Failed to fetch submissions for user: " << handle;
         return nullptr;
     }
@@ -512,6 +558,10 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         int64_t best_contest_rel_sec = -1;
         bool in_contest_ac = false;
         int wa_total = 0;
+        int tle_count = 0;
+        int early_wa_count = 0;
+        int late_wa_count = 0;
+        int max_passed_tests = 0;
         std::vector<int64_t> non_ac_times;
     };
     std::unordered_map<std::string, ProblemSubmissionAgg> prob_agg;
@@ -540,6 +590,9 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
 
         std::string verdict;
         utils::get_rapidjon_string(sub, "verdict", verdict, false);
+
+        int passed_tests = 0;
+        utils::get_rapidjon_int(sub, "passedTestCount", passed_tests, false);
 
         int64_t creation_time = 0;
         if (sub.HasMember("creationTimeSeconds") && sub["creationTimeSeconds"].IsInt64()) {
@@ -594,6 +647,18 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
             }
         } else if (!verdict.empty() && verdict != "COMPILATION_ERROR") {
             agg.wa_total++;
+            if (passed_tests > agg.max_passed_tests) {
+                agg.max_passed_tests = passed_tests;
+            }
+            if (verdict == "TIME_LIMIT_EXCEEDED" || verdict == "MEMORY_LIMIT_EXCEEDED") {
+                agg.tle_count++;
+            } else if (verdict == "WRONG_ANSWER" || verdict == "RUNTIME_ERROR") {
+                if (passed_tests <= 3) {
+                    agg.early_wa_count++;
+                } else {
+                    agg.late_wa_count++;
+                }
+            }
             if (creation_time > 0 && agg.non_ac_times.size() < 20) {
                 agg.non_ac_times.push_back(creation_time);
             }
@@ -606,6 +671,21 @@ std::shared_ptr<UserProfile> UserProfileCache::FetchFromCodeforces(const std::st
         const auto& agg = kv.second;
         for (const auto& tag : agg.tags) {
             profile->attempted_tag_counts[tag]++;
+            if (agg.tle_count > 0) profile->tag_tle_counts[tag] += agg.tle_count;
+            if (agg.early_wa_count > 0) profile->tag_early_wa_counts[tag] += agg.early_wa_count;
+            if (agg.late_wa_count > 0) profile->tag_late_wa_counts[tag] += agg.late_wa_count;
+        }
+        profile->total_tle_count += agg.tle_count;
+        profile->total_early_wa_count += agg.early_wa_count;
+        profile->total_late_wa_count += agg.late_wa_count;
+        if (!agg.solved && agg.wa_total > 0) {
+            profile->attempted_problem_verdicts[pid] = ProblemVerdictSummary{
+                agg.wa_total,
+                agg.max_passed_tests,
+                agg.tle_count > 0,
+                agg.early_wa_count > 0,
+                agg.late_wa_count > 0,
+            };
         }
 
         if (agg.solved) {

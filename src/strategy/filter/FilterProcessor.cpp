@@ -40,6 +40,9 @@ void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& prof
     std::unordered_map<std::string, int> agg_attempted_cnt;
     std::unordered_map<std::string, int> agg_failed_only_cnt;
     std::unordered_map<std::string, int> agg_recent_cnt;
+    std::unordered_map<std::string, int> agg_tle_cnt;
+    std::unordered_map<std::string, int> agg_early_wa_cnt;
+    std::unordered_map<std::string, int> agg_late_wa_cnt;
     std::unordered_map<std::string, std::vector<RatedObs>> agg_solved_obs;
     std::unordered_map<std::string, std::vector<RatedObs>> agg_failed_obs;
     std::unordered_set<std::string> all_seen_tags;
@@ -62,6 +65,15 @@ void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& prof
         }
         for (const auto& kv : profile->recent_tag_counts) {
             agg_recent_cnt[kv.first] += kv.second;
+        }
+        for (const auto& kv : profile->tag_tle_counts) {
+            agg_tle_cnt[kv.first] += kv.second;
+        }
+        for (const auto& kv : profile->tag_early_wa_counts) {
+            agg_early_wa_cnt[kv.first] += kv.second;
+        }
+        for (const auto& kv : profile->tag_late_wa_counts) {
+            agg_late_wa_cnt[kv.first] += kv.second;
         }
         for (const auto& kv : profile->tag_solved_obs) {
             auto& vec = agg_solved_obs[kv.first];
@@ -159,6 +171,21 @@ void BuildTagProfile(const std::vector<std::shared_ptr<const UserProfile>>& prof
         }
 
         out.tag_weakness_weights[tag] = weight;
+
+        // 统计该专题的主导错因（用于精准解释与精排特征）
+        const int t_tle = agg_tle_cnt[tag];
+        const int t_early = agg_early_wa_cnt[tag];
+        const int t_late = agg_late_wa_cnt[tag];
+        const int err_total = t_tle + t_early + t_late;
+        if (err_total >= 3) {
+            if (t_tle >= t_early && t_tle >= t_late && t_tle >= 2) {
+                out.tag_dominant_error[tag] = "tle";
+            } else if (t_early >= t_late && t_early >= 2) {
+                out.tag_dominant_error[tag] = "early_wa";
+            } else if (t_late >= 2) {
+                out.tag_dominant_error[tag] = "late_wa";
+            }
+        }
     }
 
     // 给前置基础 tag 注入温和加成
@@ -187,6 +214,7 @@ base::Status FilterProcessor::Exec(Context* ctx) {
     ctx->tag_weakness_weights = std::move(global_profile.tag_weakness_weights);
     ctx->prereq_for_tag = std::move(global_profile.prereq_for_tag);
     ctx->struggled_tags = std::move(global_profile.struggled_tags);
+    ctx->tag_dominant_error = std::move(global_profile.tag_dominant_error);
 
     // 2. 团队分队员配槽模式：为每位队员独立构建薄弱/卡壳画像，防止分差大时互相污染
     if (ctx->is_team_mode && !ctx->team_members.empty()) {
@@ -235,6 +263,14 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         std::swap(hard_min_rating, hard_max_rating);
     }
 
+    // 预编码 preferred_tags 64 位位图，加速 O(1) 标签过滤
+    bool all_pref_encoded = true;
+    const uint64_t pref_mask =
+        !ctx->preferred_tags.empty()
+            ? ctx->cf_problems->EncodeTagMask(ctx->preferred_tags, &all_pref_encoded)
+            : 0ULL;
+    const bool use_bitmask_pref = !ctx->preferred_tags.empty() && all_pref_encoded && pref_mask != 0ULL;
+
     for (size_t idx : ctx->candidate_indices) {
         if (idx >= problems.size()) {
             continue;
@@ -274,22 +310,31 @@ base::Status FilterProcessor::Exec(Context* ctx) {
                 }
             }
         }
-        if (ctx->exclude_special && HasTag(prob, "*special", false)) {
+        const uint64_t off_mask = ctx->cf_problems->GetOfficialTagMask(idx);
+        if (ctx->exclude_special && (off_mask & TagBitmaskRegistry::kBitSpecial) != 0ULL) {
             continue;
         }
-        if (ctx->exclude_interactive && HasTag(prob, "interactive", false)) {
+        if (ctx->exclude_interactive && (off_mask & TagBitmaskRegistry::kBitInteractive) != 0ULL) {
             continue;
         }
         if (!ctx->preferred_tags.empty()) {
-            bool match_pref = false;
-            for (const auto& ptag : ctx->preferred_tags) {
-                if (HasTag(prob, ptag, ctx->include_analyzed_tags)) {
-                    match_pref = true;
-                    break;
+            if (use_bitmask_pref) {
+                const uint64_t cmask =
+                    ctx->include_analyzed_tags ? ctx->cf_problems->GetCombinedTagMask(idx) : off_mask;
+                if ((cmask & pref_mask) == 0ULL) {
+                    continue;
                 }
-            }
-            if (!match_pref) {
-                continue;
+            } else {
+                bool match_pref = false;
+                for (const auto& ptag : ctx->preferred_tags) {
+                    if (HasTag(prob, ptag, ctx->include_analyzed_tags)) {
+                        match_pref = true;
+                        break;
+                    }
+                }
+                if (!match_pref) {
+                    continue;
+                }
             }
         }
         if (!seen_ids.insert(prob.id()).second) {

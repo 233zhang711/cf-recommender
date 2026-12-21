@@ -20,6 +20,14 @@ struct RatedObs {
     double weight = 1.0;
 };
 
+struct ProblemVerdictSummary {
+    int attempts = 0;
+    int max_passed_tests = 0;
+    bool has_tle = false;
+    bool has_early_wa = false;
+    bool has_late_wa = false;
+};
+
 // 将 handle 统一转小写用于缓存与索引键，避免大小写不同穿透缓存
 std::string ToLowerAscii(const std::string& s);
 
@@ -46,6 +54,14 @@ struct UserProfile {
     int first_ac_count = 0;            // 一次 AC（1A）题数
     int total_solved_for_quality = 0;  // 参与做题质量统计的 AC 题数
     int total_wa_before_ac = 0;        // AC 前累计非 OK 提交次数
+    // 细分错因诊断：区分复杂度瓶颈（TLE/MLE）、题意/思路偏差（前期 WA <=3）、边界/细节失误（后期 WA >3）
+    int total_tle_count = 0;
+    int total_early_wa_count = 0;
+    int total_late_wa_count = 0;
+    std::unordered_map<std::string, int> tag_tle_counts;
+    std::unordered_map<std::string, int> tag_early_wa_counts;
+    std::unordered_map<std::string, int> tag_late_wa_counts;
+    std::unordered_map<std::string, ProblemVerdictSummary> attempted_problem_verdicts;
     std::time_t updated_at = 0;
 };
 
@@ -112,6 +128,21 @@ public:
     size_t SweepExpired();
     static void SweepExpiredStatic() { Instance().SweepExpired(); }
 
+    size_t CacheSize() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cache_.size();
+    }
+
+    // 供单测重置缓存容量与清空状态
+    void ClearForTest(size_t max_entries = 0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cache_.clear();
+        lru_order_.clear();
+        in_flight_.clear();
+        test_max_entries_override_ = max_entries;
+        max_entries_ = max_entries > 0 ? max_entries : kDefaultMaxEntries;
+    }
+
 private:
     UserProfileCache() = default;
 
@@ -133,6 +164,7 @@ private:
 
     std::mutex mutex_;
     size_t max_entries_ = kDefaultMaxEntries;
+    size_t test_max_entries_override_ = 0;
     std::list<std::string> lru_order_;
     std::unordered_map<std::string, CacheEntry> cache_;
     std::unordered_map<std::string, std::shared_ptr<InFlightCall>> in_flight_;

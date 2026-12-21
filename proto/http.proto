@@ -35,6 +35,7 @@ service HttpService {
   rpc Similar(HttpRequest) returns (HttpResponse);
   rpc Profile(HttpRequest) returns (HttpResponse);
   rpc Upsolve(HttpRequest) returns (HttpResponse);
+  rpc Metrics(HttpRequest) returns (HttpResponse);
 };
 
 service FileService {
