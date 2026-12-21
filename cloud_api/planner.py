@@ -244,7 +244,7 @@ def build_structured_plan(
             phase_label = "基础巩固"
             target_focus = f0 if d == 1 else f1
             day_tags = [target_focus["tag"]] + prereq_tags[:1]
-            r_center = max(800, cur_r - 50)
+            r_center = max(800, int(round(cur_r / 100.0) * 100))
             tasks = _pull_batch(day_tags, r_center, 150, "easy", 2)
             goal = f"夯实 {target_focus['zh']} 核心套路与前置基础（{max(800, r_center - 100)}–{r_center + 100}）"
         elif d < p3_start:
@@ -254,16 +254,16 @@ def build_structured_plan(
             target_focus = f0 if ((d - p1_end) % 2 == 1) else f1
             start_r = cur_r
             end_r = min(3300, target_r + 100)
-            r_center = int(round((start_r + progress * (end_r - start_r)) / 50.0) * 50)
+            r_center = int(round((start_r + progress * (end_r - start_r)) / 100.0) * 100)
             diff_mode = "moderate" if progress < 0.72 else "hard"
             tasks = _pull_batch([target_focus["tag"]], r_center, 100, diff_mode, 2)
-            goal = f"{target_focus['zh']} 专项难度爬坡（目标难度 ~{r_center}）"
+            goal = f"{target_focus['zh']} 专项难度爬坡（目标 ~{r_center}）"
         else:
             phase = "checkpoint"
             phase_label = "综合验收"
-            r_center = int(round((0.30 * cur_r + 0.70 * target_r) / 50.0) * 50)
+            r_center = int(round((0.30 * cur_r + 0.70 * target_r) / 100.0) * 100)
             tasks = _pull_batch(focus_tags[:2], r_center, 150, "moderate", 3 if d == days_total else 2)
-            goal = f"90 分钟综合限时自测（目标 ~{r_center}），验收阶段突破效果"
+            goal = f"90 分钟综合限时自测（目标 ~{r_center}）"
 
         # 若带标签召回不足 2 题，退化到无 tag 限制但保持严格难度带补足
         if len(tasks) < 2:

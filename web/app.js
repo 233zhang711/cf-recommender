@@ -200,7 +200,7 @@
         fsrsRevealVariantTags: false,
         trainingPlan: null,
         plannerTierKey: '',
-        plannerDurationDays: 7,
+        plannerDurationDays: 0,
         plannerSelectedDay: 0,
         lastRecMeta: { request_id: '', experiment_id: 'rec_v2_dyn_irt_fb', bucket: '' },
         lastAttributedHandle: '',
@@ -5178,20 +5178,27 @@
         const durDays = state.plannerDurationDays || (plan && plan.duration_days) || 7;
 
         const tierOptions = [
-            ['pupil', '绿名 (1200+)'],
-            ['specialist', '青名 (1400+)'],
-            ['expert', '蓝名 (1600+)'],
-            ['cm', '紫名 (1900+)'],
-            ['master', '黄名 (2100+)'],
-            ['im', '橙名 (2300+)'],
-            ['gm', '红名 (2400+)'],
-        ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标：${lbl}</option>`).join('');
+            ['pupil', '绿名 1200+'],
+            ['specialist', '青名 1400+'],
+            ['expert', '蓝名 1600+'],
+            ['cm', '紫名 1900+'],
+            ['master', '黄名 2100+'],
+            ['im', '橙名 2300+'],
+            ['gm', '红名 2400+'],
+        ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标 · ${lbl}</option>`).join('');
 
+        let subtitleText = '按目标段位真实短板排布每日训练任务，联动 CF 提交自动打卡。';
         let bodyHtml = '';
+
         if (!plan || !Array.isArray(plan.days) || !plan.days.length) {
-            bodyHtml = `<div style="font-size:13px;color:var(--ink-2);line-height:1.65">基于你的动态 6 维 IRT 能力值与目标段位真实基准，自动锁定提分 ROI 最高的 <strong>2 个核心短板</strong>，按日历排布「基础巩固 → 专项爬坡 → 综合验收」每日训练任务，并联动 CF 提交自动打卡。</div>`;
+            bodyHtml = `<div class="planner-empty-body">结合你的动态 6 维 IRT 能力值与目标段位真实基准，自动锁定提分 ROI 最高的 <strong>2 个核心短板</strong>，按日历排布每日爬坡题单。选定目标段位与周期后点击「生成计划」即可开始。</div>`;
         } else {
-            // 将计划 Day 1 锚定到计划创建日期（本地零点），按真实周一~周日对齐渲染训练周历
+            const focusSummary = (plan.focus_details || [])
+                .map((f) => `${f.zh || f.tag}${f.gap > 0 ? `（差 ${f.gap}）` : ''}`)
+                .join(' · ');
+            const tierName = (plan.target_tier && plan.target_tier.name) || plan.target_tier_key;
+            subtitleText = `${plan.cf_handle || '当前账号'} ${plan.current_rating} → ${tierName}${focusSummary ? ` · 主攻 ${focusSummary}` : ''}`;
+
             const startRaw = plan.created_at ? new Date(plan.created_at) : new Date();
             const startDay = new Date(startRaw.getFullYear(), startRaw.getMonth(), startRaw.getDate());
             const nowDate = new Date();
@@ -5206,15 +5213,6 @@
             const wkNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
             const phaseLabelMap = { foundation: '基础巩固', climb: '专项爬坡', checkpoint: '综合验收' };
 
-            const focusPillsHtml = (plan.focus_details || []).map((f, idx) => `
-                <span class="planner-focus-pill" title="目标段位真实中位 ${f.target_p50}，当前动态估算 ${f.theta}">
-                    <span class="fp-rank">短板 #${idx + 1}</span>
-                    <strong>${escapeHtml(f.zh || f.tag)}</strong>
-                    <span class="fp-gap">θ ${f.theta} → ${f.target_p50}${f.gap > 0 ? `（差 ${f.gap}）` : ''}</span>
-                </span>
-            `).join('');
-
-            // 计算首日前置空白格（周一为第 0 列）
             const startDowMon = (startDay.getDay() + 6) % 7;
             const totalSlots = Math.ceil((startDowMon + plan.days.length) / 7) * 7;
             const cellsHtml = [];
@@ -5223,36 +5221,36 @@
                 const dayIdx = slot - startDowMon;
                 if (dayIdx < 0 || dayIdx >= plan.days.length) {
                     const ghostDate = new Date(startDay.getTime() + dayIdx * 86400000);
-                    const gStr = `${ghostDate.getMonth() + 1}/${ghostDate.getDate()}`;
-                    cellsHtml.push(`<div class="cal-cell empty"><div class="cal-cell-top"><span class="cal-date">${gStr}</span></div></div>`);
+                    cellsHtml.push(`<div class="cal-cell empty"><div class="cal-cell-top"><span class="cal-date">${ghostDate.getDate()}</span></div></div>`);
                     continue;
                 }
                 const d = plan.days[dayIdx];
                 const dDate = new Date(startDay.getTime() + dayIdx * 86400000);
-                const dateStr = `${dDate.getMonth() + 1}/${dDate.getDate()}`;
                 const isToday = dDate.getTime() === todayDay.getTime();
                 const isSel = d.day === selDayNum;
                 const phaseKey = d.phase || 'climb';
+                const showMonth = dayIdx === 0 || dDate.getDate() === 1;
+                const dateText = isToday
+                    ? `${dDate.getDate()} 今`
+                    : (showMonth ? `${dDate.getMonth() + 1}/${dDate.getDate()}` : `${dDate.getDate()}`);
+
                 const focusZh = d.focus_tag && d.focus_tag.includes('+')
-                    ? '综合自测'
+                    ? '综合验收'
                     : (TAG_ZH_MAP[d.focus_tag] || d.focus_tag || phaseLabelMap[phaseKey] || '');
-                const probDots = (d.tasks || []).map((t) => `
-                    <span class="cal-prob-dot${t.solved ? ' ac' : ''}" style="${t.solved ? '' : `color:${getCfRatingColor(t.rating)}`}">${t.solved ? '✓' : ''}${t.rating || '—'}</span>
-                `).join('');
                 const doneCnt = d.completed_count || 0;
                 const totCnt = d.total_count || (d.tasks || []).length;
+                const dotsHtml = (d.tasks || []).map((t) => `<span class="cal-tdot${t.solved ? ' ac' : ''}" title="${escapeHtml(t.id)} (${t.rating || '—'})"></span>`).join('');
 
                 cellsHtml.push(`
-                    <button class="cal-cell phase-${escapeHtml(phaseKey)}${isSel ? ' selected' : ''}${d.completed ? ' done' : ''}" data-cal-day="${d.day}" type="button">
+                    <button class="cal-cell${isSel ? ' selected' : ''}${d.completed ? ' done' : ''}" data-cal-day="${d.day}" type="button">
                         <div class="cal-cell-top">
-                            <span class="cal-date">${dateStr}</span>
-                            ${isToday ? '<span class="cal-today-tag">今天</span>' : `<span class="cal-day-num">D${d.day}</span>`}
+                            <span class="cal-date${isToday ? ' is-today' : ''}">${dateText}</span>
+                            <span class="cal-phase-dot ${escapeHtml(phaseKey)}" title="${escapeHtml(phaseLabelMap[phaseKey] || '')}"></span>
                         </div>
                         <div class="cal-topic">${escapeHtml(focusZh)}</div>
-                        <div class="cal-pills">${probDots}</div>
-                        <div class="cal-cell-foot${d.completed ? ' done' : ''}">
-                            <span>${escapeHtml(phaseLabelMap[phaseKey] || d.phase_label || '')}</span>
-                            <span>${d.completed ? `${doneCnt}/${totCnt} ✓` : `${doneCnt}/${totCnt}`}</span>
+                        <div class="cal-dots-row">
+                            <span class="cal-task-dots">${dotsHtml}</span>
+                            <span class="cal-mini-cnt">${d.completed ? '✓' : `${doneCnt}/${totCnt}`}</span>
                         </div>
                     </button>
                 `);
@@ -5260,28 +5258,29 @@
 
             const activeDayObj = plan.days[selDayNum - 1] || plan.days[0];
             const activeDate = new Date(startDay.getTime() + (activeDayObj.day - 1) * 86400000);
-            const activeDateLabel = `${activeDate.getMonth() + 1}月${activeDate.getDate()}日（${wkNames[activeDate.getDay()]}）`;
+            const activeDateLabel = `${activeDate.getMonth() + 1}月${activeDate.getDate()}日 ${wkNames[activeDate.getDay()]}`;
             const activePhaseLabel = phaseLabelMap[activeDayObj.phase] || activeDayObj.phase_label || '';
             const cleanGoal = String(activeDayObj.goal || '').replace(/，找回 1A 手感/g, '');
 
             const detailTasksHtml = (activeDayObj.tasks || []).map((t) => {
                 const tUrl = resolveProblemUrl(t);
                 const starred = isBookmarked(t.id);
-                const tagsHtml = (Array.isArray(t.tag) ? t.tag.slice(0, 4) : []).map((tg) => `<span class="p-tag">${escapeHtml(tg)}</span>`).join('');
+                const tagLine = (Array.isArray(t.tag) ? t.tag.slice(0, 4) : []).join(' · ');
                 return `
-                    <div class="cal-task-item${t.solved ? ' ac' : ''}">
-                        <div class="cal-task-main">
-                            <div class="cal-task-title">
-                                <span>${t.solved ? '✅' : '○'}</span>
-                                <span style="font-family:var(--f-mono);color:var(--ink-2)">${escapeHtml(t.id)}</span>
-                                <a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.title || t.id)}</a>
+                    <div class="cal-task-row${t.solved ? ' ac' : ''}">
+                        <div class="cal-task-left">
+                            <span class="cal-check" aria-hidden="true">${t.solved ? '✓' : ''}</span>
+                            <div class="cal-task-info">
+                                <div class="cal-task-name">
+                                    <span class="cal-task-id">${escapeHtml(t.id)}</span>
+                                    <a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.title || t.id)}</a>
+                                </div>
+                                ${tagLine ? `<div class="cal-task-tags">${escapeHtml(tagLine)}</div>` : ''}
                             </div>
-                            ${tagsHtml ? `<div class="p-tags" style="margin-top:2px">${tagsHtml}</div>` : ''}
                         </div>
                         <div class="cal-task-right">
-                            <span style="font-family:var(--f-mono);font-weight:700;font-size:13px;color:${getCfRatingColor(t.rating)}">${t.rating || '—'}</span>
+                            <span class="cal-task-rating" style="color:${getCfRatingColor(t.rating)}">${t.rating || '—'}</span>
                             <button class="act-ico btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
-                            <a class="btn btn-glass btn-xs" href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">做题 ↗</a>
                         </div>
                     </div>
                 `;
@@ -5289,49 +5288,49 @@
 
             const pct = Number(plan.completion_pct) || 0;
             const endDate = new Date(startDay.getTime() + (plan.days.length - 1) * 86400000);
-            const rangeStr = `${startDay.getMonth() + 1}月${startDay.getDate()}日 – ${endDate.getMonth() + 1}月${endDate.getDate()}日`;
+            const rangeStr = `${startDay.getMonth() + 1}月${startDay.getDate()}日 — ${endDate.getMonth() + 1}月${endDate.getDate()}日`;
+            const focusFoot = (plan.focus_details || [])
+                .map((f) => `${escapeHtml(f.zh || f.tag)} θ ${f.theta}→${f.target_p50}`)
+                .join('  ·  ');
 
             bodyHtml = `
-                <div class="planner-meta-bar">
-                    <div class="planner-focus-pills">${focusPillsHtml}</div>
-                    <div style="font-size:12.5px;color:var(--ink-2);font-family:var(--f-mono)">
-                        ${escapeHtml(plan.cf_handle || '当前账号')} ${plan.current_rating} → ${(plan.target_tier && plan.target_tier.name) || plan.target_tier_key} · <strong>${plan.completed_tasks || 0}/${plan.total_tasks || 0} (${pct}%)</strong>
-                    </div>
-                </div>
-                <div class="planner-progress-bar"><div class="planner-progress-fill" style="width:${pct}%"></div></div>
-
-                <div class="cal-shell">
-                    <div class="cal-legend">
-                        <span><strong>训练周历</strong> · ${rangeStr}（点击任意日期查看当日题目）</span>
-                        <div class="cal-legend-dots">
-                            <span class="cal-dot-item"><i class="cal-dot foundation"></i>基础巩固</span>
-                            <span class="cal-dot-item"><i class="cal-dot climb"></i>专项爬坡</span>
-                            <span class="cal-dot-item"><i class="cal-dot checkpoint"></i>综合验收</span>
-                        </div>
-                    </div>
-                    <div class="cal-weekdays">
-                        <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
-                    </div>
-                    <div class="cal-grid">${cellsHtml.join('')}</div>
-                </div>
-
-                <div class="cal-detail-card">
-                    <div class="cal-detail-head">
-                        <div>
-                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                                <strong style="font-size:14.5px">Day ${activeDayObj.day} · ${activeDateLabel}</strong>
-                                <span class="fsrs-badge">${escapeHtml(activePhaseLabel)}</span>
-                                <span style="font-family:var(--f-mono);font-size:12px;color:var(--ink-3)">${activeDayObj.completed_count || 0}/${(activeDayObj.tasks || []).length} 已完成</span>
+                <div class="planner-split">
+                    <div class="cal-pane">
+                        <div class="cal-top-meta">
+                            <span class="cal-range-label">${rangeStr}</span>
+                            <div class="cal-legend-dots">
+                                <span class="cal-dot-item"><i class="cal-dot foundation"></i>巩固</span>
+                                <span class="cal-dot-item"><i class="cal-dot climb"></i>爬坡</span>
+                                <span class="cal-dot-item"><i class="cal-dot checkpoint"></i>验收</span>
                             </div>
-                            <div style="font-size:12.5px;color:var(--ink-2);margin-top:4px">${escapeHtml(cleanGoal)}</div>
                         </div>
-                        <div class="cal-detail-nav">
-                            <button class="btn btn-glass btn-xs" id="btnCalPrevDay" type="button"${selDayNum <= 1 ? ' disabled' : ''}>← 上一天</button>
-                            <button class="btn btn-glass btn-xs" id="btnCalToday" type="button">回到今天</button>
-                            <button class="btn btn-glass btn-xs" id="btnCalNextDay" type="button"${selDayNum >= plan.days.length ? ' disabled' : ''}>下一天 →</button>
+                        <div class="cal-weekdays">
+                            <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+                        </div>
+                        <div class="cal-grid">${cellsHtml.join('')}</div>
+                        <div class="cal-footer">
+                            <div class="cal-footer-row">
+                                <span>${focusFoot}</span>
+                                <strong>${plan.completed_tasks || 0} / ${plan.total_tasks || 0} 题 · ${pct}%</strong>
+                            </div>
+                            <div class="planner-progress-bar"><div class="planner-progress-fill" style="width:${pct}%"></div></div>
                         </div>
                     </div>
-                    <div class="cal-task-list">${detailTasksHtml}</div>
+
+                    <div class="cal-detail-pane">
+                        <div class="cal-detail-head">
+                            <div>
+                                <div class="cal-detail-date">${activeDateLabel} · Day ${activeDayObj.day}</div>
+                                <div class="cal-detail-sub">${escapeHtml(activePhaseLabel)} · ${escapeHtml(cleanGoal)}</div>
+                            </div>
+                            <div class="cal-detail-nav">
+                                <button class="cal-nav-btn" id="btnCalPrevDay" type="button" title="上一天"${selDayNum <= 1 ? ' disabled' : ''}>‹</button>
+                                <button class="cal-nav-btn" id="btnCalToday" type="button">今天</button>
+                                <button class="cal-nav-btn" id="btnCalNextDay" type="button" title="下一天"${selDayNum >= plan.days.length ? ' disabled' : ''}>›</button>
+                            </div>
+                        </div>
+                        <div class="cal-task-list">${detailTasksHtml}</div>
+                    </div>
                 </div>
             `;
         }
@@ -5340,17 +5339,17 @@
             <div class="planner-card">
                 <div class="planner-head">
                     <div>
-                        <h3 style="margin:0;font-size:16px">冲分训练日历（Rating Gain Planner）</h3>
-                        <p style="margin:3px 0 0;font-size:12.5px;color:var(--ink-2)">按目标段位真实短板排布每日训练任务，点击日历任意一天查看与打卡。</p>
+                        <h3 class="planner-title">冲分训练日历</h3>
+                        <p class="planner-sub">${escapeHtml(subtitleText)}</p>
                     </div>
                     <div class="planner-controls">
                         <select id="plannerTierSelect" class="sleek-select">${tierOptions}</select>
                         <select id="plannerDaysSelect" class="sleek-select">
-                            <option value="7"${durDays === 7 ? ' selected' : ''}>7 天冲刺</option>
-                            <option value="14"${durDays === 14 ? ' selected' : ''}>14 天进阶</option>
+                            <option value="7"${durDays === 7 ? ' selected' : ''}>7 天</option>
+                            <option value="14"${durDays === 14 ? ' selected' : ''}>14 天</option>
                         </select>
-                        ${plan ? '<button class="btn btn-glass btn-sm" id="btnSyncPlanner" type="button">同步 CF 打卡</button>' : ''}
-                        <button class="btn btn-primary btn-sm" id="btnGeneratePlanner" type="button">${plan ? '重新生成计划' : '生成冲分日历'}</button>
+                        ${plan ? '<button class="btn btn-glass btn-sm" id="btnSyncPlanner" type="button">同步打卡</button>' : ''}
+                        <button class="btn btn-primary btn-sm" id="btnGeneratePlanner" type="button">${plan ? '重新生成' : '生成计划'}</button>
                     </div>
                 </div>
                 ${bodyHtml}
