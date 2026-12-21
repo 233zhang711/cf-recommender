@@ -179,19 +179,33 @@ def build_structured_plan(
     used_ids: Set[str] = set(already_excluded or set())
     day_schedule: List[Dict[str, Any]] = []
 
+    axis_tag_map: Dict[str, List[str]] = {
+        "dp": ["dp"],
+        "greedy": ["greedy", "constructive algorithms"],
+        "graphs": ["graphs", "trees"],
+        "data structures": ["data structures"],
+        "math": ["math", "number theory", "combinatorics"],
+        "binary search": ["binary search", "two pointers"],
+    }
+
+    def _axis_query_tags(tag_key: str) -> List[str]:
+        return list(axis_tag_map.get(tag_key, [tag_key]))
+
     def _pull_batch(
         tags: List[str],
         rating_center: int,
         band_half: int,
         diff_mode: str,
         count: int,
+        required_tags: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         center = int(max(800, min(3200, round(rating_center / 100.0) * 100)))
         lo = max(800, center - band_half)
         hi = min(3400, center + band_half)
+        req_norm = {t.strip().lower() for t in (required_tags or set()) if t}
         picked: List[Dict[str, Any]] = []
 
-        # 先按精准难度带 [lo, hi] 拉题；不足时适度放宽至 ±(band_half+100)，严禁低分水题/超纲题混入
+        # 先按精准难度带 [lo, hi] + 严格专题标签拉题；不足时适度放宽至 ±(band_half+100)，严禁低分水题/跨专题串题混入
         for slack in (0, 100):
             if len(picked) >= count:
                 break
@@ -201,7 +215,7 @@ def build_structured_plan(
                 "rating": center,
                 "min_offset": cur_lo - center,
                 "max_offset": cur_hi - center,
-                "count": max(count + 4, 6),
+                "count": max(count * 4, 10),
                 "difficulty_mode": diff_mode,
                 "tags": tags,
                 "min_contest_id": 1200,
@@ -215,6 +229,11 @@ def build_structured_plan(
                     continue
                 if pr < cur_lo or pr > cur_hi:
                     continue
+                item_tags = [str(x).strip() for x in (it.get("tag") or []) if x]
+                if req_norm:
+                    item_tag_set = {x.lower() for x in item_tags}
+                    if not (item_tag_set & req_norm):
+                        continue
                 used_ids.add(pid)
                 picked.append(
                     {
@@ -222,7 +241,7 @@ def build_structured_plan(
                         "title": it.get("title") or pid,
                         "url": it.get("url") or "",
                         "rating": pr,
-                        "tag": list(it.get("tag") or [])[:5],
+                        "tag": item_tags[:5],
                         "reason": it.get("reason") or "",
                         "solved": False,
                     }
@@ -243,29 +262,41 @@ def build_structured_plan(
             phase = "foundation"
             phase_label = "基础巩固"
             target_focus = f0 if d == 1 else f1
-            day_tags = [target_focus["tag"]] + prereq_tags[:1]
+            q_tags = _axis_query_tags(target_focus["tag"])
             r_center = max(800, int(round(cur_r / 100.0) * 100))
-            tasks = _pull_batch(day_tags, r_center, 150, "easy", 2)
-            goal = f"夯实 {target_focus['zh']} 核心套路与前置基础（{max(800, r_center - 100)}–{r_center + 100}）"
+            tasks = _pull_batch(q_tags, r_center, 150, "easy", 2, required_tags=set(q_tags))
+            goal = f"夯实 {target_focus['zh']} 核心套路（{max(800, r_center - 100)}–{r_center + 100}）"
         elif d < p3_start:
             phase = "climb"
             phase_label = "专项爬坡"
             progress = (d - p1_end) / float(ramp_days + 1)
             target_focus = f0 if ((d - p1_end) % 2 == 1) else f1
+            q_tags = _axis_query_tags(target_focus["tag"])
             start_r = cur_r
             end_r = min(3300, target_r + 100)
             r_center = int(round((start_r + progress * (end_r - start_r)) / 100.0) * 100)
             diff_mode = "moderate" if progress < 0.72 else "hard"
-            tasks = _pull_batch([target_focus["tag"]], r_center, 100, diff_mode, 2)
+            tasks = _pull_batch(q_tags, r_center, 100, diff_mode, 2, required_tags=set(q_tags))
             goal = f"{target_focus['zh']} 专项难度爬坡（目标 ~{r_center}）"
         else:
             phase = "checkpoint"
             phase_label = "综合验收"
             r_center = int(round((0.30 * cur_r + 0.70 * target_r) / 100.0) * 100)
-            tasks = _pull_batch(focus_tags[:2], r_center, 150, "moderate", 3 if d == days_total else 2)
+            q0 = _axis_query_tags(f0["tag"])
+            q1 = _axis_query_tags(f1["tag"])
+            need_total = 3 if d == days_total else 2
+            tasks = _pull_batch(q0, r_center, 150, "moderate", 1, required_tags=set(q0))
+            tasks.extend(_pull_batch(q1, r_center, 150, "moderate", 1, required_tags=set(q1)))
+            if len(tasks) < need_total:
+                both_q = list(dict.fromkeys(q0 + q1))
+                tasks.extend(_pull_batch(both_q, r_center, 150, "moderate", need_total - len(tasks), required_tags=set(both_q)))
             goal = f"90 分钟综合限时自测（目标 ~{r_center}）"
 
-        # 若带标签召回不足 2 题，退化到无 tag 限制但保持严格难度带补足
+        # 极端兜底：若严格专题标签在全库仍不足 2 题，先用本专题自带前置标签补齐，最后再放宽
+        if len(tasks) < 2:
+            fallback_tags = list(target_focus.get("prereqs") or []) if d < p3_start else []
+            if fallback_tags:
+                tasks.extend(_pull_batch(fallback_tags, r_center, 150, "moderate", 2 - len(tasks), required_tags=set(fallback_tags)))
         if len(tasks) < 2:
             extra = _pull_batch([], r_center, 150, "moderate", 2 - len(tasks))
             tasks.extend(extra)

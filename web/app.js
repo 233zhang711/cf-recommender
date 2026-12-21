@@ -5433,11 +5433,22 @@
                 `;
             }).join('');
 
-            const weaknessItemsHtml = (plan.focus_details || []).map((f, idx) => {
+            const activeFocusList = String(activeDayObj.focus_tag || '')
+                .split('+')
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean);
+            const isCheckpointDay = activeDayObj.phase === 'checkpoint' || activeFocusList.length > 1;
+            const weaknessItemsHtml = (plan.focus_details || []).map((f) => {
                 const gapTxt = f.gap > 0 ? ` · 差 ${f.gap}` : '';
+                const fTag = String(f.tag || '').trim().toLowerCase();
+                const isTodayFocus = activeFocusList.includes(fTag);
+                const badgeTxt = isTodayFocus ? (isCheckpointDay ? '本日综合' : '本日主攻') : '';
                 return `
-                    <div class="rm-weakness-item${idx === 0 ? ' is-primary' : ''}">
-                        <span class="rm-weakness-name">${escapeHtml(f.zh || f.tag)}</span>
+                    <div class="rm-weakness-item${isTodayFocus ? ' is-primary' : ''}">
+                        <div class="rm-weakness-top">
+                            <span class="rm-weakness-name">${escapeHtml(f.zh || f.tag)}</span>
+                            ${badgeTxt ? `<span class="rm-weakness-badge">${badgeTxt}</span>` : ''}
+                        </div>
                         <span class="rm-weakness-stat">θ ${f.theta} → ${f.target_p50}${gapTxt}</span>
                     </div>
                 `;

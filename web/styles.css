@@ -4437,12 +4437,27 @@ code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 }
 .rm-weakness-item.is-primary {
     background: var(--rm-violet-soft);
-    border-color: rgba(192, 132, 252, 0.35);
+    border-color: rgba(192, 132, 252, 0.48);
+}
+.rm-weakness-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
 }
 .rm-weakness-name {
     font-size: 12px;
     font-weight: 700;
     color: var(--ink);
+}
+.rm-weakness-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(192, 132, 252, 0.24);
+    color: var(--rm-violet-ink);
+    white-space: nowrap;
 }
 .rm-weakness-item.is-primary .rm-weakness-name {
     color: var(--rm-violet-ink);
