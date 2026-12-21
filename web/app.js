@@ -5154,7 +5154,125 @@
         showToast(`FSRS 已记录本次检验！下次复习：${ivl || 1} 天后`, 'success');
     }
 
-    // ==================== 冲分路径规划器（Rating Gain Planner） ====================
+    // ==================== 冲分路线图（方案一：攀登路径图） ====================
+    const RM_ICONS = {
+        sync: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+        refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+        trophy: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>',
+        arrowRight: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',
+        arrowOut: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>',
+        checkCircle: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>',
+    };
+
+    function getCfShortTierName(rating) {
+        const r = Number(rating) || 0;
+        if (r < 1200) return '灰名';
+        if (r < 1400) return '绿名';
+        if (r < 1600) return '青名';
+        if (r < 1900) return '蓝名';
+        if (r < 2100) return '紫名';
+        if (r < 2300) return '黄名';
+        if (r < 2400) return '橙名';
+        return '红名';
+    }
+
+    function formatShortMd(dateObj) {
+        return `${dateObj.getMonth() + 1}/${dateObj.getDate()}`;
+    }
+
+    function getDayFocusZh(dayObj, phaseLabelMap) {
+        if (!dayObj) return '';
+        if (dayObj.focus_tag && String(dayObj.focus_tag).includes('+')) return '综合自测';
+        return TAG_ZH_MAP[dayObj.focus_tag] || dayObj.focus_tag || phaseLabelMap[dayObj.phase] || '';
+    }
+
+    function getDaysRatingSpan(daysList) {
+        const ratings = [];
+        (daysList || []).forEach((d) => {
+            (d.tasks || []).forEach((t) => {
+                const r = Number(t.rating);
+                if (r > 0) ratings.push(r);
+            });
+        });
+        if (!ratings.length) return { min: 0, max: 0, mid: 0 };
+        const min = Math.min(...ratings);
+        const max = Math.max(...ratings);
+        const mid = Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length / 100) * 100;
+        return { min, max, mid };
+    }
+
+    function buildRoadmapStations(plan, startDay) {
+        const days = Array.isArray(plan.days) ? plan.days : [];
+        const n = days.length;
+        if (!n) return [];
+
+        const day1 = days[0];
+        const day2 = n >= 2 ? days[1] : null;
+        const checkpointDays = days.filter((d) => d.phase === 'checkpoint');
+        const bossDays = checkpointDays.length ? checkpointDays : (n >= 3 ? [days[n - 1]] : []);
+        const bossDaySet = new Set(bossDays.map((d) => d.day));
+        const midDays = days.filter((d) => d.day > (day2 ? 2 : 1) && !bossDaySet.has(d.day));
+        const splitIdx = Math.ceil(midDays.length / 2);
+        const climbFirst = midDays.slice(0, splitIdx);
+        const climbSecond = midDays.slice(splitIdx);
+
+        const mkDateRange = (list) => {
+            if (!list.length) return '';
+            const a = new Date(startDay.getTime() + (list[0].day - 1) * 86400000);
+            const b = new Date(startDay.getTime() + (list[list.length - 1].day - 1) * 86400000);
+            return list.length === 1 ? formatShortMd(a) : `${formatShortMd(a)}–${formatShortMd(b)}`;
+        };
+
+        const stations = [];
+        // 视觉顺序从顶到底：Boss 终点 → 高阶冲刺 → 专项爬坡 → Day 2 过渡 → Day 1 起点
+        if (bossDays.length) {
+            stations.push({
+                kind: 'boss',
+                align: 'align-right',
+                days: bossDays,
+                dateRange: mkDateRange(bossDays),
+                daySpan: bossDays.length === 1 ? `Day ${bossDays[0].day}` : `Day ${bossDays[0].day}–${bossDays[bossDays.length - 1].day}`,
+            });
+        }
+        if (climbSecond.length) {
+            stations.push({
+                kind: 'climb-high',
+                align: 'align-left',
+                days: climbSecond,
+                dateRange: mkDateRange(climbSecond),
+                daySpan: climbSecond.length === 1 ? `Day ${climbSecond[0].day}` : `Day ${climbSecond[0].day}–${climbSecond[climbSecond.length - 1].day}`,
+            });
+        }
+        if (climbFirst.length) {
+            stations.push({
+                kind: 'climb-mid',
+                align: 'align-right',
+                days: climbFirst,
+                dateRange: mkDateRange(climbFirst),
+                daySpan: climbFirst.length === 1 ? `Day ${climbFirst[0].day}` : `Day ${climbFirst[0].day}–${climbFirst[climbFirst.length - 1].day}`,
+            });
+        }
+        if (day2) {
+            stations.push({
+                kind: 'pill-day2',
+                align: 'align-mid',
+                days: [day2],
+                dateRange: mkDateRange([day2]),
+                daySpan: `Day ${day2.day}`,
+            });
+        }
+        if (day1) {
+            stations.push({
+                kind: 'start-day1',
+                align: 'align-left',
+                days: [day1],
+                dateRange: mkDateRange([day1]),
+                daySpan: `Day ${day1.day}`,
+            });
+        }
+        return stations;
+    }
+
     async function loadCurrentTrainingPlan() {
         const root = $('plannerSectionRoot');
         if (!root) return;
@@ -5175,7 +5293,7 @@
         const plan = state.trainingPlan;
         const curR = (state.profileData && Number(state.profileData.rating)) || (state.activeUserInfo && Number(state.activeUserInfo.rating)) || (plan && plan.current_rating) || 1400;
         const defaultTier = state.plannerTierKey || (plan && plan.target_tier_key) || (curR < 1360 ? 'specialist' : curR < 1560 ? 'expert' : curR < 1860 ? 'cm' : curR < 2060 ? 'master' : 'gm');
-        const durDays = state.plannerDurationDays || (plan && plan.duration_days) || 7;
+        const durDays = state.plannerDurationDays || (plan && plan.duration_days) || 14;
 
         const tierOptions = [
             ['pupil', '绿名 1200+'],
@@ -5185,20 +5303,22 @@
             ['master', '黄名 2100+'],
             ['im', '橙名 2300+'],
             ['gm', '红名 2400+'],
-        ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标 · ${lbl}</option>`).join('');
+        ].map(([k, lbl]) => `<option value="${k}"${k === defaultTier ? ' selected' : ''}>目标：${lbl}</option>`).join('');
 
-        let subtitleText = '按目标段位真实短板排布每日训练任务，联动 CF 提交自动打卡。';
+        let rangeMetaText = '基于动态 6 维 IRT 与目标段位基准定制冲分路径';
         let bodyHtml = '';
 
         if (!plan || !Array.isArray(plan.days) || !plan.days.length) {
-            bodyHtml = `<div class="planner-empty-body">结合你的动态 6 维 IRT 能力值与目标段位真实基准，自动锁定提分 ROI 最高的 <strong>2 个核心短板</strong>，按日历排布每日爬坡题单。选定目标段位与周期后点击「生成计划」即可开始。</div>`;
+            bodyHtml = `
+                <div class="rm-empty-card">
+                    <div class="rm-empty-copy">
+                        <h4>开启你的专属冲分攀登路线</h4>
+                        <p>系统将结合你的动态 6 维 IRT 能力模型与目标段位真实基准，自动锁定提分 ROI 最高的 <strong>2 个核心短板</strong>，按「基础巩固 → 专项爬坡 → 综合验收」三阶段排布 7 / 14 天冲分里程碑。</p>
+                    </div>
+                    <button class="rm-btn-start" id="btnGeneratePlannerEmpty" type="button">立即生成路线图</button>
+                </div>
+            `;
         } else {
-            const focusSummary = (plan.focus_details || [])
-                .map((f) => `${f.zh || f.tag}${f.gap > 0 ? `（差 ${f.gap}）` : ''}`)
-                .join(' · ');
-            const tierName = (plan.target_tier && plan.target_tier.name) || plan.target_tier_key;
-            subtitleText = `${plan.cf_handle || '当前账号'} ${plan.current_rating} → ${tierName}${focusSummary ? ` · 主攻 ${focusSummary}` : ''}`;
-
             const startRaw = plan.created_at ? new Date(plan.created_at) : new Date();
             const startDay = new Date(startRaw.getFullYear(), startRaw.getMonth(), startRaw.getDate());
             const nowDate = new Date();
@@ -5212,144 +5332,303 @@
             const selDayNum = state.plannerSelectedDay;
             const wkNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
             const phaseLabelMap = { foundation: '基础巩固', climb: '专项爬坡', checkpoint: '综合验收' };
+            const stageTitleMap = { foundation: '阶段一 · 基础巩固', climb: '阶段二 · 专项爬坡', checkpoint: '阶段三 · 综合验收 Boss 关' };
 
-            const startDowMon = (startDay.getDay() + 6) % 7;
-            const totalSlots = Math.ceil((startDowMon + plan.days.length) / 7) * 7;
-            const cellsHtml = [];
+            const endDate = new Date(startDay.getTime() + (plan.days.length - 1) * 86400000);
+            const rangeStr = `${startDay.getMonth() + 1}月${startDay.getDate()}日 — ${endDate.getMonth() + 1}月${endDate.getDate()}日`;
+            rangeMetaText = `${rangeStr} · Day ${selDayNum} / ${plan.days.length}`;
 
-            for (let slot = 0; slot < totalSlots; slot += 1) {
-                const dayIdx = slot - startDowMon;
-                if (dayIdx < 0 || dayIdx >= plan.days.length) {
-                    const ghostDate = new Date(startDay.getTime() + dayIdx * 86400000);
-                    cellsHtml.push(`<div class="cal-cell empty"><div class="cal-cell-top"><span class="cal-date">${ghostDate.getDate()}</span></div></div>`);
-                    continue;
+            const pct = Number(plan.completion_pct) || 0;
+            const targetTierObj = plan.target_tier || {};
+            const targetMin = Number(targetTierObj.min_rating) || 2100;
+            const targetTierName = String(targetTierObj.name || plan.target_tier_key || '目标段位').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+            const targetShortTier = getCfShortTierName(targetMin);
+            const curShortTier = getCfShortTierName(plan.current_rating);
+            const curRatingCol = getCfRatingColor(plan.current_rating);
+            const targetRatingCol = getCfRatingColor(targetMin);
+
+            const focusNames = (plan.focus_details || []).map((f) => f.zh || TAG_ZH_MAP[f.tag] || f.tag).filter(Boolean);
+            const focusPairText = focusNames.length >= 2 ? `${focusNames[0]} × ${focusNames[1]}` : (focusNames[0] || '核心短板');
+
+            // 动态计算 S 型路径高亮进度（至少 14% 起点高亮，随实际完成度平滑爬升至 100%）
+            const activeTrailPct = Math.max(14, Math.min(100, pct > 0 ? Math.max(18, pct) : Math.round(14 + ((todayPlanDay - 1) / Math.max(1, plan.days.length - 1)) * 20)));
+            const activeDashOffset = (100 - activeTrailPct).toFixed(1);
+
+            const stations = buildRoadmapStations(plan, startDay);
+            const stationsHtml = stations.map((st) => {
+                const stDays = st.days;
+                const isSelStation = stDays.some((d) => d.day === selDayNum);
+                const isAllDone = stDays.every((d) => d.completed);
+                const defaultTargetDay = (stDays.find((d) => !d.completed) || stDays[0]).day;
+                const span = getDaysRatingSpan(stDays);
+
+                if (st.kind === 'pill-day2') {
+                    const d = stDays[0];
+                    const doneCnt = d.completed_count || 0;
+                    const totCnt = d.total_count || (d.tasks || []).length;
+                    const focusZh = getDayFocusZh(d, phaseLabelMap);
+                    return `
+                        <div class="rm-station-row ${st.align}">
+                            <button type="button" class="rm-node-pill${isSelStation ? ' is-selected' : ''}${isAllDone ? ' is-completed' : ''}" data-cal-day="${d.day}">
+                                <span class="rm-pill-num">${isAllDone ? '✓' : d.day}</span>
+                                <span>${st.dateRange} · ${escapeHtml(focusZh)} (${doneCnt}/${totCnt})</span>
+                            </button>
+                        </div>
+                    `;
                 }
-                const d = plan.days[dayIdx];
-                const dDate = new Date(startDay.getTime() + dayIdx * 86400000);
-                const isToday = dDate.getTime() === todayDay.getTime();
-                const isSel = d.day === selDayNum;
-                const phaseKey = d.phase || 'climb';
-                const showMonth = dayIdx === 0 || dDate.getDate() === 1;
-                const dateText = isToday
-                    ? `${dDate.getDate()} 今`
-                    : (showMonth ? `${dDate.getMonth() + 1}/${dDate.getDate()}` : `${dDate.getDate()}`);
 
-                const focusZh = d.focus_tag && d.focus_tag.includes('+')
-                    ? '综合验收'
-                    : (TAG_ZH_MAP[d.focus_tag] || d.focus_tag || phaseLabelMap[phaseKey] || '');
-                const doneCnt = d.completed_count || 0;
-                const totCnt = d.total_count || (d.tasks || []).length;
-                const dotsHtml = (d.tasks || []).map((t) => `<span class="cal-tdot${t.solved ? ' ac' : ''}" title="${escapeHtml(t.id)} (${t.rating || '—'})"></span>`).join('');
-
-                cellsHtml.push(`
-                    <button class="cal-cell${isSel ? ' selected' : ''}${d.completed ? ' done' : ''}" data-cal-day="${d.day}" type="button">
-                        <div class="cal-cell-top">
-                            <span class="cal-date${isToday ? ' is-today' : ''}">${dateText}</span>
-                            <span class="cal-phase-dot ${escapeHtml(phaseKey)}" title="${escapeHtml(phaseLabelMap[phaseKey] || '')}"></span>
+                if (st.kind === 'start-day1') {
+                    const d = stDays[0];
+                    const doneCnt = d.completed_count || 0;
+                    const totCnt = d.total_count || (d.tasks || []).length;
+                    const focusZh = getDayFocusZh(d, phaseLabelMap);
+                    const isD1Today = todayPlanDay === d.day;
+                    const ratingText = span.min ? (span.min === span.max ? `Rating ${span.min}` : `Rating ${span.min}–${span.max}`) : '热身巩固';
+                    return `
+                        <div class="rm-station-row ${st.align}">
+                            <button type="button" class="rm-node is-start${isSelStation ? ' is-selected' : ''}${isAllDone ? ' is-completed' : ''}" data-cal-day="${d.day}">
+                                <span class="rm-badge-circle start${isAllDone ? ' done' : ''}">
+                                    <span>D${d.day}</span>
+                                    <span>${isAllDone ? '✓' : `${doneCnt}/${totCnt}`}</span>
+                                </span>
+                                <span class="rm-node-body">
+                                    <span class="rm-node-top">
+                                        <span class="rm-node-title">阶段一 · 基础巩固${isD1Today ? '（今日）' : ''}</span>
+                                        <span class="rm-node-date">${st.dateRange}</span>
+                                    </span>
+                                    <span class="rm-node-desc">${escapeHtml(focusZh)}核心套路 · ${ratingText}</span>
+                                </span>
+                            </button>
                         </div>
-                        <div class="cal-topic">${escapeHtml(focusZh)}</div>
-                        <div class="cal-dots-row">
-                            <span class="cal-task-dots">${dotsHtml}</span>
-                            <span class="cal-mini-cnt">${d.completed ? '✓' : `${doneCnt}/${totCnt}`}</span>
-                        </div>
-                    </button>
-                `);
-            }
+                    `;
+                }
 
-            const activeDayObj = plan.days[selDayNum - 1] || plan.days[0];
-            const activeDate = new Date(startDay.getTime() + (activeDayObj.day - 1) * 86400000);
-            const activeDateLabel = `${activeDate.getMonth() + 1}月${activeDate.getDate()}日 ${wkNames[activeDate.getDay()]}`;
-            const activePhaseLabel = phaseLabelMap[activeDayObj.phase] || activeDayObj.phase_label || '';
-            const cleanGoal = String(activeDayObj.goal || '').replace(/，找回 1A 手感/g, '');
-
-            const detailTasksHtml = (activeDayObj.tasks || []).map((t) => {
-                const tUrl = resolveProblemUrl(t);
-                const starred = isBookmarked(t.id);
-                const tagLine = (Array.isArray(t.tag) ? t.tag.slice(0, 4) : []).join(' · ');
-                return `
-                    <div class="cal-task-row${t.solved ? ' ac' : ''}">
-                        <div class="cal-task-left">
-                            <span class="cal-check" aria-hidden="true">${t.solved ? '✓' : ''}</span>
-                            <div class="cal-task-info">
-                                <div class="cal-task-name">
-                                    <span class="cal-task-id">${escapeHtml(t.id)}</span>
-                                    <a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.title || t.id)}</a>
-                                </div>
-                                ${tagLine ? `<div class="cal-task-tags">${escapeHtml(tagLine)}</div>` : ''}
+                if (st.kind === 'boss') {
+                    const chipsHtml = stDays.length > 1
+                        ? `<span class="rm-day-chips">${stDays.map((d) => `<button type="button" class="rm-day-chip${d.day === selDayNum ? ' is-active' : ''}${d.completed ? ' is-done' : ''}" data-cal-day="${d.day}">D${d.day}${d.completed ? ' ✓' : ''}</button>`).join('')}</span>`
+                        : '';
+                    return `
+                        <div class="rm-station-row ${st.align}">
+                            <div class="rm-node is-boss${isSelStation ? ' is-selected' : ''}${isAllDone ? ' is-completed' : ''}" role="button" tabindex="0" data-cal-day="${defaultTargetDay}">
+                                <span class="rm-badge-circle boss${isAllDone ? ' done' : ''}">${isAllDone ? '✓' : RM_ICONS.trophy}</span>
+                                <span class="rm-node-body">
+                                    <span class="rm-node-top">
+                                        <span class="rm-node-title">阶段三 · 综合验收 Boss 关</span>
+                                        <span class="rm-node-date">${st.dateRange}</span>
+                                    </span>
+                                    <span class="rm-node-desc">${st.daySpan} · 90 分钟限时自测 · 冲刺${escapeHtml(targetShortTier)}</span>
+                                    ${chipsHtml}
+                                </span>
                             </div>
                         </div>
-                        <div class="cal-task-right">
-                            <span class="cal-task-rating" style="color:${getCfRatingColor(t.rating)}">${t.rating || '—'}</span>
-                            <button class="act-ico btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
+                    `;
+                }
+
+                // 阶段二：专项爬坡（前段 / 高阶冲刺）
+                const isHigh = st.kind === 'climb-high';
+                const badgeNum = isHigh ? (span.max || span.mid || targetMin) : (span.min || span.mid || targetMin);
+                const nodeTitle = isHigh ? '高阶专项冲刺' : '阶段二 · 专项爬坡';
+                const rangeDesc = span.min && span.max && span.min !== span.max
+                    ? `难度 ${span.min}→${span.max}`
+                    : (span.mid ? `目标难度 ~${span.mid}` : '阶梯拔高');
+                const nodeDesc = isHigh
+                    ? `${focusPairText}交替拔高 · ${rangeDesc}`
+                    : `${focusPairText}专项突破 · ${rangeDesc}`;
+                const chipsHtml = `<span class="rm-day-chips">${stDays.map((d) => `<button type="button" class="rm-day-chip${d.day === selDayNum ? ' is-active' : ''}${d.completed ? ' is-done' : ''}" data-cal-day="${d.day}">D${d.day}${d.completed ? ' ✓' : ''}</button>`).join('')}</span>`;
+
+                return `
+                    <div class="rm-station-row ${st.align}">
+                        <div class="rm-node is-climb${isSelStation ? ' is-selected' : ''}${isAllDone ? ' is-completed' : ''}" role="button" tabindex="0" data-cal-day="${defaultTargetDay}">
+                            <span class="rm-badge-circle climb${isAllDone ? ' done' : ''}">${isAllDone ? '✓' : badgeNum}</span>
+                            <span class="rm-node-body">
+                                <span class="rm-node-top">
+                                    <span class="rm-node-title">${nodeTitle}</span>
+                                    <span class="rm-node-date">${st.daySpan} · ${st.dateRange}</span>
+                                </span>
+                                <span class="rm-node-desc">${escapeHtml(nodeDesc)}</span>
+                                ${chipsHtml}
+                            </span>
                         </div>
                     </div>
                 `;
             }).join('');
 
-            const pct = Number(plan.completion_pct) || 0;
-            const endDate = new Date(startDay.getTime() + (plan.days.length - 1) * 86400000);
-            const rangeStr = `${startDay.getMonth() + 1}月${startDay.getDate()}日 — ${endDate.getMonth() + 1}月${endDate.getDate()}日`;
-            const focusFoot = (plan.focus_details || [])
-                .map((f) => `${escapeHtml(f.zh || f.tag)} θ ${f.theta}→${f.target_p50}`)
-                .join('  ·  ');
+            // 右侧：当前选中日任务卡
+            const activeDayObj = plan.days[selDayNum - 1] || plan.days[0];
+            const activeDate = new Date(startDay.getTime() + (activeDayObj.day - 1) * 86400000);
+            const activeDateLabel = `${activeDate.getMonth() + 1}月${activeDate.getDate()}日 ${wkNames[activeDate.getDay()]}`;
+            const isSelToday = activeDayObj.day === todayPlanDay;
+            const activeStageTitle = stageTitleMap[activeDayObj.phase] || activeDayObj.phase_label || '专项训练';
+            const cleanGoal = String(activeDayObj.goal || '').replace(/，找回 1A 手感/g, '');
+
+            let focusAssigned = false;
+            const questsHtml = (activeDayObj.tasks || []).map((t) => {
+                const tUrl = resolveProblemUrl(t);
+                const starred = isBookmarked(t.id);
+                const tags = Array.isArray(t.tag) ? t.tag.slice(0, 3) : [];
+                const tagsHtml = tags.map((tg) => `<span class="rm-tag-chip">${escapeHtml(tg)}</span>`).join('');
+                const rCol = getCfRatingColor(t.rating);
+
+                if (t.solved) {
+                    return `
+                        <article class="rm-quest-card is-ac">
+                            <div class="rm-quest-top">
+                                <div class="rm-quest-title-wrap">
+                                    <span class="rm-ac-ico">${RM_ICONS.checkCircle}</span>
+                                    <h4 class="rm-quest-title"><a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.id)} · ${escapeHtml(t.title || t.id)}</a></h4>
+                                </div>
+                                <span class="rm-ac-pill">已 AC</span>
+                            </div>
+                            <div class="rm-quest-meta">
+                                <div class="rm-tag-list">${tagsHtml}</div>
+                                <div style="display:inline-flex;align-items:center;gap:8px">
+                                    <span class="rm-quest-rating" style="color:${rCol}">Rating ${t.rating || '—'}</span>
+                                    <button class="rm-star-btn is-sm btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
+                                </div>
+                            </div>
+                        </article>
+                    `;
+                }
+
+                if (!focusAssigned) {
+                    focusAssigned = true;
+                    return `
+                        <article class="rm-quest-card is-focus">
+                            <div class="rm-quest-top">
+                                <div style="min-width:0">
+                                    <span class="rm-quest-kicker">${isSelToday ? '下一题冲刺' : '本关主攻题'}</span>
+                                    <h4 class="rm-quest-title"><a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.id)} · ${escapeHtml(t.title || t.id)}</a></h4>
+                                </div>
+                                <span class="rm-quest-rating" style="color:${rCol}">${t.rating || '—'}</span>
+                            </div>
+                            ${tagsHtml ? `<div class="rm-tag-list">${tagsHtml}</div>` : ''}
+                            <div class="rm-quest-actions">
+                                <a class="rm-cta-primary" href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">
+                                    <span>去挑战</span>
+                                    ${RM_ICONS.arrowOut}
+                                </a>
+                                <button class="rm-star-btn btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
+                            </div>
+                        </article>
+                    `;
+                }
+
+                return `
+                    <article class="rm-quest-card">
+                        <div class="rm-quest-top">
+                            <div style="min-width:0">
+                                <h4 class="rm-quest-title"><a href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">${escapeHtml(t.id)} · ${escapeHtml(t.title || t.id)}</a></h4>
+                            </div>
+                            <span class="rm-quest-rating" style="color:${rCol}">${t.rating || '—'}</span>
+                        </div>
+                        <div class="rm-quest-meta">
+                            <div class="rm-tag-list">${tagsHtml}</div>
+                            <div style="display:inline-flex;align-items:center;gap:6px">
+                                <a class="rm-cta-compact" href="${escapeHtml(tUrl)}" target="_blank" rel="noopener">去挑战 ${RM_ICONS.arrowOut}</a>
+                                <button class="rm-star-btn is-sm btn-plan-star${starred ? ' starred' : ''}" data-plan-pid="${escapeHtml(t.id)}" type="button" title="${starred ? '移出补题本' : '加入补题本'}">${starred ? ICONS.starFill : ICONS.star}</button>
+                            </div>
+                        </div>
+                    </article>
+                `;
+            }).join('');
+
+            const weaknessPillsHtml = (plan.focus_details || []).map((f, idx) => {
+                const gapTxt = f.gap > 0 ? ` (差 ${f.gap})` : '';
+                return `<span class="rm-weakness-pill${idx === 0 ? ' is-primary' : ''}">${escapeHtml(f.zh || f.tag)} θ ${f.theta} → ${f.target_p50}${gapTxt}</span>`;
+            }).join('');
 
             bodyHtml = `
-                <div class="planner-split">
-                    <div class="cal-pane">
-                        <div class="cal-top-meta">
-                            <span class="cal-range-label">${rangeStr}</span>
-                            <div class="cal-legend-dots">
-                                <span class="cal-dot-item"><i class="cal-dot foundation"></i>巩固</span>
-                                <span class="cal-dot-item"><i class="cal-dot climb"></i>爬坡</span>
-                                <span class="cal-dot-item"><i class="cal-dot checkpoint"></i>验收</span>
-                            </div>
-                        </div>
-                        <div class="cal-weekdays">
-                            <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
-                        </div>
-                        <div class="cal-grid">${cellsHtml.join('')}</div>
-                        <div class="cal-footer">
-                            <div class="cal-footer-row">
-                                <span>${focusFoot}</span>
-                                <strong>${plan.completed_tasks || 0} / ${plan.total_tasks || 0} 题 · ${pct}%</strong>
-                            </div>
-                            <div class="planner-progress-bar"><div class="planner-progress-fill" style="width:${pct}%"></div></div>
-                        </div>
-                    </div>
-
-                    <div class="cal-detail-pane">
-                        <div class="cal-detail-head">
+                <div class="rm-grid">
+                    <!-- 左栏：S 型攀登路径 -->
+                    <section class="rm-path-card" aria-label="冲分攀登路径">
+                        <div class="rm-path-head">
                             <div>
-                                <div class="cal-detail-date">${activeDateLabel} · Day ${activeDayObj.day}</div>
-                                <div class="cal-detail-sub">${escapeHtml(activePhaseLabel)} · ${escapeHtml(cleanGoal)}</div>
+                                <span class="rm-eyebrow">阶段攀登轨迹</span>
+                                <h4 class="rm-path-title">${escapeHtml(curShortTier)} ${plan.current_rating} → ${escapeHtml(targetShortTier)} ${targetMin}+ 里程碑</h4>
                             </div>
-                            <div class="cal-detail-nav">
-                                <button class="cal-nav-btn" id="btnCalPrevDay" type="button" title="上一天"${selDayNum <= 1 ? ' disabled' : ''}>‹</button>
-                                <button class="cal-nav-btn" id="btnCalToday" type="button">今天</button>
-                                <button class="cal-nav-btn" id="btnCalNextDay" type="button" title="下一天"${selDayNum >= plan.days.length ? ' disabled' : ''}>›</button>
+                            <div class="rm-legend">
+                                <span class="rm-legend-item"><i class="rm-dot cobalt"></i>当前焦点</span>
+                                <span class="rm-legend-item"><i class="rm-dot emerald"></i>已通关</span>
+                                <span class="rm-legend-item"><i class="rm-dot gold"></i>${escapeHtml(targetShortTier)}验收</span>
                             </div>
                         </div>
-                        <div class="cal-task-list">${detailTasksHtml}</div>
-                    </div>
+
+                        <div class="rm-trail-stage">
+                            <svg class="rm-trail-svg" viewBox="0 0 600 540" fill="none" preserveAspectRatio="none" aria-hidden="true">
+                                <path class="rm-trail-base" d="M 118 486 C 118 398, 466 416, 466 330 C 466 244, 134 268, 134 182 C 134 96, 466 116, 466 56" />
+                                <path class="rm-trail-active" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${activeDashOffset}" d="M 118 486 C 118 398, 466 416, 466 330 C 466 244, 134 268, 134 182 C 134 96, 466 116, 466 56" />
+                            </svg>
+                            <div class="rm-stations">${stationsHtml}</div>
+                        </div>
+
+                        <div class="rm-path-foot">
+                            <span>共 3 个训练阶段 · ${plan.days.length} 天总计 ${plan.total_tasks || 0} 题</span>
+                            <span class="rm-path-foot-stat">当前已完成 ${plan.completed_tasks || 0} / ${plan.total_tasks || 0} 题 (${pct}%)</span>
+                        </div>
+                    </section>
+
+                    <!-- 右栏：冲分进度 Hero + 今日通关任务 -->
+                    <aside class="rm-side-col" aria-label="今日通关任务">
+                        <div class="rm-hero-card">
+                            <div class="rm-hero-top">
+                                <span>冲分进度 · ${escapeHtml(plan.cf_handle || '当前账号')}</span>
+                                <span class="rm-hero-pct">Day ${todayPlanDay} / ${plan.days.length} · ${pct}%</span>
+                            </div>
+                            <div class="rm-hero-climb">
+                                <span class="rm-hero-num" style="color:${curRatingCol}">${plan.current_rating}</span>
+                                <span class="rm-hero-arrow">${RM_ICONS.arrowRight}</span>
+                                <span class="rm-hero-num" style="color:${targetRatingCol}">${targetMin}+</span>
+                                <span class="rm-hero-tier-lbl">${escapeHtml(targetTierName)}</span>
+                            </div>
+                            <div class="rm-progress-track">
+                                <div class="rm-progress-fill" style="width:${pct}%"></div>
+                            </div>
+                        </div>
+
+                        <div class="rm-mission-card">
+                            <div class="rm-mission-main">
+                                <div class="rm-mission-head">
+                                    <div>
+                                        <span class="rm-mission-eyebrow">${isSelToday ? '今日任务' : '日程任务'} · Day ${activeDayObj.day} · ${activeDateLabel}</span>
+                                        <h4 class="rm-mission-title">${escapeHtml(activeStageTitle)}</h4>
+                                    </div>
+                                    <div class="rm-day-stepper">
+                                        <button class="rm-step-btn" id="btnCalPrevDay" type="button"${selDayNum <= 1 ? ' disabled' : ''}>上一天</button>
+                                        <button class="rm-step-btn${isSelToday ? ' is-current' : ''}" id="btnCalToday" type="button">今天</button>
+                                        <button class="rm-step-btn" id="btnCalNextDay" type="button"${selDayNum >= plan.days.length ? ' disabled' : ''}>下一天</button>
+                                    </div>
+                                </div>
+                                ${cleanGoal ? `<p class="rm-mission-goal">${escapeHtml(cleanGoal)}</p>` : ''}
+                                <div class="rm-quest-list">${questsHtml}</div>
+                            </div>
+
+                            ${weaknessPillsHtml ? `
+                                <div class="rm-weakness-foot">
+                                    <span class="rm-weakness-label">薄弱项能力缺口</span>
+                                    <div class="rm-weakness-pills">${weaknessPillsHtml}</div>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </aside>
                 </div>
             `;
         }
 
         root.innerHTML = `
-            <div class="planner-card">
-                <div class="planner-head">
-                    <div>
-                        <h3 class="planner-title">冲分训练日历</h3>
-                        <p class="planner-sub">${escapeHtml(subtitleText)}</p>
+            <div class="rm-shell">
+                <div class="rm-header">
+                    <div class="rm-header-left">
+                        <h3 class="rm-title">冲分路线图</h3>
+                        <span class="rm-range-meta">${escapeHtml(rangeMetaText)}</span>
                     </div>
-                    <div class="planner-controls">
-                        <select id="plannerTierSelect" class="sleek-select">${tierOptions}</select>
-                        <select id="plannerDaysSelect" class="sleek-select">
+                    <div class="rm-controls">
+                        <select id="plannerTierSelect" class="rm-select-pill is-gold" aria-label="目标段位">${tierOptions}</select>
+                        <select id="plannerDaysSelect" class="rm-select-pill" aria-label="训练周期">
                             <option value="7"${durDays === 7 ? ' selected' : ''}>7 天</option>
                             <option value="14"${durDays === 14 ? ' selected' : ''}>14 天</option>
                         </select>
-                        ${plan ? '<button class="btn btn-glass btn-sm" id="btnSyncPlanner" type="button">同步打卡</button>' : ''}
-                        <button class="btn btn-primary btn-sm" id="btnGeneratePlanner" type="button">${plan ? '重新生成' : '生成计划'}</button>
+                        ${plan ? `<button class="rm-btn-sync" id="btnSyncPlanner" type="button">${RM_ICONS.sync}<span>同步打卡</span></button>` : ''}
+                        <button class="${plan ? 'rm-btn-regen' : 'rm-btn-start'}" id="btnGeneratePlanner" type="button">${plan ? `${RM_ICONS.refresh}<span>重新生成</span>` : '生成计划'}</button>
                     </div>
                 </div>
                 ${bodyHtml}
@@ -5359,17 +5638,29 @@
         const tierSel = $('plannerTierSelect');
         if (tierSel) tierSel.addEventListener('change', () => { state.plannerTierKey = tierSel.value; });
         const daysSel = $('plannerDaysSelect');
-        if (daysSel) daysSel.addEventListener('change', () => { state.plannerDurationDays = Number(daysSel.value) || 7; });
+        if (daysSel) daysSel.addEventListener('change', () => { state.plannerDurationDays = Number(daysSel.value) || 14; });
         const genBtn = $('btnGeneratePlanner');
         if (genBtn) genBtn.addEventListener('click', generateTrainingPlan);
+        const genEmptyBtn = $('btnGeneratePlannerEmpty');
+        if (genEmptyBtn) genEmptyBtn.addEventListener('click', generateTrainingPlan);
         const syncBtn = $('btnSyncPlanner');
         if (syncBtn) syncBtn.addEventListener('click', syncTrainingPlanProgress);
 
-        root.querySelectorAll('[data-cal-day]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                state.plannerSelectedDay = Number(btn.dataset.calDay) || 1;
+        root.querySelectorAll('[data-cal-day]').forEach((el) => {
+            const selectDay = (e) => {
+                e.stopPropagation();
+                state.plannerSelectedDay = Number(el.dataset.calDay) || 1;
                 renderPlannerPanel();
-            });
+            };
+            el.addEventListener('click', selectDay);
+            if (el.tagName !== 'BUTTON') {
+                el.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectDay(e);
+                    }
+                });
+            }
         });
         const prevBtn = $('btnCalPrevDay');
         if (prevBtn) {
@@ -5412,7 +5703,7 @@
     }
 
     async function generateTrainingPlan() {
-        const btn = $('btnGeneratePlanner');
+        const btn = $('btnGeneratePlanner') || $('btnGeneratePlannerEmpty');
         if (btn) { btn.disabled = true; btn.textContent = '规划生成中...'; }
         await ensureCloudSession();
         const handle = (($('profileHandleInput') && $('profileHandleInput').value) || (state.profileData && state.profileData.username) || (state.account && state.account.verified_handle) || state.handleInput || '').trim();
@@ -5428,7 +5719,7 @@
             if (cfProf && cfProf.profile) clientProfile = cfProf.profile;
         }
         const targetKey = ($('plannerTierSelect') && $('plannerTierSelect').value) || state.plannerTierKey || '';
-        const durDays = Number(($('plannerDaysSelect') && $('plannerDaysSelect').value) || state.plannerDurationDays || 7);
+        const durDays = Number(($('plannerDaysSelect') && $('plannerDaysSelect').value) || state.plannerDurationDays || 14);
         const res = await apiCloud('POST', '/planner/generate', {
             cf_handle: cleanHandle,
             current_rating: curRating,
@@ -5436,9 +5727,9 @@
             duration_days: durDays,
             client_profile: clientProfile,
         });
-        if (btn) { btn.disabled = false; btn.textContent = '重新生成计划'; }
+        if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }
         if (!res.ok || !res.data || !res.data.plan) {
-            showToast((res.data && res.data.detail) || '生成冲分计划失败', 'error');
+            showToast((res.data && res.data.detail) || '生成冲分路线失败', 'error');
             return;
         }
         state.trainingPlan = res.data.plan;
@@ -5446,7 +5737,7 @@
         state.plannerDurationDays = res.data.plan.duration_days;
         state.plannerSelectedDay = 1;
         renderPlannerPanel();
-        showToast(`已生成 ${res.data.plan.duration_days} 天冲分计划！`, 'success');
+        showToast(`已生成 ${res.data.plan.duration_days} 天冲分路线图！`, 'success');
     }
 
     async function syncTrainingPlanProgress() {
@@ -5462,7 +5753,7 @@
             }
         }
         const res = await apiCloud('POST', '/planner/sync', { solved_ids: solvedIds });
-        if (btn) { btn.disabled = false; btn.textContent = '同步 CF 打卡'; }
+        if (btn) { btn.disabled = false; btn.innerHTML = `${RM_ICONS.sync}<span>同步打卡</span>`; }
         if (!res.ok || !res.data || !res.data.plan) {
             showToast((res.data && res.data.detail) || '同步进度失败', 'error');
             return;
