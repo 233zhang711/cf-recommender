@@ -10,6 +10,6 @@ Group=ubuntu
 Nice=15
 IOSchedulingClass=idle
 WorkingDirectory=/opt/cf-recommender
-ExecStart=/opt/cf-recommender/current/cloud_api/.venv/bin/python3 /opt/cf-recommender/scripts/run_ml_flywheel.py --mode daily --prod-dir /opt/cf-recommender --staging-dir /opt/cf-recommender/staging_engine --env-file /opt/cf-recommender/.env --api-url http://127.0.0.1:8020 --api-url http://127.0.0.1:8021 --status-out /opt/cf-recommender/flywheel_status.json
+ExecStart=/opt/cf-recommender/cloud_api/.venv/bin/python3 /opt/cf-recommender/scripts/run_ml_flywheel.py --mode daily --prod-dir /opt/cf-recommender --staging-dir /opt/cf-recommender/staging_engine --env-file /opt/cf-recommender/.env --api-url http://127.0.0.1:8020 --api-url http://127.0.0.1:8021 --status-out /opt/cf-recommender/flywheel_status.json
 StandardOutput=journal
 StandardError=journal
