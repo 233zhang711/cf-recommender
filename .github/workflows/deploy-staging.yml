@@ -22,15 +22,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Syntax & unit test gate
         run: |
-          python3 -m py_compile cloud_api/*.py
+          python3 -m py_compile cloud_api/*.py cloud_api/routers/*.py scripts/*.py
           python3 -m unittest discover -s cloud_api/tests -v
+          node scripts/check_frontend_modules.mjs
 
       - name: Package release archive
         run: |
-          tar --exclude='cloud_api/__pycache__' --exclude='cloud_api/.venv' --exclude='cloud_api/tests' \
-            -czf /tmp/cfrec_staging.tar.gz web JS/codeforces.js cloud_api/*.py
+          tar --exclude='**/__pycache__' --exclude='*.pyc' --exclude='cloud_api/.venv' --exclude='cloud_api/tests' \
+            -czf /tmp/cfrec_staging.tar.gz web JS/codeforces.js cloud_api scripts
 
       - name: Setup SSH key
         env:

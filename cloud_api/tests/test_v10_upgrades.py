@@ -9,6 +9,8 @@ import experiments
 import fit_unrated_elo
 import observability
 import planner
+import run_ml_flywheel
+import tempfile
 import train_reranker
 
 
@@ -180,6 +182,45 @@ class TestV10Upgrades(unittest.TestCase):
         self.assertEqual(summary["buckets"]["A"]["impressions"], 2)
         self.assertEqual(summary["buckets"]["B"]["ac_7d_count"], 1)
         self.assertAlmostEqual(summary["buckets"]["B"]["median_time_to_ac_min"], 15.0)
+
+    def test_ml_flywheel_dry_run_and_reranker_fallback(self):
+        # Empty/invalid database URL should gracefully fall back without raising
+        X_on, y_on, g_on = train_reranker.load_online_impression_samples("", {}, set())
+        self.assertEqual((X_on, y_on, g_on), ([], [], []))
+
+        with tempfile.TemporaryDirectory() as td:
+            env_file = os.path.join(td, ".env")
+            with open(env_file, "w", encoding="utf-8") as fh:
+                fh.write("# comment\nDATABASE_URL='postgresql://u:p@localhost/db'\nAPP_ENV=staging\n")
+            parsed = run_ml_flywheel.load_env_file(env_file)
+            self.assertEqual(parsed["APP_ENV"], "staging")
+            self.assertEqual(parsed["DATABASE_URL"], "postgresql://u:p@localhost/db")
+
+            src_f = os.path.join(td, "src.json")
+            dst_f = os.path.join(td, "sub", "dst.json")
+            with open(src_f, "w", encoding="utf-8") as fh:
+                fh.write('{"ok":true}')
+            self.assertTrue(run_ml_flywheel.atomic_copy(src_f, dst_f))
+            self.assertTrue(os.path.exists(dst_f))
+
+            class DummyArgs:
+                mode = "weekly"
+                prod_dir = td
+                staging_dir = ""
+                env_file = ""
+                database_url = ""
+                python_bin = sys.executable
+                api_urls = ["http://127.0.0.1:8020"]
+                max_sim_users = 10
+                status_out = ""
+                dry_run = True
+
+            rep = run_ml_flywheel.run_flywheel(DummyArgs())
+            self.assertTrue(rep["ok"])
+            self.assertIn("delayed_ac_attribution", rep["stages"])
+            self.assertIn("item_cf_refresh", rep["stages"])
+            self.assertIn("elo_fitting", rep["stages"])
+            self.assertIn("rerank_training", rep["stages"])
 
 
 if __name__ == "__main__":

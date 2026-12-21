@@ -1,0 +1,15 @@
+[Unit]
+Description=cf-recommender Weekly Full ML Flywheel (Item-CF + Elo + GBDT Reranker)
+After=network-online.target cf-cloud-api.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+Nice=15
+IOSchedulingClass=idle
+WorkingDirectory=/opt/cf-recommender
+ExecStart=/opt/cf-recommender/current/cloud_api/.venv/bin/python3 /opt/cf-recommender/scripts/run_ml_flywheel.py --mode weekly --prod-dir /opt/cf-recommender --staging-dir /opt/cf-recommender/staging_engine --env-file /opt/cf-recommender/.env --api-url http://127.0.0.1:8020 --api-url http://127.0.0.1:8021 --max-sim-users 60 --status-out /opt/cf-recommender/flywheel_status.json
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run cf-recommender Weekly Full ML Flywheel every Sunday at 03:30
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=cf-ml-flywheel-weekly.service
+
+[Install]
+WantedBy=timers.target

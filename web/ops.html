@@ -634,6 +634,7 @@
                     <div class="kv-item"><span class="kv-k">Singleflight 合并 / CF 报错</span><span class="kv-v mono" id="kvSf">--</span></div>
                     <div class="kv-item"><span class="kv-k">召回通道 (Bitmask / CF / 兜底)</span><span class="kv-v mono" id="kvChannels">--</span></div>
                     <div class="kv-item"><span class="kv-k">实时分桶调用 (A 组 / B 组)</span><span class="kv-v mono" id="kvAbCalls">--</span></div>
+                    <div class="kv-item" style="grid-column:span 2"><span class="kv-k">ML 数据飞轮最近运行</span><span class="kv-v mono" id="kvFlywheel">--</span></div>
                 </div>
                 <div class="spark-wrap">
                     <div class="spark-head">
@@ -872,8 +873,8 @@
             $('depPyMeta').textContent = `运行时长 ${fmtUptime(py.uptime_sec)} · RSS ${host.python_rss_mb || 0} MB`;
 
             setPill($('depPgPill'), dep.pg_ok ? 'ok' : 'crit', dep.pg_ok ? 'ONLINE' : 'DOWN');
-            const poolUsed = pool.pool_available != null && pool.pool_size != null
-                ? `${Math.max(0, pool.pool_size - pool.pool_available)}/${pool.pool_size} 活跃`
+            const poolUsed = pool.idle != null && pool.max_size != null
+                ? `空闲 ${pool.idle} / 上限 ${pool.max_size}`
                 : (pool.pool_size != null ? `池大小 ${pool.pool_size}` : '连接池正常');
             $('depPgMeta').textContent = dep.pg_ok ? `${poolUsed} · 等待 ${pool.requests_waiting || 0}` : 'SELECT 1 探活失败';
 
@@ -944,6 +945,14 @@
                 setPill($('rerankBadge'), 'crit', 'C++ 引擎离线');
                 $('kpiCppRss').textContent = 'OFFLINE';
                 $('kpiCppP99').textContent = '--';
+            }
+
+            const fw = data.flywheel;
+            if (fw && fw.finished_at) {
+                const when = new Date(Number(fw.finished_at) * 1000).toLocaleString('zh-CN', { hour12: false });
+                $('kvFlywheel').textContent = `${fw.ok ? '✓ 成功' : '✕ 异常'} · ${fw.mode || 'daily'} · ${when} (${fw.elapsed_sec ?? 0}s)`;
+            } else {
+                $('kvFlywheel').textContent = '等待首次定时飞轮触发（每日 04:15 / 每周日 03:30）';
             }
 
             const cppStats = renderSparkline($('sparkCppP99'), ts.map((p) => Number(p.cpp_p99_us)), '#60a5fa', 'µs', 0);

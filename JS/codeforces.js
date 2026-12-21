@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      6.5.1
-// @description  原生融入 Codeforces 的快捷推题助手（与网页版实时云端同步题单、补题本、队友名单与模拟赛房间）
+// @version      7.0.0
+// @description  原生融入 Codeforces 的智能推题助手（GBDT 在线精排、提交错因诊断、题目页一键云端补题本同步、团队模拟赛房间）
 // @author       cf-recommender
 // @updateURL    http://122.51.68.31/codeforces.user.js
 // @downloadURL  http://122.51.68.31/codeforces.user.js
@@ -17,6 +17,7 @@
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      codeforces.com
+// @connect      *
 // ==/UserScript==
 
 (function () {
@@ -65,7 +66,7 @@
             }
         });
 
-        try { window.__cfrecTampermonkeyBridge = { version: '6.5.0' }; } catch (_) {}
+        try { window.__cfrecTampermonkeyBridge = { version: '7.0.0' }; } catch (_) {}
         syncInitialBridge();
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', syncInitialBridge, { once: true });
@@ -2495,7 +2496,80 @@
             tags: entry.tag,
             note: ''
         });
+        reportPluginExperimentEvent('bookmark', pid);
         showToast(res.ok ? `★ 已云端收藏 ${pid} 到补题本` : `已本地收藏 ${pid}（云端稍后同步）`, 'success');
+    }
+
+    let lastPluginRecMeta = { request_id: '', experiment_id: 'rec_v3_gbdt_dyn_irt', bucket: 'B' };
+    let lastPluginAttributedTs = 0;
+
+    function reportPluginExperimentImpressions(meta, username, items) {
+        if (!meta || !meta.request_id || !Array.isArray(items) || !items.length) return;
+        requestCloudApi('POST', '/api/v1/experiments/impressions', {
+            request_id: meta.request_id,
+            experiment_id: meta.experiment_id || 'rec_v3_gbdt_dyn_irt',
+            bucket: meta.bucket || 'B',
+            cf_handle: username || getActivePersonalHandle() || '',
+            items: items.slice(0, 20).map((it) => ({
+                id: String(it.id || ''),
+                rating: Number(it.rating) || 0,
+                solve_prob: Number(it.solve_prob) || 0.5,
+            })),
+        }, Boolean(getCloudToken())).catch(() => {});
+    }
+
+    function reportPluginExperimentEvent(eventType, problemId) {
+        if (!problemId) return;
+        requestCloudApi('POST', '/api/v1/experiments/event', {
+            event_type: eventType,
+            problem_id: String(problemId),
+            request_id: (lastPluginRecMeta && lastPluginRecMeta.request_id) || '',
+            cf_handle: getActivePersonalHandle() || '',
+        }, Boolean(getCloudToken())).catch(() => {});
+    }
+
+    function maybePluginAttributeDelayedAc(handle, solvedTimestamps) {
+        const clean = String(handle || '').trim();
+        if (!clean || !solvedTimestamps || !Object.keys(solvedTimestamps).length) return;
+        const now = Date.now();
+        if (now - lastPluginAttributedTs < 10 * 60 * 1000) return;
+        lastPluginAttributedTs = now;
+        requestCloudApi('POST', '/api/v1/experiments/attribute', {
+            cf_handle: clean,
+            solved_timestamps: solvedTimestamps,
+        }, Boolean(getCloudToken())).catch(() => {});
+    }
+
+    function formatMistakeBadge(dominantErr) {
+        if (dominantErr === 'tle') return '<span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:#fef3c7;color:#b45309;margin-left:5px;" title="该专题主要失分为 TLE/MLE：建议关注算法复杂度与常数优化">⏱ 易卡常 TLE</span>';
+        if (dominantErr === 'early_wa') return '<span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:#fee2e2;color:#b91c1c;margin-left:5px;" title="该专题主要在前 3 个测点 WA/RE：建议着重检查边界、特判与初始化">⚠️ 边界 Early WA</span>';
+        if (dominantErr === 'late_wa') return '<span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:#ede9fe;color:#6d28d9;margin-left:5px;" title="该专题常在深层测点 WA：建议加强对拍与贪心/结论反例构造">🔍 反例 Late WA</span>';
+        return '';
+    }
+
+    function extractCurrentProblemMeta(pid) {
+        let title = pid;
+        const titleEl = document.querySelector('.problem-statement .header .title');
+        if (titleEl && titleEl.textContent) {
+            title = titleEl.textContent.replace(/^[A-Z0-9]+\.\s*/i, '').trim() || pid;
+        }
+        let rating = 0;
+        const ratingEl = document.querySelector('span[title="Difficulty"]');
+        if (ratingEl && ratingEl.textContent) {
+            const m = ratingEl.textContent.match(/\d+/);
+            if (m) rating = parseInt(m[0], 10) || 0;
+        }
+        const tags = Array.from(document.querySelectorAll('.tag-box'))
+            .map((el) => (el.textContent || '').trim())
+            .filter((t) => t && !/^\*\d+$/.test(t));
+        return {
+            id: pid,
+            title,
+            url: window.location.href.split('#')[0],
+            rating,
+            solved: 0,
+            tag: tags,
+        };
     }
 
     async function saveBookmarkNote(pid, noteText) {
@@ -3328,12 +3402,13 @@
                         }
                         const nowSec = Math.floor(Date.now() / 1000);
                         const recentWindowSec = 30 * 24 * 3600;
-                        const halfLifeDays = 180.0;
+                        // 与 v10.0 C++ 后端一致：90 天半衰期动态衰减 + 1A 速度质量加权 + 提交错因（TLE / Early WA / Late WA）统计
+                        const halfLifeDays = 90.0;
                         const minWeight = 0.25;
                         const calcWeight = (ts) => {
                             if (!ts || ts <= 0) return 0.7;
                             const ageDays = Math.max(0, (nowSec - ts) / 86400);
-                            return Math.round(Math.max(minWeight, Math.exp(-Math.LN2 * ageDays / halfLifeDays)) * 1000) / 1000;
+                            return Math.max(minWeight, Math.exp(-Math.LN2 * ageDays / halfLifeDays));
                         };
 
                         const solvedIds = new Set();
@@ -3341,14 +3416,15 @@
                         const participatedContests = new Set();
                         const solvedExactTitles = new Set();
                         const solvedBaseMax = {};
+                        const solvedTimestamps = {};
                         const recentSolvedIds = [];
                         const solvedTagCounts = {};
-                        const attemptedTagCounts = {};
-                        const failedOnlyTagCounts = {};
+                        const attemptedTagSets = {};
+                        const failedOnlyTagSets = {};
                         const recentTagCounts = {};
                         const tagSolvedObs = {};
                         const tagFailedObs = {};
-                        const attemptedMap = new Map();
+                        const probAgg = new Map();
 
                         for (const sub of data.result) {
                             const prob = sub && sub.problem;
@@ -3357,61 +3433,160 @@
                             const rating = Number(prob.rating) || 0;
                             const tags = Array.isArray(prob.tags) ? prob.tags : [];
                             const ctime = Number(sub.creationTimeSeconds) || 0;
-                            const weight = calcWeight(ctime);
-                            const isRecent = ctime > 0 && (nowSec - ctime) <= recentWindowSec;
-
+                            const relSec = Number(sub.relativeTimeSeconds);
                             const ptype = sub.author && sub.author.participantType;
-                            if (ptype === 'CONTESTANT' || ptype === 'VIRTUAL' || ptype === 'OUT_OF_COMPETITION') {
+                            const isContestSub = ptype === 'CONTESTANT' || ptype === 'VIRTUAL' || ptype === 'OUT_OF_COMPETITION';
+                            if (isContestSub) {
                                 participatedContests.add(Number(prob.contestId));
                             }
 
-                            attemptedIds.add(pid);
-                            if (!attemptedMap.has(pid)) {
-                                attemptedMap.set(pid, { rating, weight, tags });
+                            let agg = probAgg.get(pid);
+                            if (!agg) {
+                                agg = {
+                                    rating,
+                                    name: prob.name || '',
+                                    tags,
+                                    solved: false,
+                                    latestTs: ctime,
+                                    firstAcTs: 0,
+                                    inContestAc: false,
+                                    bestContestRelSec: -1,
+                                    waTotal: 0,
+                                    tleCount: 0,
+                                    earlyWaCount: 0,
+                                    lateWaCount: 0,
+                                    maxPassedTests: 0,
+                                    nonAcTimes: []
+                                };
+                                probAgg.set(pid, agg);
+                            } else {
+                                if (rating > agg.rating) agg.rating = rating;
+                                if (ctime > agg.latestTs) agg.latestTs = ctime;
                             }
 
-                            if (sub.verdict === 'OK' && !solvedIds.has(pid)) {
+                            if (sub.verdict === 'OK') {
+                                if (!agg.solved) {
+                                    agg.solved = true;
+                                    if (recentSolvedIds.length < 15) recentSolvedIds.push(pid);
+                                }
+                                if (ctime > 0 && (agg.firstAcTs === 0 || ctime < agg.firstAcTs)) {
+                                    agg.firstAcTs = ctime;
+                                }
+                                if (isContestSub) {
+                                    agg.inContestAc = true;
+                                    if (Number.isFinite(relSec) && relSec >= 0 && relSec < 100000000 &&
+                                        (agg.bestContestRelSec < 0 || relSec < agg.bestContestRelSec)) {
+                                        agg.bestContestRelSec = relSec;
+                                    }
+                                }
+                            } else if (sub.verdict && sub.verdict !== 'COMPILATION_ERROR') {
+                                agg.waTotal += 1;
+                                const ptc = Number(sub.passedTestCount) || 0;
+                                if (ptc > agg.maxPassedTests) agg.maxPassedTests = ptc;
+                                if (sub.verdict === 'TIME_LIMIT_EXCEEDED' || sub.verdict === 'MEMORY_LIMIT_EXCEEDED') {
+                                    agg.tleCount += 1;
+                                } else if (sub.verdict === 'WRONG_ANSWER' || sub.verdict === 'RUNTIME_ERROR') {
+                                    if (ptc <= 3) agg.earlyWaCount += 1;
+                                    else agg.lateWaCount += 1;
+                                }
+                                if (ctime > 0 && agg.nonAcTimes.length < 20) agg.nonAcTimes.push(ctime);
+                            }
+                        }
+
+                        let firstAcCount = 0;
+                        let totalSolvedForQuality = 0;
+                        let totalWaBeforeAc = 0;
+                        let totalTleCount = 0;
+                        let totalEarlyWaCount = 0;
+                        let totalLateWaCount = 0;
+                        const tagTleCounts = {};
+                        const tagEarlyWaCounts = {};
+                        const tagLateWaCounts = {};
+                        const attemptedProblemVerdicts = {};
+
+                        for (const [pid, agg] of probAgg.entries()) {
+                            totalTleCount += agg.tleCount;
+                            totalEarlyWaCount += agg.earlyWaCount;
+                            totalLateWaCount += agg.lateWaCount;
+                            for (const t of agg.tags) {
+                                if (agg.tleCount > 0) tagTleCounts[t] = (tagTleCounts[t] || 0) + agg.tleCount;
+                                if (agg.earlyWaCount > 0) tagEarlyWaCounts[t] = (tagEarlyWaCounts[t] || 0) + agg.earlyWaCount;
+                                if (agg.lateWaCount > 0) tagLateWaCounts[t] = (tagLateWaCounts[t] || 0) + agg.lateWaCount;
+                            }
+                            if (!agg.solved && agg.waTotal > 0) {
+                                attemptedProblemVerdicts[pid] = {
+                                    attempts: agg.waTotal,
+                                    max_passed_tests: agg.maxPassedTests,
+                                    has_tle: agg.tleCount > 0,
+                                    has_early_wa: agg.earlyWaCount > 0,
+                                    has_late_wa: agg.lateWaCount > 0
+                                };
+                            }
+                            if (agg.solved) {
                                 solvedIds.add(pid);
-                                if (prob.name) {
-                                    const exactT = normalizeExactTitleJs(prob.name);
+                                if (agg.firstAcTs > 0) solvedTimestamps[pid.toUpperCase()] = agg.firstAcTs;
+                                if (agg.name) {
+                                    const exactT = normalizeExactTitleJs(agg.name);
                                     if (exactT) solvedExactTitles.add(exactT);
-                                    const baseT = normalizeBaseTitleJs(prob.name);
-                                    if (baseT) {
-                                        if (!(baseT in solvedBaseMax) || rating > solvedBaseMax[baseT]) {
-                                            solvedBaseMax[baseT] = rating;
-                                        }
+                                    const baseT = normalizeBaseTitleJs(agg.name);
+                                    if (baseT && (!(baseT in solvedBaseMax) || agg.rating > solvedBaseMax[baseT])) {
+                                        solvedBaseMax[baseT] = agg.rating;
                                     }
                                 }
-                                if (recentSolvedIds.length < 15) {
-                                    recentSolvedIds.push(pid);
+                                let waBefore = 0;
+                                if (agg.firstAcTs > 0 && agg.nonAcTimes.length) {
+                                    for (const ts of agg.nonAcTimes) {
+                                        if (ts <= agg.firstAcTs) waBefore += 1;
+                                    }
+                                } else {
+                                    waBefore = agg.waTotal;
                                 }
-                                for (const t of tags) {
+                                totalSolvedForQuality += 1;
+                                totalWaBeforeAc += waBefore;
+                                if (waBefore === 0) firstAcCount += 1;
+
+                                let qMult = 1.0;
+                                if (waBefore === 0) qMult = 1.12;
+                                else if (waBefore >= 5) qMult = 0.62;
+                                else if (waBefore >= 3) qMult = 0.80;
+                                if (agg.inContestAc && agg.bestContestRelSec >= 0) {
+                                    if (agg.bestContestRelSec <= 1500) qMult *= 1.14;
+                                    else if (agg.bestContestRelSec <= 3600) qMult *= 1.07;
+                                }
+                                const refTs = agg.firstAcTs > 0 ? agg.firstAcTs : agg.latestTs;
+                                const w = Math.round(Math.min(1.5, Math.max(0.15, calcWeight(refTs) * qMult)) * 1000) / 1000;
+                                const isRecent = refTs > 0 && (nowSec - refTs) <= recentWindowSec;
+                                for (const t of agg.tags) {
                                     solvedTagCounts[t] = (solvedTagCounts[t] || 0) + 1;
-                                    if (rating > 0) {
+                                    if (!attemptedTagSets[t]) attemptedTagSets[t] = new Set();
+                                    attemptedTagSets[t].add(pid);
+                                    if (isRecent) recentTagCounts[t] = (recentTagCounts[t] || 0) + 1;
+                                    if (agg.rating > 0) {
                                         if (!tagSolvedObs[t]) tagSolvedObs[t] = [];
-                                        tagSolvedObs[t].push([rating, weight]);
+                                        tagSolvedObs[t].push([agg.rating, w]);
                                     }
-                                    if (isRecent) {
-                                        recentTagCounts[t] = (recentTagCounts[t] || 0) + 1;
+                                }
+                            } else {
+                                attemptedIds.add(pid);
+                                const struggleMult = Math.min(1.35, 1.0 + 0.12 * Math.max(0, agg.waTotal - 1));
+                                const w = Math.round(Math.min(1.45, Math.max(0.2, calcWeight(agg.latestTs) * struggleMult)) * 1000) / 1000;
+                                for (const t of agg.tags) {
+                                    if (!attemptedTagSets[t]) attemptedTagSets[t] = new Set();
+                                    attemptedTagSets[t].add(pid);
+                                    if (!failedOnlyTagSets[t]) failedOnlyTagSets[t] = new Set();
+                                    failedOnlyTagSets[t].add(pid);
+                                    if (agg.rating > 0) {
+                                        if (!tagFailedObs[t]) tagFailedObs[t] = [];
+                                        tagFailedObs[t].push([agg.rating, w]);
                                     }
                                 }
                             }
                         }
 
-                        for (const [pid, meta] of attemptedMap.entries()) {
-                            for (const t of meta.tags) {
-                                attemptedTagCounts[t] = (attemptedTagCounts[t] || 0) + 1;
-                            }
-                            if (!solvedIds.has(pid)) {
-                                for (const t of meta.tags) {
-                                    failedOnlyTagCounts[t] = (failedOnlyTagCounts[t] || 0) + 1;
-                                    if (meta.rating > 0) {
-                                        if (!tagFailedObs[t]) tagFailedObs[t] = [];
-                                        tagFailedObs[t].push([meta.rating, meta.weight]);
-                                    }
-                                }
-                            }
-                        }
+                        const attemptedTagCounts = {};
+                        for (const [t, s] of Object.entries(attemptedTagSets)) attemptedTagCounts[t] = s.size;
+                        const failedOnlyTagCounts = {};
+                        for (const [t, s] of Object.entries(failedOnlyTagSets)) failedOnlyTagCounts[t] = s.size;
 
                         const profile = {
                             handle: clean,
@@ -3426,16 +3601,27 @@
                             failed_only_tag_counts: failedOnlyTagCounts,
                             recent_tag_counts: recentTagCounts,
                             tag_solved_obs: tagSolvedObs,
-                            tag_failed_obs: tagFailedObs
+                            tag_failed_obs: tagFailedObs,
+                            first_ac_count: firstAcCount,
+                            total_solved_for_quality: totalSolvedForQuality,
+                            total_wa_before_ac: totalWaBeforeAc,
+                            total_tle_count: totalTleCount,
+                            total_early_wa_count: totalEarlyWaCount,
+                            total_late_wa_count: totalLateWaCount,
+                            tag_tle_counts: tagTleCounts,
+                            tag_early_wa_counts: tagEarlyWaCounts,
+                            tag_late_wa_counts: tagLateWaCounts,
+                            attempted_problem_verdicts: attemptedProblemVerdicts
                         };
                         clientProfileCache.set(key, { ts: Date.now(), profile });
 
-                        // 若是当前个人账号，同步更新本地 AC / 尝试状态集合
+                        // 若是当前个人账号，同步更新本地 AC / 尝试状态集合并静默触发 7 日延迟 AC 归因
                         const activeHandle = getActivePersonalHandle();
                         if (activeHandle && activeHandle.toLowerCase() === key) {
                             state.userSolvedSet = solvedIds;
                             state.userAttemptedSet = attemptedIds;
                             state.lastStatusSyncTs = Date.now();
+                            maybePluginAttributeDelayedAc(clean, solvedTimestamps);
                         }
                         resolve(profile);
                     } catch (_) {
@@ -3544,7 +3730,9 @@
             exclude_special: true,
             exclude_interactive: Boolean(prefs.excludeInteractive),
             min_contest_id: prefs.recentOnly ? RECENT_CONTEST_ID_THRESHOLD : 0,
-            exclude_ids: Array.from(excludeSet)
+            exclude_ids: Array.from(excludeSet),
+            bookmarked_ids: (state.bookmarks || []).map((b) => String(b.id || '')).filter(Boolean).slice(0, 120),
+            skipped_ids: (state.skippedIds || []).slice(0, 200)
         };
         if (reqMode === 'team') {
             payload.handles = teamHandlesPayload;
@@ -3646,6 +3834,14 @@
             const identityKey = reqMode === 'team' ? 'team' : getPersonalIdentityKey();
             saveModeCache(reqMode, res.data, reqCtx.rating, identityKey);
             recordRecentShown(reqMode, res.data.feedList || []);
+            if (reqMode === 'personal' && res.data && res.data.request_id) {
+                lastPluginRecMeta = {
+                    request_id: String(res.data.request_id || ''),
+                    experiment_id: String(res.data.experiment_id || 'rec_v3_gbdt_dyn_irt'),
+                    bucket: String(res.data.experiment_bucket || 'B'),
+                };
+                reportPluginExperimentImpressions(lastPluginRecMeta, reqCtx.effectiveUsername, res.data.feedList || []);
+            }
             const who = reqMode === 'team'
                 ? reqCtx.teamStatusSummary
                 : (reqMode === 'upsolve'
@@ -4058,6 +4254,7 @@
                     <span class="cfrec-sb-badge team">${escapeHtml(pid)}</span>
                 </div>
                 <div class="cfrec-sb-actions">
+                    <button id="cfrecCurBmBtn" class="cfrec-icon-btn" title="一键同步当前题到云端补题本">${isBookmarked(pid) ? ICONS.starFilled : ICONS.star}</button>
                     <button id="cfrecSimRefresh" class="cfrec-icon-btn" title="刷新相似题">${ICONS.refresh}</button>
                 </div>
             </div>
@@ -4070,6 +4267,16 @@
             sidebar.insertBefore(similarSidebarEl, sidebar.firstChild);
         }
 
+        const curBmBtn = similarSidebarEl.querySelector('#cfrecCurBmBtn');
+        if (curBmBtn) {
+            curBmBtn.addEventListener('click', async (e) => {
+                e.preventDefault();
+                await toggleBookmarkProblem(extractCurrentProblemMeta(pid));
+                curBmBtn.innerHTML = isBookmarked(pid) ? ICONS.starFilled : ICONS.star;
+                curBmBtn.title = isBookmarked(pid) ? '已在云端补题本（点击移出）' : '一键同步当前题到云端补题本';
+            });
+        }
+
         similarSidebarEl.querySelector('#cfrecSimRefresh').addEventListener('click', (e) => {
             e.preventDefault();
             fetchSimilarProblemsForCurrentPage(true);
@@ -4078,6 +4285,13 @@
 
     function renderSimilarSidebar() {
         if (!similarSidebarEl) return;
+        const curBmBtn = similarSidebarEl.querySelector('#cfrecCurBmBtn');
+        if (curBmBtn && state.similarProblemId) {
+            const bm = isBookmarked(state.similarProblemId);
+            curBmBtn.innerHTML = bm ? ICONS.starFilled : ICONS.star;
+            curBmBtn.style.color = bm ? '#d97706' : '';
+            curBmBtn.title = bm ? '已在云端补题本（点击移出）' : '一键同步当前题到云端补题本';
+        }
         const listEl = similarSidebarEl.querySelector('#cfrecSimList');
         const refreshBtn = similarSidebarEl.querySelector('#cfrecSimRefresh');
         if (refreshBtn) {
@@ -5109,10 +5323,11 @@
             const preHint = t.struggled && Array.isArray(t.prereqs) && t.prereqs.length > 0
                 ? `前置建议: ${t.prereqs.slice(0, 2).join(', ')}`
                 : `已 AC ${t.solved} 题`;
+            const errBadge = formatMistakeBadge(t.dominant_error);
             return `
                 <div class="cfrec-tag-bar-item ${t.struggled ? 'struggled' : ''}" data-diag-tag="${escapeHtml(t.tag)}" title="点击立即生成 ${escapeHtml(t.tag)} 专项补强题单">
                     <div class="cfrec-tag-bar-top">
-                        <span class="cfrec-tag-bar-name">${escapeHtml(t.tag)}${t.struggled ? ' <span class="cfrec-struggle-badge">卡壳</span>' : ''}</span>
+                        <span class="cfrec-tag-bar-name">${escapeHtml(t.tag)}${t.struggled ? ' <span class="cfrec-struggle-badge">卡壳</span>' : ''}${errBadge}</span>
                         <span class="cfrec-tag-bar-score" style="color:${barColor};">${t.theta} (${deltaStr})</span>
                     </div>
                     <div class="cfrec-tag-bar-track">
@@ -5126,11 +5341,17 @@
             `;
         }).join('');
 
+        const errDiag = diag.error_diagnostics || {};
+        const totalErrs = (Number(errDiag.tle) || 0) + (Number(errDiag.early_wa) || 0) + (Number(errDiag.late_wa) || 0);
+        const errSummaryChip = totalErrs > 0
+            ? `<span style="margin-left:8px;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#334155;font-size:11px;">错因分布：TLE ${errDiag.tle || 0} · 边界WA ${errDiag.early_wa || 0} · 反例WA ${errDiag.late_wa || 0}</span>`
+            : '';
+
         drawer.innerHTML = `
             <div class="cfrec-prof-header">
-                <div class="cfrec-prof-title">${ICONS.radar}<span>${escapeHtml(diag.username || handle)} · 分 Tag MAP-IRT 能力诊断</span></div>
+                <div class="cfrec-prof-title">${ICONS.radar}<span>${escapeHtml(diag.username || handle)} · 分 Tag MAP-IRT 能力与错因诊断</span></div>
                 <div class="cfrec-prof-summary">
-                    全局 Rating <strong>${diag.rating}</strong> · 累计 AC <strong>${diag.total_solved}</strong> 题 · 参赛 <strong>${diag.participated_contests}</strong> 场
+                    全局 Rating <strong>${diag.rating}</strong> · 累计 AC <strong>${diag.total_solved}</strong> 题 · 参赛 <strong>${diag.participated_contests}</strong> 场${errSummaryChip}
                     <button type="button" id="cfrecRefreshDiagBtn" class="cfrec-ghost-btn" style="margin-left:8px;padding:3px 8px;font-size:11px;">重新计算</button>
                 </div>
             </div>
@@ -5399,8 +5620,17 @@
                 if (e.target.closest('a, button, input, textarea, select, .cfrec-card-actions')) return;
                 const sel = window.getSelection ? window.getSelection().toString() : '';
                 if (sel) return;
+                const pidEl = card.querySelector('.cfrec-pid-badge');
+                if (state.mode === 'personal' && pidEl) reportPluginExperimentEvent('click', pidEl.textContent.trim());
                 const u = card.getAttribute('data-card-url');
                 if (u) window.open(u, '_blank', 'noopener,noreferrer');
+            });
+        });
+        gridEl.querySelectorAll('.cfrec-card-title, .cfrec-solve-btn').forEach((link) => {
+            link.addEventListener('click', () => {
+                const card = link.closest('.cfrec-card');
+                const pidEl = card && card.querySelector('.cfrec-pid-badge');
+                if (state.mode === 'personal' && pidEl) reportPluginExperimentEvent('click', pidEl.textContent.trim());
             });
         });
 

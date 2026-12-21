@@ -28,6 +28,19 @@ def health():
     }
 
 
+FLYWHEEL_STATUS_PATH = os.getenv("FLYWHEEL_STATUS_PATH", "/opt/cf-recommender/flywheel_status.json")
+
+
+def _read_flywheel_status() -> Optional[Dict[str, Any]]:
+    try:
+        if FLYWHEEL_STATUS_PATH and os.path.exists(FLYWHEEL_STATUS_PATH):
+            with open(FLYWHEEL_STATUS_PATH, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+    except Exception:
+        pass
+    return None
+
+
 @router.get("/api/v1/metrics")
 def get_system_metrics():
     py_snap = metrics_collector.snapshot_python()
@@ -82,6 +95,7 @@ def get_system_metrics():
         "python_api": py_snap,
         "cpp_engine": cpp_snap,
         "db_pool": db_stats,
+        "flywheel": _read_flywheel_status(),
         "timeseries": metrics_collector.snapshot_timeseries(),
         "recent_errors": metrics_collector.snapshot_recent_errors(30),
     }

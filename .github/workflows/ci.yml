@@ -1,0 +1,80 @@
+name: CI Quality Gate (Python + Frontend + C++)
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+      - staging
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-and-frontend:
+    name: Python & Frontend Modules CI
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python syntax & unit tests
+        run: |
+          python3 -m py_compile cloud_api/*.py cloud_api/routers/*.py scripts/*.py
+          python3 -m unittest discover -s cloud_api/tests -v
+
+      - name: ML data flywheel dry-run check
+        run: |
+          python3 scripts/run_ml_flywheel.py --mode daily --prod-dir . --dry-run
+          python3 scripts/run_ml_flywheel.py --mode weekly --prod-dir . --dry-run
+
+      - name: Frontend ES modules, CSS, ops console & userscript check
+        run: |
+          node scripts/check_frontend_modules.mjs
+
+      - name: Shell script syntax check
+        run: |
+          for f in deploy/*.sh; do
+            echo "Checking $f"
+            bash -n "$f"
+          done
+
+  cpp-engine-tests:
+    name: C++ Engine Bazel Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies & Bazelisk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev build-essential curl
+          if ! command -v bazel >/dev/null 2>&1; then
+            curl -fsSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /tmp/bazel
+            chmod +x /tmp/bazel
+            sudo mv /tmp/bazel /usr/local/bin/bazel
+          fi
+
+      - name: Cache Bazel repository & build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel
+            ~/.cache/bazelisk
+          key: bazel-${{ runner.os }}-${{ hashFiles('WORKSPACE', 'brpc_workspace.bzl', '.bazelrc', 'BUILD.bazel') }}
+          restore-keys: |
+            bazel-${{ runner.os }}-
+
+      - name: Run C++ Bazel unit tests
+        run: |
+          USE_BAZEL_VERSION=5.4.0 bazel test -c opt //tests/cpp:engine_test --test_output=errors

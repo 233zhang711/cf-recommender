@@ -1,0 +1,11 @@
+[Unit]
+Description=Run cf-recommender Daily ML Data Flywheel at 04:15
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=cf-ml-flywheel-daily.service
+
+[Install]
+WantedBy=timers.target
