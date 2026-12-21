@@ -5,23 +5,23 @@ import math
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 TARGET_TIERS: List[Dict[str, Any]] = [
-    {"key": "pupil", "name": "绿名 (Pupil)", "min_rating": 1200, "target_rating": 1250},
-    {"key": "specialist", "name": "青名 (Specialist)", "min_rating": 1400, "target_rating": 1450},
-    {"key": "expert", "name": "蓝名 (Expert)", "min_rating": 1600, "target_rating": 1650},
-    {"key": "cm", "name": "紫名 (Candidate Master)", "min_rating": 1900, "target_rating": 1920},
-    {"key": "master", "name": "黄名 (Master)", "min_rating": 2100, "target_rating": 2120},
-    {"key": "im", "name": "橙名 (Intl Master)", "min_rating": 2300, "target_rating": 2320},
-    {"key": "gm", "name": "红名 (Grandmaster)", "min_rating": 2400, "target_rating": 2450},
+    {"key": "pupil", "bench_key": "PP", "name": "绿名 (Pupil)", "min_rating": 1200, "target_rating": 1250},
+    {"key": "specialist", "bench_key": "SP", "name": "青名 (Specialist)", "min_rating": 1400, "target_rating": 1450},
+    {"key": "expert", "bench_key": "EX", "name": "蓝名 (Expert)", "min_rating": 1600, "target_rating": 1650},
+    {"key": "cm", "bench_key": "CM", "name": "紫名 (Candidate Master)", "min_rating": 1900, "target_rating": 1920},
+    {"key": "master", "bench_key": "MS", "name": "黄名 (Master)", "min_rating": 2100, "target_rating": 2120},
+    {"key": "im", "bench_key": "IM", "name": "橙名 (Intl Master)", "min_rating": 2300, "target_rating": 2320},
+    {"key": "gm", "bench_key": "GM", "name": "红名 (Grandmaster)", "min_rating": 2400, "target_rating": 2450},
 ]
 
-# CF 竞赛高频核心专题及其 ROI 权重（依据 Div.1/Div.2 近年出题频率）
+# CF 竞赛高频核心专题及其 ROI 权重（与能力诊断 6 维雷达口径一致）
 PLANNER_AXES: List[Dict[str, Any]] = [
-    {"tag": "dp", "zh": "动态规划", "bench_key": "dp", "freq_weight": 1.30, "prereqs": ["greedy", "math"]},
-    {"tag": "greedy", "zh": "贪心与构造", "bench_key": "__axis_greedy__", "freq_weight": 1.25, "prereqs": ["sortings", "implementation"]},
-    {"tag": "graphs", "zh": "图论与树", "bench_key": "__axis_graphs__", "freq_weight": 1.20, "prereqs": ["dfs and similar", "trees"]},
-    {"tag": "data structures", "zh": "数据结构", "bench_key": "data structures", "freq_weight": 1.18, "prereqs": ["binary search", "sortings"]},
-    {"tag": "math", "zh": "数学与数论", "bench_key": "math", "freq_weight": 1.15, "prereqs": ["number theory", "combinatorics"]},
-    {"tag": "binary search", "zh": "二分与双指针", "bench_key": "binary search", "freq_weight": 1.10, "prereqs": ["two pointers", "sortings"]},
+    {"tag": "dp", "alt_tag": None, "zh": "动态规划", "bench_key": "dp", "freq_weight": 1.22, "prereqs": ["greedy", "math"]},
+    {"tag": "greedy", "alt_tag": "constructive algorithms", "zh": "贪心与构造", "bench_key": "__axis_greedy__", "freq_weight": 1.18, "prereqs": ["sortings", "implementation"]},
+    {"tag": "graphs", "alt_tag": "trees", "zh": "图论与树", "bench_key": "__axis_graphs__", "freq_weight": 1.16, "prereqs": ["dfs and similar", "trees"]},
+    {"tag": "data structures", "alt_tag": None, "zh": "数据结构", "bench_key": "data structures", "freq_weight": 1.15, "prereqs": ["binary search", "sortings"]},
+    {"tag": "math", "alt_tag": "number theory", "zh": "数学与数论", "bench_key": "math", "freq_weight": 1.12, "prereqs": ["number theory", "combinatorics"]},
+    {"tag": "binary search", "alt_tag": None, "zh": "二分与双指针", "bench_key": "binary search", "freq_weight": 1.08, "prereqs": ["two pointers", "sortings"]},
 ]
 
 TAG_ZH: Dict[str, str] = {
@@ -67,7 +67,7 @@ def analyze_roi_weaknesses(
 ) -> Dict[str, Any]:
     """
     结合目标段位真实基准（tier_benchmarks）与选手动态 6 维 IRT 能力值，
-    按「距目标段位中位差距 × 竞赛出题频率 × 卡壳/动量因子」计算每个专题的冲分 ROI。
+    按「距目标段位中位差距 + 相对个人短板落差 × 竞赛出题频率 × 卡壳/动量因子」精准锁定冲分 ROI 最高的 2 个弱项。
     """
     tag_map: Dict[str, Dict[str, Any]] = {}
     for item in profile_tags or []:
@@ -76,46 +76,69 @@ def analyze_roi_weaknesses(
 
     target_r = int(target_tier["target_rating"])
     bench = tier_bench_map or {}
-    axis_reports: List[Dict[str, Any]] = []
+    raw_axes: List[Dict[str, Any]] = []
 
     for ax in PLANNER_AXES:
         t = ax["tag"]
+        alt_t = ax.get("alt_tag")
         info = tag_map.get(t, {})
-        theta = int(info.get("theta") or max(800, current_rating - 100))
-        momentum = int(info.get("momentum") or 0)
-        solved = int(info.get("solved") or 0)
-        struggled = bool(info.get("struggled") or False)
+        alt_info = tag_map.get(alt_t, {}) if alt_t else {}
 
-        # 优先使用目标段位真实采样基准 p50；样本不足时平滑回退到 target_rating
+        # 与 Donk 6 维雷达保持同口径：复合轴按主/副专题题量加权合成
+        s1 = int(info.get("solved") or 0)
+        s2 = int(alt_info.get("solved") or 0) if alt_t else 0
+        th1 = int(info.get("theta") or max(800, current_rating - 100))
+        if alt_t and alt_info and s2 > 0:
+            th2 = int(alt_info.get("theta") or th1)
+            theta = int(round((th1 * max(1, s1) + th2 * s2) / float(max(1, s1) + s2)))
+            momentum = int(round((int(info.get("momentum") or 0) + int(alt_info.get("momentum") or 0)) / 2.0))
+        else:
+            theta = th1
+            momentum = int(info.get("momentum") or 0)
+        solved = s1 + s2
+        struggled = bool(info.get("struggled") or (alt_info.get("struggled") if alt_t else False))
+
+        # 优先使用目标段位真实采样基准 p50；无样本时用目标段位 + 常见 IRT 校准偏移估算
         b_entry = bench.get(ax["bench_key"]) or bench.get(t) or {}
         b_samples = int(b_entry.get("sample_count") or 0)
-        target_p50 = int(round(float(b_entry["p50"]))) if b_samples >= 3 and b_entry.get("p50") else target_r
+        target_p50 = (
+            int(round(float(b_entry["p50"])))
+            if b_samples >= 3 and b_entry.get("p50")
+            else int(round(target_r + 320))
+        )
 
-        gap = max(0, target_p50 - theta)
-        struggle_boost = 1.25 if struggled else 1.0
-        # 近期动量为负说明手生，适度提高补强 ROI
-        rust_boost = 1.12 if momentum <= -35 else 1.0
-        # 题量极少的薄弱核心模块给予冷启动补强倾斜
-        volume_boost = 1.15 if solved < 8 else 1.0
-        roi_score = round((gap + 60.0) * ax["freq_weight"] * struggle_boost * rust_boost * volume_boost, 1)
-
-        axis_reports.append(
+        raw_axes.append(
             {
                 "tag": t,
                 "zh": ax["zh"],
                 "theta": theta,
                 "momentum": momentum,
                 "target_p50": target_p50,
-                "gap": gap,
+                "signed_gap": target_p50 - theta,
+                "gap": max(0, target_p50 - theta),
                 "solved": solved,
                 "struggled": struggled,
-                "roi_score": roi_score,
+                "freq_weight": ax["freq_weight"],
                 "prereqs": list(ax["prereqs"]),
                 "bench_samples": b_samples,
             }
         )
 
-    axis_reports.sort(key=lambda x: (-x["roi_score"], -x["gap"]))
+    avg_theta = sum(x["theta"] for x in raw_axes) / float(max(1, len(raw_axes)))
+    axis_reports: List[Dict[str, Any]] = []
+    for x in raw_axes:
+        # 既看距目标段位中位数的差距，也看相对个人均值的相对短板，绝不把个人最强项错选成短板
+        rel_deficit = max(0.0, avg_theta - x["theta"])
+        effective_gap = max(0.0, float(x["signed_gap"])) + 0.55 * rel_deficit
+        # 若所有轴均超目标段位，仍严格按“相对最低 θ 轴”排序
+        base_signal = effective_gap + max(0.0, 200.0 - max(0.0, float(-x["signed_gap"]))) * 0.15
+        struggle_boost = 1.25 if x["struggled"] else 1.0
+        rust_boost = 1.12 if x["momentum"] <= -35 else 1.0
+        volume_boost = 1.15 if x["solved"] < 15 else 1.0
+        roi_score = round((base_signal + 25.0) * x["freq_weight"] * struggle_boost * rust_boost * volume_boost, 1)
+        axis_reports.append({**x, "roi_score": roi_score})
+
+    axis_reports.sort(key=lambda x: (-x["roi_score"], x["theta"]))
     focus = axis_reports[:2]
     prereq_tags: List[str] = []
     for f in focus:
@@ -141,50 +164,71 @@ def build_structured_plan(
     already_excluded: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
-    生成 7 天或 14 天结构化冲分计划：
-      - Phase 1（前 2 天）：前置基础巩固与热身建信心
-      - Phase 2（中间爬坡期）：针对 Top-2 高 ROI 短板逐日梯度加难
-      - Phase 3（最后 1~2 天）：综合限时小测验收 + FSRS 到期变式复盘
+    生成 7 天或 14 天结构化冲分计划（严格难度区间护栏，杜绝 800 分水题或跨段超纲红题）：
+      - Phase 1（前 2 天）：前置基础巩固与 1A 手感热身（cur_r - 100 ~ cur_r + 100）
+      - Phase 2（中间爬坡期）：针对 Top-2 高 ROI 短板从 cur_r 阶梯爬坡至 target_r + 100
+      - Phase 3（最后 1~2 天）：贴近目标段位实战验收（cur_r ~ target_r + 150）+ FSRS 变式复盘
     """
     days_total = 14 if int(duration_days or 7) >= 14 else 7
     focus_details = analysis["focus_details"]
-    focus_tags = analysis["focus_tags"] or ["dp", "greedy"]
+    focus_tags = analysis["focus_tags"] or ["dp", "graphs"]
     prereq_tags = analysis["prereq_tags"] or ["binary search", "sortings"]
-    target_r = int(analysis["target_tier"]["target_rating"])
+    target_r = max(current_rating + 100, int(analysis["target_tier"]["target_rating"]))
     cur_r = max(800, int(current_rating or 1200))
 
     used_ids: Set[str] = set(already_excluded or set())
     day_schedule: List[Dict[str, Any]] = []
 
-    def _pull_batch(tags: List[str], rating_center: int, diff_mode: str, count: int) -> List[Dict[str, Any]]:
-        payload = {
-            "rating": int(max(800, min(3300, rating_center))),
-            "count": max(count + 2, 4),
-            "difficulty_mode": diff_mode,
-            "tags": tags,
-            "min_contest_id": 1200,
-            "exclude_ids": list(used_ids)[:250],
-        }
-        raw_items = fetch_problems_fn(payload) or []
+    def _pull_batch(
+        tags: List[str],
+        rating_center: int,
+        band_half: int,
+        diff_mode: str,
+        count: int,
+    ) -> List[Dict[str, Any]]:
+        center = int(max(800, min(3200, round(rating_center / 100.0) * 100)))
+        lo = max(800, center - band_half)
+        hi = min(3400, center + band_half)
         picked: List[Dict[str, Any]] = []
-        for it in raw_items:
-            pid = str(it.get("id") or "").strip()
-            if not pid or pid in used_ids:
-                continue
-            used_ids.add(pid)
-            picked.append(
-                {
-                    "id": pid,
-                    "title": it.get("title") or pid,
-                    "url": it.get("url") or "",
-                    "rating": int(it.get("rating") or 0),
-                    "tag": list(it.get("tag") or [])[:5],
-                    "reason": it.get("reason") or "",
-                    "solved": False,
-                }
-            )
+
+        # 先按精准难度带 [lo, hi] 拉题；不足时适度放宽至 ±(band_half+100)，严禁低分水题/超纲题混入
+        for slack in (0, 100):
             if len(picked) >= count:
                 break
+            cur_lo = max(max(800, cur_r - 250), lo - slack)
+            cur_hi = min(min(3400, target_r + 250), hi + slack)
+            payload = {
+                "rating": center,
+                "min_offset": cur_lo - center,
+                "max_offset": cur_hi - center,
+                "count": max(count + 4, 6),
+                "difficulty_mode": diff_mode,
+                "tags": tags,
+                "min_contest_id": 1200,
+                "exclude_ids": list(used_ids)[:300],
+            }
+            raw_items = fetch_problems_fn(payload) or []
+            for it in raw_items:
+                pid = str(it.get("id") or "").strip()
+                pr = int(it.get("rating") or 0)
+                if not pid or pid in used_ids:
+                    continue
+                if pr < cur_lo or pr > cur_hi:
+                    continue
+                used_ids.add(pid)
+                picked.append(
+                    {
+                        "id": pid,
+                        "title": it.get("title") or pid,
+                        "url": it.get("url") or "",
+                        "rating": pr,
+                        "tag": list(it.get("tag") or [])[:5],
+                        "reason": it.get("reason") or "",
+                        "solved": False,
+                    }
+                )
+                if len(picked) >= count:
+                    break
         return picked
 
     p1_end = 2
@@ -200,30 +244,30 @@ def build_structured_plan(
             phase_label = "前置筑基"
             target_focus = f0 if d == 1 else f1
             day_tags = [target_focus["tag"]] + prereq_tags[:1]
-            r_center = min(cur_r, int(target_focus.get("theta") or cur_r) + 50)
-            tasks = _pull_batch(day_tags, r_center, "easy", 2)
-            goal = f"巩固 {target_focus['zh']} 及前置基础，找回 1A 手感"
+            r_center = max(800, cur_r - 50)
+            tasks = _pull_batch(day_tags, r_center, 150, "easy", 2)
+            goal = f"巩固 {target_focus['zh']} 及前置基础，找回 1A 手感（目标 {max(800, r_center - 100)}–{r_center + 100}）"
         elif d < p3_start:
             phase = "climb"
             phase_label = "短板爬坡"
             progress = (d - p1_end) / float(ramp_days + 1)
             target_focus = f0 if ((d - p1_end) % 2 == 1) else f1
-            start_r = max(800, min(cur_r, int(target_focus.get("theta") or cur_r) + 40))
-            end_r = max(start_r + 100, target_r)
-            r_center = int(round(start_r + progress * (end_r - start_r)))
+            start_r = cur_r
+            end_r = min(3300, target_r + 100)
+            r_center = int(round((start_r + progress * (end_r - start_r)) / 50.0) * 50)
             diff_mode = "moderate" if progress < 0.72 else "hard"
-            tasks = _pull_batch([target_focus["tag"]], r_center, diff_mode, 2)
+            tasks = _pull_batch([target_focus["tag"]], r_center, 100, diff_mode, 2)
             goal = f"{target_focus['zh']} 专项上分（目标难度 ~{r_center}）"
         else:
             phase = "checkpoint"
             phase_label = "限时验收"
-            r_center = int(round(0.35 * cur_r + 0.65 * target_r))
-            tasks = _pull_batch(focus_tags[:2], r_center, "moderate", 3 if d == days_total else 2)
-            goal = "综合 90 分钟限时自测 + 复盘本周错题变式"
+            r_center = int(round((0.30 * cur_r + 0.70 * target_r) / 50.0) * 50)
+            tasks = _pull_batch(focus_tags[:2], r_center, 150, "moderate", 3 if d == days_total else 2)
+            goal = f"综合 90 分钟限时自测（目标 ~{r_center}）+ 复盘本周错题变式"
 
-        # 若带标签召回不足 2 题，退化到无 tag 限制补足
+        # 若带标签召回不足 2 题，退化到无 tag 限制但保持严格难度带补足
         if len(tasks) < 2:
-            extra = _pull_batch([], cur_r + 100, "moderate", 2 - len(tasks))
+            extra = _pull_batch([], r_center, 150, "moderate", 2 - len(tasks))
             tasks.extend(extra)
 
         day_schedule.append(

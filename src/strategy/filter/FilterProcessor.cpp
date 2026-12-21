@@ -211,11 +211,29 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         }
     }
 
-    // 3. 过滤已 AC 题、同题镜像/低版本、远古题、无评分题、*special、interactive，并尊重用户显式 tags 约束
+    // 3. 过滤已 AC 题、同题镜像/低版本、跨难度区间脏候选（含 Item-CF 召回的 800 分水题）、远古题、无评分题、*special、interactive
     const auto& problems = ctx->cf_problems->GetProblems();
     std::vector<size_t> filtered;
     filtered.reserve(ctx->candidate_indices.size());
     std::unordered_set<std::string> seen_ids;
+
+    // 计算难度硬边界：显式指定 min_offset/max_offset 时严格执行；默认模式允许 ±150 软缓冲但绝不允许 800 分水题穿透高分段
+    int hard_min_rating = 800;
+    int hard_max_rating = 3500;
+    if (ctx->is_team_mode && !ctx->team_members.empty()) {
+        int low_m = ctx->team_members.front().rating;
+        int high_m = ctx->team_members.back().rating;
+        const int slack = ctx->has_custom_offsets ? 0 : 200;
+        hard_min_rating = std::max(800, low_m + ctx->min_rating_offset - slack);
+        hard_max_rating = std::min(3500, high_m + ctx->max_rating_offset + slack);
+    } else {
+        const int slack = ctx->has_custom_offsets ? 0 : 150;
+        hard_min_rating = std::max(800, ctx->rating + ctx->min_rating_offset - slack);
+        hard_max_rating = std::min(3500, ctx->rating + ctx->max_rating_offset + slack);
+    }
+    if (hard_min_rating > hard_max_rating) {
+        std::swap(hard_min_rating, hard_max_rating);
+    }
 
     for (size_t idx : ctx->candidate_indices) {
         if (idx >= problems.size()) {
@@ -223,6 +241,9 @@ base::Status FilterProcessor::Exec(Context* ctx) {
         }
         const auto& prob = *problems[idx];
         if (prob.rating() <= 0) {
+            continue;
+        }
+        if (prob.rating() < hard_min_rating || prob.rating() > hard_max_rating) {
             continue;
         }
         if (ctx->min_contest_id > 0 && prob.contest_id() > 0 &&

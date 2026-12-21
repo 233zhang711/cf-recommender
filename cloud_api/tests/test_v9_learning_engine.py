@@ -123,6 +123,51 @@ class TestRatingGainPlanner(unittest.TestCase):
         self.assertEqual(plan["completed_tasks"], 2)
         self.assertTrue(plan["days"][0]["completed"])
 
+    def test_planner_rejects_800_leak_and_picks_real_weakness(self):
+        # 复现 1901 -> 黄名(MS) 场景：不得把最强项(dp/greedy)选成短板，且严禁 800 分水题或 2700 超纲题混入
+        target = planner.resolve_target_tier("master", 1901)
+        self.assertEqual(target["bench_key"], "MS")
+        tags = [
+            {"tag": "graphs", "theta": 2206, "momentum": -116, "solved": 37, "struggled": False},
+            {"tag": "trees", "theta": 2208, "momentum": -154, "solved": 26, "struggled": False},
+            {"tag": "binary search", "theta": 2270, "momentum": -97, "solved": 41, "struggled": False},
+            {"tag": "math", "theta": 2326, "momentum": -127, "solved": 191, "struggled": False},
+            {"tag": "data structures", "theta": 2352, "momentum": -110, "solved": 54, "struggled": False},
+            {"tag": "greedy", "theta": 2368, "momentum": -119, "solved": 234, "struggled": False},
+            {"tag": "dp", "theta": 2419, "momentum": -79, "solved": 114, "struggled": False},
+        ]
+        ms_bench = {
+            "__axis_graphs__": {"sample_count": 300, "p50": 2493.0},
+            "data structures": {"sample_count": 300, "p50": 2569.0},
+            "math": {"sample_count": 300, "p50": 2500.5},
+            "dp": {"sample_count": 300, "p50": 2567.0},
+            "binary search": {"sample_count": 300, "p50": 2402.5},
+            "__axis_greedy__": {"sample_count": 300, "p50": 2413.0},
+        }
+        res = planner.analyze_roi_weaknesses(tags, 1901, target, ms_bench)
+        self.assertEqual(res["focus_tags"][0], "graphs")
+        self.assertIn(res["focus_tags"][1], ("data structures", "math"))
+
+        # 即使没有任何 benchmark，也绝不能把最强的 dp 排第一
+        res_nobench = planner.analyze_roi_weaknesses(tags, 1901, target, {})
+        self.assertEqual(res_nobench["focus_tags"][0], "graphs")
+
+        seq = [0]
+
+        def noisy_fetch(payload):
+            seq[0] += 1
+            r = payload["rating"]
+            return [
+                {"id": f"2047A_{seq[0]}", "title": "800 leak", "rating": 800, "tag": ["greedy"]},
+                {"id": f"2700Z_{seq[0]}", "title": "2700 leak", "rating": 2700, "tag": ["dp"]},
+                {"id": f"2000C_{seq[0]}", "title": "Good 1", "rating": r, "tag": payload.get("tags") or ["graphs"]},
+                {"id": f"2001D_{seq[0]}", "title": "Good 2", "rating": r + 100, "tag": payload.get("tags") or ["graphs"]},
+            ]
+
+        plan = planner.build_structured_plan(res, 1901, 14, noisy_fetch)
+        all_ratings = [t["rating"] for d in plan["days"] for t in d["tasks"]]
+        self.assertTrue(all(1700 <= r <= 2350 for r in all_ratings), f"Out-of-band ratings: {all_ratings}")
+
 
 class TestExperimentsAndAttribution(unittest.TestCase):
     def test_z_test_and_ndcg(self):

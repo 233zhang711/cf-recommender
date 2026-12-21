@@ -5458,13 +5458,14 @@ def generate_training_plan(
     due_fsrs: List[Dict[str, Any]] = []
     with get_db() as conn:
         with conn.cursor() as cur:
+            bench_tier_key = target_tier.get("bench_key") or target_tier["key"].upper()
             cur.execute(
                 """
                 SELECT tag, sample_count, p50, p75, mean_val
                 FROM tier_benchmarks
-                WHERE tier_key = %s
+                WHERE tier_key = %s OR LOWER(tier_key) = %s
                 """,
-                (target_tier["key"],),
+                (bench_tier_key, target_tier["key"].lower()),
             )
             for tag_k, scnt, p50, p75, mval in cur.fetchall():
                 bench_map[tag_k] = {"sample_count": scnt, "p50": p50, "p75": p75, "mean": mval}
