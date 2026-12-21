@@ -5488,9 +5488,11 @@ def generate_training_plan(
     if req.client_profile and isinstance(req.client_profile.get("solved_ids"), list):
         solved_ids.update(str(x) for x in req.client_profile["solved_ids"])
 
+    has_cached_profile = bool(req.client_profile) or int(prof_res.get("total_solved") or 0) > 0
+
     def _fetch_echo_batch(p: Dict[str, Any]) -> List[Dict[str, Any]]:
         body = dict(p)
-        if handle:
+        if handle and has_cached_profile:
             body["username"] = handle
         if req.client_profile:
             body["client_profile"] = req.client_profile

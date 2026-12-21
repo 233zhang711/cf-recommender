@@ -1,5 +1,7 @@
 #pragma once
 #include <brpc/channel.h>
+#include <brpc/policy/gzip_compress.h>
+#include <butil/iobuf.h>
 #include <butil/logging.h>
 #include <json2pb/rapidjson.h>
 
@@ -58,9 +60,32 @@ public:
             return base::HTTP_ERROR;
         }
 
-        const std::string body = cntl.response_attachment().to_string();
+        const butil::IOBuf& raw_buf = cntl.response_attachment();
+        const std::string* ce = cntl.http_response().GetHeader("Content-Encoding");
+        bool is_gzip = (ce != nullptr && ce->find("gzip") != std::string::npos);
+        if (!is_gzip && raw_buf.size() >= 2) {
+            char magic[2] = {0, 0};
+            raw_buf.copy_to(magic, 2);
+            if (static_cast<unsigned char>(magic[0]) == 0x1f &&
+                static_cast<unsigned char>(magic[1]) == 0x8b) {
+                is_gzip = true;
+            }
+        }
+        std::string body;
+        if (is_gzip) {
+            butil::IOBuf uncompressed;
+            if (!brpc::policy::GzipDecompress(raw_buf, &uncompressed)) {
+                LOG(ERROR) << "CF API gzip decompress failed for path: " << path;
+                return base::EARLY_RETURN;
+            }
+            body = uncompressed.to_string();
+        } else {
+            body = raw_buf.to_string();
+        }
         if (out_doc.Parse(body.c_str()).HasParseError() || !out_doc.IsObject()) {
-            LOG(ERROR) << "CF API JSON parse error for path: " << path;
+            LOG(ERROR) << "CF API JSON parse error for path: " << path
+                       << " http_status=" << cntl.http_response().status_code()
+                       << " body_len=" << body.size();
             return base::EARLY_RETURN;
         }
         return base::OK;
