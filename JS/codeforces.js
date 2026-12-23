@@ -7,12 +7,16 @@
 // @updateURL    http://122.51.68.31/codeforces.user.js
 // @downloadURL  http://122.51.68.31/codeforces.user.js
 // @match        https://codeforces.com/*
+// @match        https://233zhang.top/*
+// @match        http://233zhang.top/*
+// @match        https://www.233zhang.top/*
 // @match        http://122.51.68.31/*
 // @match        https://122.51.68.31/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @connect      233zhang.top
 // @connect      122.51.68.31
 // @connect      127.0.0.1
 // @connect      localhost
