@@ -1,4 +1,4 @@
-# CF-Recommender 统一 Nginx 生产/预发配置（支持 233zhang.top HTTPS + 裸 IP HTTP 兼容）
+# CF-Recommender 统一 Nginx 生产/预发配置（233zhang.top 全站 HTTPS + HTTP 301 自动跳转 + 裸 IP 兼容）
 
 limit_req_zone $binary_remote_addr zone=cfrec_api_limit:10m rate=20r/s;
 
@@ -7,7 +7,22 @@ map $arg_v $cfrec_static_cc {
     default "public, max-age=31536000, immutable";
 }
 
-# HTTP 默认入口（同时承载 ACME 续期验证、裸 IP 兜底与未强制跳转时的域名访问）
+# 域名 HTTP 自动 301 跳转至 HTTPS（保留 ACME HTTP-01 自动续期验证路径）
+server {
+    listen 80;
+    listen [::]:80;
+    server_name 233zhang.top www.233zhang.top;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://233zhang.top$request_uri;
+    }
+}
+
+# 裸 IP HTTP 兜底入口（保持 122.51.68.31 历史书签与内网健康检查可用）
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -16,7 +31,7 @@ server {
     include /etc/nginx/snippets/cf-recommender-routes.conf;
 }
 
-# HTTPS 域名入口（233zhang.top + www.233zhang.top）
+# HTTPS 正式与预发入口（233zhang.top + www.233zhang.top）
 server {
     listen 443 ssl http2;
     listen [::]:443 ssl http2;

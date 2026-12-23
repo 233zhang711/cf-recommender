@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Codeforces Smart Recommender
 // @namespace    http://tampermonkey.net/
-// @version      7.0.0
+// @version      7.0.1
 // @description  原生融入 Codeforces 的智能推题助手（GBDT 在线精排、提交错因诊断、题目页一键云端补题本同步、团队模拟赛房间）
 // @author       cf-recommender
-// @updateURL    http://122.51.68.31/codeforces.user.js
-// @downloadURL  http://122.51.68.31/codeforces.user.js
+// @updateURL    https://233zhang.top/codeforces.user.js
+// @downloadURL  https://233zhang.top/codeforces.user.js
 // @match        https://codeforces.com/*
 // @match        https://233zhang.top/*
 // @match        http://233zhang.top/*
@@ -27,7 +27,7 @@
 (function () {
     'use strict';
 
-    const DEFAULT_BACKEND_URL = 'http://122.51.68.31';
+    const DEFAULT_BACKEND_URL = 'https://233zhang.top';
     const STORAGE_KEY_CLOUD_TOKEN = 'cf_like_cloud_token_v1';
     const STORAGE_KEY_CLOUD_VERIFIED = 'cf_like_cloud_verified_v1';
     const STORAGE_KEY_WORKSPACE_TS = 'cf_like_workspace_ts_v1';
@@ -1979,7 +1979,12 @@
     }
 
     function getBackendUrl() {
-        return (localStorage.getItem(STORAGE_KEY_BACKEND) || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+        const raw = (localStorage.getItem(STORAGE_KEY_BACKEND) || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+        // 自动将旧版裸 IP HTTP 默认配置平滑迁移至正式 HTTPS 域名，避免在 HTTPS Codeforces 页面混合内容受限
+        if (raw === 'http://122.51.68.31' || raw === 'https://122.51.68.31') {
+            return DEFAULT_BACKEND_URL;
+        }
+        return raw;
     }
 
     function loadSavedSettings() {
